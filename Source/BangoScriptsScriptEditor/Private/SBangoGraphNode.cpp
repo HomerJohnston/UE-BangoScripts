@@ -751,6 +751,19 @@ void SBangoGraphNode::PrepareDecorator()
 		}
 		return bSet;
 	};
+	// So does its whole text replaced (a Say made a SayM): the node may be the new command's decorator's now.
+	if (const TFunction<bool(const FString&, FString&)> SetTextOnNode = DecoratorContext->SetNodeText)
+	{
+		DecoratorContext->SetNodeText = [WeakThis, SetTextOnNode](const FString& NewText, FString& OutError)
+		{
+			const bool bSet = SetTextOnNode(NewText, OutError);
+			if (TSharedPtr<SBangoGraphNode> This = WeakThis.Pin())
+			{
+				This->RefreshSoon();
+			}
+			return bSet;
+		};
+	}
 	// What works only while the areas are made (bMakingAreas).
 	DecoratorContext->MakeDefaultFieldsArea = [WeakThis]() -> TSharedRef<SWidget>
 	{

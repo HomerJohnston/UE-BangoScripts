@@ -533,6 +533,79 @@ bool UBangoEdGraphNode::SetFieldValue(int32 FieldIndex, const FString& Value, FS
 	return true;
 }
 
+bool UBangoEdGraphNode::SetNodeText(const FString& NewText, FString& OutError)
+{
+	const EBangoGraphNodeKind Kind = GetKind();
+	if (Kind != EBangoGraphNodeKind::Call && Kind != EBangoGraphNodeKind::BlockCall)
+	{
+		OutError = TEXT("Only a command's node can have its whole text replaced.");
+		return false;
+	}
+	FString Edited = NewText.TrimStartAndEnd();
+	if (Edited.EndsWith(TEXT(";")))
+	{
+		Edited = Edited.Left(Edited.Len() - 1).TrimEnd();
+	}
+	if (Edited.EndsWith(TEXT("}")))
+	{
+		OutError = TEXT("Write the call without its block: the block is the nodes wired from its pin.");
+		return false;
+	}
+	if (!Bango::ValidateNodeText(Kind, bInFunctionGraph, Edited, OutError))
+	{
+		return false;
+	}
+	// Still one call: not a declaration or an assignment, whose nodes are of other kinds.
+	EBangoGraphNodeKind StatementKind = EBangoGraphNodeKind::Call;
+	if (!Bango::GetStatementKind(Edited, StatementKind) || StatementKind != EBangoGraphNodeKind::Call)
+	{
+		OutError = TEXT("That would make it a different kind of node: it must still be one call of a command.");
+		return false;
+	}
+	FBangoGraphNode Old;
+	Old.Kind = Kind;
+	Old.Text = Text;
+	FBangoGraphNode New;
+	New.Kind = Kind;
+	New.Text = Edited;
+	const FString OldName = Bango::GetNodeCommandName(Old);
+	const FString NewName = Bango::GetNodeCommandName(New);
+	// The same kind of command (with a block or without), so the node keeps its pins and their wires.
+	if (const FBangoCommandSignature* Signature = LayoutContext.IsValid() && LayoutContext->Commands ? LayoutContext->Commands->FindCommand(NewName) : nullptr)
+	{
+		if (Signature->bBlock != (Kind == EBangoGraphNodeKind::BlockCall))
+		{
+			OutError = Signature->bBlock
+				? FString::Printf(TEXT("%s takes a block, so it would be a different kind of node: add it from the node menu instead."), *NewName)
+				: FString::Printf(TEXT("%s doesn't take a block, so it would be a different kind of node (the nodes wired from Body would be lost): add it from the node menu instead."), *NewName);
+			return false;
+		}
+	}
+	if (!NewName.Equals(OldName, ESearchCase::CaseSensitive))
+	{
+		for (int32 Entry = 0; Entry < EntryRows.Num(); ++Entry)
+		{
+			if (IsEntryInRow(Entry))
+			{
+				OutError = FString::Printf(TEXT("The entries of this %s are drawn in their rows, holding what a %s holds: its command can't be changed."), *OldName, *OldName);
+				return false;
+			}
+		}
+	}
+	if (Edited.Equals(Text, ESearchCase::CaseSensitive))
+	{
+		return true;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("SetNodeText", "Edit Bango Node"));
+	Modify();
+	Text = Edited;
+	// As SetFieldValue: this node's widget rebuilds itself after an edit (SBangoGraphNode::RefreshSoon), picking up
+	// the new command's decorator.
+	UpdateLayout();
+	return true;
+}
+
 void UBangoEdGraphNode::SetCompileError(const FString& Message, int32 FieldIndex, int32 CaseIndex)
 {
 	bHasCompilerMessage = true;
@@ -951,6 +1024,214 @@ bool UBangoEdGraphNode::MoveEntryStatement(int32 FromEntry, int32 FromIndex, int
 	return true;
 }
 
+namespace BangoEdGraphNodePrivate
+{
+	/** A pin's wires, with their nodes marked for undo, before the pin goes. */
+	static TArray<UEdGraphPin*> TakeLinks(UEdGraphPin* Pin)
+	{
+		TArray<UEdGraphPin*> Links = Pin ? Pin->LinkedTo : TArray<UEdGraphPin*>();
+		for (UEdGraphPin* Linked : Links)
+		{
+			if (Linked && Linked->GetOwningNode())
+			{
+				Linked->GetOwningNode()->Modify();
+			}
+		}
+		return Links;
+	}
+
+	static void GiveLinks(UEdGraphPin* Pin, const TArray<UEdGraphPin*>& Links)
+	{
+		for (UEdGraphPin* Linked : Links)
+		{
+			if (Pin && Linked)
+			{
+				Pin->MakeLinkTo(Linked);
+			}
+		}
+	}
+}
+
+bool UBangoEdGraphNode::MoveEntryStatementToNode(int32 FromEntry, int32 FromIndex, UBangoEdGraphNode* ToNode, int32 ToEntry, int32 ToIndex, FString& OutError)
+{
+	using namespace BangoEdGraphNodePrivate;
+	if (ToNode == this)
+	{
+		return MoveEntryStatement(FromEntry, FromIndex, ToEntry, ToIndex, OutError);
+	}
+	if (!IsEntryInRow(FromEntry) || !EntryRows[FromEntry].Statements.IsValidIndex(FromIndex))
+	{
+		OutError = TEXT("That entry has no such statement.");
+		return false;
+	}
+	FBangoEntryHold Hold;
+	if (!ToNode || ToNode->GetGraph() != GetGraph() || !ToNode->IsEntryInRow(ToEntry) || !ToNode->GetEntryHold(Hold))
+	{
+		OutError = TEXT("A statement can be moved only to an entry drawn in its row, in a node of the same graph.");
+		return false;
+	}
+	const FBangoEdStatement& Statement = EntryRows[FromEntry].Statements[FromIndex];
+	FBangoGraphNode AsNode;
+	AsNode.Kind = Statement.GetKind();
+	AsNode.Text = Statement.Text;
+	const FString Name = Bango::GetNodeCommandName(AsNode);
+	if (!Hold.Commands.ContainsByPredicate([&Name](const FString& Held) { return Held.Equals(Name, ESearchCase::CaseSensitive); }))
+	{
+		OutError = FString::Printf(TEXT("A %s's entries don't hold %s."), *ToNode->Layout.CallName, *Name);
+		return false;
+	}
+	if (!Hold.bMany && ToNode->EntryRows[ToEntry].Statements.Num() > 0)
+	{
+		OutError = FString::Printf(TEXT("A %s's entries each hold one: that entry has its one already."), *ToNode->Layout.CallName);
+		return false;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("MoveEntryStatementToNode", "Move to Another Node"));
+	Modify();
+	ToNode->Modify();
+	FBangoEdStatement Moved = Statement;
+	TArray<UEdGraphPin*> Links;
+	if (Moved.HasBlock())
+	{
+		// Its pin goes from this node to the other, with its wire: what's wired after it stays where it is.
+		Links = TakeLinks(FindPin(GetStatementPinName(Moved.PinKey), EGPD_Output));
+		RemoveStatementPin(Moved.PinKey);
+		Moved.PinKey = ToNode->NextStatementPinKey++;
+	}
+	EntryRows[FromEntry].Statements.RemoveAt(FromIndex);
+	TArray<FBangoEdStatement>& Target = ToNode->EntryRows[ToEntry].Statements;
+	ToIndex = FMath::Clamp(ToIndex, 0, Target.Num());
+	Target.Insert(Moved, ToIndex);
+	if (Moved.HasBlock())
+	{
+		GiveLinks(ToNode->CreateStatementPin(Moved.PinKey), Links);
+	}
+	ToNode->FocusStatementEntry = ToEntry;
+	ToNode->FocusStatementIndex = ToIndex;
+	UpdateLayout();
+	ToNode->UpdateLayout();
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+		Graph->NotifyNodeChanged(ToNode);
+	}
+	return true;
+}
+
+bool UBangoEdGraphNode::MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, int32 ToEntry, FString& OutError)
+{
+	using namespace BangoEdGraphNodePrivate;
+	if (!IsEntries() || !CaseValues.IsValidIndex(Entry))
+	{
+		OutError = TEXT("This node has no such entry.");
+		return false;
+	}
+	if (!ToNode || ToNode->GetGraph() != GetGraph() || !ToNode->IsEntries() || !ToNode->Layout.CallName.Equals(Layout.CallName, ESearchCase::CaseSensitive))
+	{
+		OutError = FString::Printf(TEXT("An entry can be moved only to another %s node of the same graph."), *Layout.CallName);
+		return false;
+	}
+	const bool bDefault = IsDefaultEntry(Entry);
+	const bool bDisabled = EntryDisabled.IsValidIndex(Entry) && EntryDisabled[Entry];
+
+	// Within this node: to any place, in one change (the default stays last).
+	if (ToNode == this)
+	{
+		const int32 Last = CaseValues.Num() - 1 - (HasDefaultEntry() ? 1 : 0);
+		if (bDefault)
+		{
+			OutError = TEXT("The default stays last.");
+			return false;
+		}
+		ToEntry = FMath::Clamp(ToEntry, 0, Last);
+		if (ToEntry == Entry)
+		{
+			return true;
+		}
+		const FScopedTransaction Transaction(LOCTEXT("MoveEntryTo", "Move Entry"));
+		Modify();
+		for (int32 At = Entry; At != ToEntry; At += ToEntry > Entry ? 1 : -1)
+		{
+			SwapEntryRows(At, At + (ToEntry > Entry ? 1 : -1));
+		}
+		UpdateLayout();
+		if (UEdGraph* Graph = GetGraph())
+		{
+			Graph->NotifyNodeChanged(this);
+		}
+		return true;
+	}
+
+	const bool bAlwaysPasses = CaseValues[Entry].IsEmpty() && !bDisabled && !bDefault;
+	if (bDefault && !ToNode->CanAddDefaultEntry())
+	{
+		OutError = ToNode->HasDefaultEntry()
+			? FString::Printf(TEXT("That %s has a default already."), *Layout.CallName)
+			: TEXT("That node has an 'entry:', which always passes, so a default there would never run.");
+		return false;
+	}
+	if (bAlwaysPasses && ToNode->HasDefaultEntry())
+	{
+		OutError = TEXT("This 'entry:' always passes, so that node's default would never run: give it a condition first.");
+		return false;
+	}
+
+	const FScopedTransaction Transaction(LOCTEXT("MoveEntryToNode", "Move Entry to Another Node"));
+	Modify();
+	ToNode->Modify();
+
+	// What goes: the entry's row, and the wires on its pin and on its statements' pins.
+	const FString Condition = CaseValues[Entry];
+	FBangoEdEntryRow Row = EntryRows.IsValidIndex(Entry) ? EntryRows[Entry] : FBangoEdEntryRow();
+	const TArray<UEdGraphPin*> EntryLinks = TakeLinks(GetBranchPin(Entry));
+	TArray<TArray<UEdGraphPin*>> StatementLinks;
+	for (const FBangoEdStatement& Statement : Row.Statements)
+	{
+		StatementLinks.Add(Statement.HasBlock() ? TakeLinks(FindPin(GetStatementPinName(Statement.PinKey), EGPD_Output)) : TArray<UEdGraphPin*>());
+	}
+	RemoveSwitchCase(Entry); // its pins go (the wires were taken first); the others move up, wires and all
+
+	// The other node: a new row, put in its place (above a default), then given what came.
+	ToNode->AddCaseRow();
+	int32 At = ToNode->CaseValues.Num() - 1;
+	if (bDefault)
+	{
+		ToNode->bEntryDefault = true;
+	}
+	else
+	{
+		if (ToNode->HasDefaultEntry() && At > 0)
+		{
+			ToNode->SwapEntryRows(At - 1, At); // above the default
+			--At;
+		}
+		for (const int32 Target = FMath::Clamp(ToEntry, 0, At); At > Target; --At)
+		{
+			ToNode->SwapEntryRows(At - 1, At);
+		}
+	}
+	ToNode->CaseValues[At] = Condition;
+	ToNode->EntryDisabled.SetNum(ToNode->CaseValues.Num());
+	ToNode->EntryDisabled[At] = bDisabled;
+	for (int32 Index = 0; Index < Row.Statements.Num(); ++Index)
+	{
+		if (Row.Statements[Index].HasBlock())
+		{
+			Row.Statements[Index].PinKey = ToNode->NextStatementPinKey++;
+			GiveLinks(ToNode->CreateStatementPin(Row.Statements[Index].PinKey), StatementLinks[Index]);
+		}
+	}
+	ToNode->EntryRows.SetNum(ToNode->CaseValues.Num());
+	ToNode->EntryRows[At] = MoveTemp(Row);
+	GiveLinks(ToNode->GetBranchPin(At), EntryLinks);
+	ToNode->UpdateLayout();
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(ToNode);
+	}
+	return true;
+}
+
 bool UBangoEdGraphNode::SetEntryStatementDisabled(int32 Entry, int32 Index, bool bDisabled, FString& OutError)
 {
 	if (!IsEntryInRow(Entry) || !EntryRows[Entry].Statements.IsValidIndex(Index))
@@ -1002,6 +1283,43 @@ bool UBangoEdGraphNode::SetStatementFieldValue(int32 Entry, int32 Index, int32 F
 	const FScopedTransaction Transaction(LOCTEXT("EditEntryStatement", "Edit Bango Node"));
 	Modify();
 	Statement.Text = Edited.Text;
+	UpdateLayout();
+	return true;
+}
+
+bool UBangoEdGraphNode::SetEntryStatementText(int32 Entry, int32 Index, const FString& NewText, FString& OutError)
+{
+	FBangoEntryHold Hold;
+	if (!IsEntryInRow(Entry) || !EntryRows[Entry].Statements.IsValidIndex(Index) || !GetEntryHold(Hold))
+	{
+		OutError = TEXT("That entry has no such statement.");
+		return false;
+	}
+	FBangoEdStatement& Statement = EntryRows[Entry].Statements[Index];
+	const IBangoCommandLookup* Commands = LayoutContext.IsValid() ? LayoutContext->Commands : nullptr;
+	FBangoGraphNode Edited;
+	if (!Bango::ValidateEntryStatement(NewText, Hold, Edited, OutError, Commands))
+	{
+		return false;
+	}
+	if (!Commands && Statement.HasBlock() && Edited.Kind == EBangoGraphNodeKind::Call)
+	{
+		Edited.Kind = EBangoGraphNodeKind::BlockCall; // without the commands, a block can't be told from its absence
+	}
+	if (Edited.Kind != Statement.GetKind())
+	{
+		OutError = Statement.HasBlock()
+			? TEXT("That command doesn't take a block, so its pin (and what's wired to it) would be lost: add it as a new statement instead.")
+			: TEXT("That command takes a block, so it would need a pin: add it as a new statement instead.");
+		return false;
+	}
+	if (Edited.Text.Equals(Statement.Text, ESearchCase::CaseSensitive))
+	{
+		return true;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SetEntryStatementText", "Edit Bango Node"));
+	Modify();
+	Statement.Text = Edited.Text; // its NodeID, comment, disabled state, position and pin stay
 	UpdateLayout();
 	return true;
 }
@@ -1065,6 +1383,7 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 	Context.bBlock = GetKind() == EBangoGraphNodeKind::BlockCall;
 	Context.bDisabled = IsDisabledNode();
 	Context.Comment = NodeComment;
+	Context.GraphNode = const_cast<UBangoEdGraphNode*>(this);
 	Context.ErrorMessage = bHasCompilerMessage && ErrorType == EMessageSeverity::Error ? ErrorMsg : FString();
 	TWeakObjectPtr<UBangoEdGraphNode> WeakNode(const_cast<UBangoEdGraphNode*>(this));
 	Context.SetFieldValue = [WeakNode](int32 FieldIndex, const FString& Value, FString& OutError)
@@ -1077,6 +1396,19 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 		}
 		return Node->SetFieldValue(FieldIndex, Value, OutError);
 	};
+	if (GetKind() == EBangoGraphNodeKind::Call || GetKind() == EBangoGraphNodeKind::BlockCall)
+	{
+		Context.SetNodeText = [WeakNode](const FString& NewText, FString& OutError)
+		{
+			UBangoEdGraphNode* Node = WeakNode.Get();
+			if (!Node)
+			{
+				OutError = TEXT("The node is gone.");
+				return false;
+			}
+			return Node->SetNodeText(NewText, OutError);
+		};
+	}
 	for (const UEdGraphPin* Pin : Pins)
 	{
 		const FName PinName = GetDecoratorPinName(Pin);
@@ -1122,6 +1454,26 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 		Context.MoveEntry = [WeakNode](int32 Entry, int32 Delta) { if (UBangoEdGraphNode* Node = WeakNode.Get()) { Node->MoveEntry(Entry, Delta); } };
 		Context.SetEntryDisabled = [WeakNode](int32 Entry, bool bOff) { if (UBangoEdGraphNode* Node = WeakNode.Get()) { Node->SetEntryDisabled(Entry, bOff); } };
 		Context.AddEntry = [WeakNode]() { if (UBangoEdGraphNode* Node = WeakNode.Get()) { Node->AddSwitchCase(); } };
+		Context.MoveEntryStatementToNode = [WeakNode](int32 FromEntry, int32 FromIndex, UEdGraphNode* ToNode, int32 ToEntry, int32 ToIndex, FString& OutError)
+		{
+			UBangoEdGraphNode* Node = WeakNode.Get();
+			if (!Node)
+			{
+				OutError = TEXT("The node is gone.");
+				return false;
+			}
+			return Node->MoveEntryStatementToNode(FromEntry, FromIndex, Cast<UBangoEdGraphNode>(ToNode), ToEntry, ToIndex, OutError);
+		};
+		Context.MoveEntryToNode = [WeakNode](int32 Entry, UEdGraphNode* ToNode, int32 ToEntry, FString& OutError)
+		{
+			UBangoEdGraphNode* Node = WeakNode.Get();
+			if (!Node)
+			{
+				OutError = TEXT("The node is gone.");
+				return false;
+			}
+			return Node->MoveEntryToNode(Entry, Cast<UBangoEdGraphNode>(ToNode), ToEntry, OutError);
+		};
 		Context.AddDefaultEntry = [WeakNode]() { if (UBangoEdGraphNode* Node = WeakNode.Get(); Node && Node->CanAddDefaultEntry()) { Node->AddDefaultEntry(); } };
 		Context.bCanAddDefaultEntry = CanAddDefaultEntry();
 
@@ -1146,6 +1498,7 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 				StatementContext->bDisabled = Statement.bDisabled;
 				StatementContext->Comment = Statement.Comment;
 				StatementContext->ErrorMessage = Statement.ErrorMessage;
+				StatementContext->GraphNode = const_cast<UBangoEdGraphNode*>(this);
 				StatementContext->SetFieldValue = [WeakNode, Entry, Index](int32 FieldIndex, const FString& Value, FString& OutError)
 				{
 					UBangoEdGraphNode* Node = WeakNode.Get();
@@ -1155,6 +1508,24 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 						return false;
 					}
 					if (!Node->SetStatementFieldValue(Entry, Index, FieldIndex, Value, OutError))
+					{
+						return false;
+					}
+					if (UEdGraph* Graph = Node->GetGraph())
+					{
+						Graph->NotifyNodeChanged(Node);
+					}
+					return true;
+				};
+				StatementContext->SetNodeText = [WeakNode, Entry, Index](const FString& NewText, FString& OutError)
+				{
+					UBangoEdGraphNode* Node = WeakNode.Get();
+					if (!Node)
+					{
+						OutError = TEXT("The node is gone.");
+						return false;
+					}
+					if (!Node->SetEntryStatementText(Entry, Index, NewText, OutError))
 					{
 						return false;
 					}

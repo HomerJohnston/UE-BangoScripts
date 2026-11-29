@@ -281,6 +281,12 @@ public:
 	 * says why.
 	 */
 	bool SetFieldValue(int32 FieldIndex, const FString& Value, FString& OutError);
+	/**
+	 * Replaces a command node's whole text (FBangoNodeDecoratorContext::SetNodeText) as an undoable edit: still one
+	 * call, of a command of the same kind (with a block or without), and the same command if its entries are drawn in
+	 * their rows. On failure nothing changes and OutError says why.
+	 */
+	bool SetNodeText(const FString& NewText, FString& OutError);
 
 	/**
 	 * The main Script Start node only: sets the script's namespace (the #TEXT_NAMESPACE line) as an undoable
@@ -388,8 +394,21 @@ public:
 	bool InsertEntryStatement(int32 Entry, int32 Index, const FString& Statement, FString& OutError);
 	bool RemoveEntryStatement(int32 Entry, int32 Index, FString& OutError);
 	bool MoveEntryStatement(int32 FromEntry, int32 FromIndex, int32 ToEntry, int32 ToIndex, FString& OutError);
+	/**
+	 * Moves a statement drawn in a row to an entry drawn in its row of another node of the graph whose entries hold it
+	 * (or of this one), as one undoable change: its comment, ID, disabled state, block and the wire on its pin go with it.
+	 */
+	bool MoveEntryStatementToNode(int32 FromEntry, int32 FromIndex, UBangoEdGraphNode* ToNode, int32 ToEntry, int32 ToIndex, FString& OutError);
+	/**
+	 * Moves entry Entry (its condition, whether it's disabled, its statements, and the wires on its pins) to become entry
+	 * ToEntry of ToNode, a node of the same command in the graph, or of this node (to any place, in one change), as one
+	 * undoable change. Entries stay above a default; a default goes last, to a node without one.
+	 */
+	bool MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, int32 ToEntry, FString& OutError);
 	bool SetEntryStatementDisabled(int32 Entry, int32 Index, bool bDisabled, FString& OutError);
 	bool SetStatementFieldValue(int32 Entry, int32 Index, int32 FieldIndex, const FString& Value, FString& OutError);
+	/** Replaces a statement's whole text in its entry's row: one its entry holds, of the same kind (with a block or without). */
+	bool SetEntryStatementText(int32 Entry, int32 Index, const FString& NewText, FString& OutError);
 	/** (In an edit:) puts a new output pin for a statement just after the input, where statement pins go. */
 	UEdGraphPin* CreateStatementPin(int32 PinKey);
 	/** (In an edit:) takes out a statement's output pin, its wire too (the nodes on it stay). */

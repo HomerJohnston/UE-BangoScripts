@@ -4,6 +4,7 @@
 #include "Textures/SlateIcon.h"
 
 class SWidget;
+class UEdGraphNode;
 struct FBangoNodeLayout;
 
 /**
@@ -56,6 +57,21 @@ struct FBangoNodeDecoratorContext
 	 * where the node can't be changed, as for a title.
 	 */
 	TFunction<bool(int32 FieldIndex, const FString& Value, FString& OutError)> SetFieldValue;
+	/**
+	 * Replaces the node's (or, in EntryStatements, the statement's) whole text with NewText, as written in the script
+	 * (`"santa" SayM(TEXT("XMS010", "Hi"), TEXT("XMS010_ChildSafe", "Hi"), "Happy")`; a statement with a block without
+	 * it, or with an empty `{ }`), as one undoable change, and draws the node again: for changing the command and its
+	 * arguments together (a Say into a SayM). It keeps its comment, ID, position, disabled state and wires. False,
+	 * with why, if it's refused: it must still be one call of a command, of the same kind (a command with a block for
+	 * one with a block, so its pin and wire stay); a statement in a row must be one its entry holds; and a node whose
+	 * entries are drawn in their rows keeps its command. Its decorator is the new command's, if it has one.
+	 */
+	TFunction<bool(const FString& NewText, FString& OutError)> SetNodeText;
+	/**
+	 * The node itself (a statement's context: its node's), as the graph panel's SGraphNode::GetNodeObj gives it: for
+	 * telling another node's MoveEntryStatementToNode or MoveEntryToNode where to move to (a drag from one node to another).
+	 */
+	UEdGraphNode* GraphNode = nullptr;
 	/** Its comment (the `//` lines above it, without the slashes; lines separated by '\n'), or empty. */
 	FString Comment;
 	/** Its compile error, from the last Compile, or empty (a row can outline its line in red). */
@@ -124,6 +140,20 @@ struct FBangoNodeDecoratorContext
 	 * has no Add pin button: its rows give their own.
 	 */
 	TFunction<void()> AddEntry;
+	/**
+	 * Moves statement FromIndex of entry FromEntry (drawn in its row) to before ToIndex in entry ToEntry of ToNode (an
+	 * entry drawn in its row, of a node in the same graph whose entries hold it; or of this node), as one undoable
+	 * change: its comment, ID, disabled state and block go with it, and the wire on its pin (an option's), so what's
+	 * wired after it stays where it is, still wired. False, with why, if it's refused. Both nodes are drawn again.
+	 */
+	TFunction<bool(int32 FromEntry, int32 FromIndex, UEdGraphNode* ToNode, int32 ToEntry, int32 ToIndex, FString& OutError)> MoveEntryStatementToNode;
+	/**
+	 * Moves entry Entry (its condition, whether it's disabled, its statements, and the wires on its pin and theirs) to
+	 * become entry ToEntry of ToNode, another node of the same command in the graph, as one undoable change; or, with
+	 * this node, to that place in it (MoveEntry moves one step). Entries stay above a default; a default goes last, to
+	 * a node without one (and without an `entry:`, which always passes). False, with why, if it's refused.
+	 */
+	TFunction<bool(int32 Entry, UEdGraphNode* ToNode, int32 ToEntry, FString& OutError)> MoveEntryToNode;
 	TFunction<void()> AddDefaultEntry;
 	/** Whether a default can be added (there's none yet, and every enabled entry has a condition). */
 	bool bCanAddDefaultEntry = false;
@@ -134,7 +164,7 @@ struct FBangoNodeDecoratorContext
 	TArray<bool> EntryDrawsStatements;
 	/**
 	 * For an entry drawn in its row: its statements, in order (an empty list for the others), each a context as a
-	 * node's is (CommandName, Layout, NodeText, bBlock, bDisabled, Comment, ErrorMessage, SetFieldValue), so the row
+	 * node's is (CommandName, Layout, NodeText, bBlock, bDisabled, Comment, ErrorMessage, SetFieldValue, SetNodeText), so the row
 	 * can draw and edit each one as the command's own node would be.
 	 */
 	TArray<TArray<TSharedPtr<FBangoNodeDecoratorContext>>> EntryStatements;

@@ -813,4 +813,269 @@ bool FBangoNodeAreasTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBangoSetNodeTextTest, "Bango.ScriptEditor.SetNodeText",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBangoSetNodeTextTest::RunTest(const FString& Parameters)
+{
+	// A node's, or a statement's, whole text replaced in one change: a Say made a SayM.
+	FBangoCommandTable Table;
+	FString TableError;
+	TestTrue(TEXT("TxtSay"), Table.Add(FBangoCommandSignature::Make(TEXT("TxtSay")).Param(TEXT("N"), FBangoType::Int()), TableError));
+	TestTrue(TEXT("TxtSayM"), Table.Add(FBangoCommandSignature::Make(TEXT("TxtSayM")).Param(TEXT("N"), FBangoType::Int()).Param(TEXT("M"), FBangoType::Int()), TableError));
+	TestTrue(TEXT("TxtBlk"), Table.Add(FBangoCommandSignature::Make(TEXT("TxtBlk")).Block(), TableError));
+	TestTrue(TEXT("TxtAsk"), Table.Add(FBangoCommandSignature::Make(TEXT("TxtAsk")).Block().Entries()
+		.EntriesHold({ TEXT("TxtOpt"), TEXT("TxtOptB"), TEXT("TxtLine"), TEXT("TxtLineM") }, /*bMany*/ true), TableError));
+	TestTrue(TEXT("TxtOpt"), Table.Add(FBangoCommandSignature::Make(TEXT("TxtOpt")).Param(TEXT("N"), FBangoType::Int()).Block(), TableError));
+	TestTrue(TEXT("TxtOptB"), Table.Add(FBangoCommandSignature::Make(TEXT("TxtOptB")).Param(TEXT("N"), FBangoType::Int()).Block(), TableError));
+	TestTrue(TEXT("TxtLine"), Table.Add(FBangoCommandSignature::Make(TEXT("TxtLine")).Param(TEXT("N"), FBangoType::Int()), TableError));
+	TestTrue(TEXT("TxtLineM"), Table.Add(FBangoCommandSignature::Make(TEXT("TxtLineM")).Param(TEXT("N"), FBangoType::Int()).Param(TEXT("M"), FBangoType::Int()), TableError));
+
+	class FTextRowDecorator : public IBangoNodeDecorator
+	{
+	public:
+		virtual bool DrawsEntryStatements(const FBangoNodeDecoratorContext&, int32) const override { return true; }
+	};
+	Bango::RegisterNodeDecorator(TEXT("TxtAsk"), MakeShared<FTextRowDecorator>());
+	ON_SCOPE_EXIT
+	{
+		Bango::UnregisterNodeDecorator(TEXT("TxtAsk"));
+	};
+
+	// (A blank first line: a comment on line 1 would be the script's description, not the node's comment.)
+	const TCHAR* Source =
+		TEXT("\n")
+		TEXT("// a line\n")
+		TEXT("TxtSay(1);              //@1(10, 0)\n")
+		TEXT("TxtBlk()                //@2(10, 2)\n")
+		TEXT("{\n")
+		TEXT("\tTxtSay(2);           //@3(20, 2)\n")
+		TEXT("}\n")
+		TEXT("TxtAsk()                //@4(10, 6)\n")
+		TEXT("{\n")
+		TEXT("\tentry if (true):\n")
+		TEXT("\t{\n")
+		TEXT("\t\t// an option\n")
+		TEXT("\t\tTxtOpt(1)         //@5(20, 6)\n")
+		TEXT("\t\t{\n")
+		TEXT("\t\t\tTxtSay(3);    //@6(30, 6)\n")
+		TEXT("\t\t}\n")
+		TEXT("\t\tTxtLine(4);       //@7(20, 8)\n")
+		TEXT("\t}\n")
+		TEXT("}\n");
+	FBangoGraphDocument Doc;
+	FBangoCompileError Error;
+	if (!TestTrue(TEXT("build"), Bango::BuildGraph(Source, TEXT("settext.bango"), Doc, Error)))
+	{
+		AddError(Error.ToString());
+		return false;
+	}
+	const TSharedPtr<FBangoNodeLayoutContext> Context = MakeShared<FBangoNodeLayoutContext>(Bango::MakeNodeLayoutContext(Doc, &Table));
+	TStrongObjectPtr<UEdGraph> Graph(BangoScriptEditor::CreateEdGraph(Doc.Main, Context));
+	TMap<int64, UBangoEdGraphNode*> ById;
+	for (UEdGraphNode* EdNode : Graph->Nodes)
+	{
+		if (UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(EdNode))
+		{
+			ById.Add(Node->NodeID, Node);
+		}
+	}
+	if (!TestTrue(TEXT("the nodes"), ById.Contains(1) && ById.Contains(2) && ById.Contains(4) && ById.Contains(6) && ById[4]->IsEntryInRow(0)))
+	{
+		return false;
+	}
+	UBangoEdGraphNode* Line = ById[1];
+	UBangoEdGraphNode* Blk = ById[2];
+	UBangoEdGraphNode* Ask = ById[4];
+	auto LinkedNode = [](UEdGraphPin* Pin) -> UEdGraphNode*
+	{
+		return Pin && Pin->LinkedTo.Num() == 1 ? Pin->LinkedTo[0]->GetOwningNode() : nullptr;
+	};
+
+	// A node.
+	FString EditError;
+	TestTrue(TEXT("the decorator can replace a command node's text"), (bool)Line->MakeDecoratorContext().SetNodeText);
+	TestTrue(TEXT("a Say made a SayM"), Line->SetNodeText(TEXT("TxtSayM(1, 5);"), EditError) && Line->Text == TEXT("TxtSayM(1, 5)"));
+	TestTrue(TEXT("it keeps its ID, comment and wires"), Line->NodeID == 1 && Line->NodeComment == TEXT("a line")
+		&& Line->GetInputPin()->LinkedTo.Num() == 1 && LinkedNode(Line->GetNextPin()) == Blk);
+	TestTrue(TEXT("the same text again: nothing to do"), Line->SetNodeText(TEXT("TxtSayM(1, 5)"), EditError));
+	TestFalse(TEXT("not an assignment"), Line->SetNodeText(TEXT("_x = 1"), EditError));
+	TestFalse(TEXT("not a declaration"), Line->SetNodeText(TEXT("int _x = 1"), EditError));
+	TestFalse(TEXT("not two lines"), Line->SetNodeText(TEXT("TxtSay(1)\nTxtSay(2)"), EditError));
+	TestFalse(TEXT("not a block command, for a node without a block"), Line->SetNodeText(TEXT("TxtBlk()"), EditError));
+	TestFalse(TEXT("not a command without a block, for a block's node (its Body would be lost)"), Blk->SetNodeText(TEXT("TxtSay(9)"), EditError));
+	TestFalse(TEXT("not with a block written in"), Blk->SetNodeText(TEXT("TxtBlk() { }"), EditError));
+	TestTrue(TEXT("a block's node keeps its Body wire"), LinkedNode(Blk->GetBranchPin(0)) == ById[3]);
+	TestFalse(TEXT("not another command for a node whose entries are drawn in their rows"), Ask->SetNodeText(TEXT("TxtBlk()"), EditError));
+	TestTrue(TEXT("its own command, again, is fine"), Ask->SetNodeText(TEXT("TxtAsk()"), EditError));
+
+	// A statement in a row.
+	const FBangoNodeDecoratorContext Told = Ask->MakeDecoratorContext();
+	TestTrue(TEXT("the decorator can replace a statement's text"), Told.EntryStatements.Num() == 1 && Told.EntryStatements[0].Num() == 2
+		&& Told.EntryStatements[0][1]->SetNodeText);
+	TestTrue(TEXT("a line made a mature line"), Ask->SetEntryStatementText(0, 1, TEXT("TxtLineM(4, 5);"), EditError)
+		&& Ask->EntryRows[0].Statements[1].Text == TEXT("TxtLineM(4, 5)") && Ask->EntryRows[0].Statements[1].NodeID == 7);
+	TestTrue(TEXT("an option made another, written without its block"), Ask->SetEntryStatementText(0, 0, TEXT("TxtOptB(2)"), EditError)
+		&& Ask->EntryRows[0].Statements[0].Text == TEXT("TxtOptB(2)") && Ask->EntryRows[0].Statements[0].Comment == TEXT("an option"));
+	TestTrue(TEXT("its pin keeps its wire"), LinkedNode(Ask->GetStatementPin(0, 0)) == ById[6]);
+	TestFalse(TEXT("not a command without a block, for an option (its pin would go)"), Ask->SetEntryStatementText(0, 0, TEXT("TxtLine(1)"), EditError));
+	TestFalse(TEXT("not a command with a block, for a line"), Ask->SetEntryStatementText(0, 1, TEXT("TxtOpt(1) { }"), EditError));
+	TestFalse(TEXT("not a command the entry doesn't hold"), Ask->SetEntryStatementText(0, 1, TEXT("TxtSay(1)"), EditError));
+	TestTrue(TEXT("through the decorator's context"), Told.EntryStatements[0][1]->SetNodeText(TEXT("TxtLine(6)"), EditError)
+		&& Ask->EntryRows[0].Statements[1].Text == TEXT("TxtLine(6)"));
+
+	// Read back as text.
+	FBangoGraphDocument Back;
+	FString BuildError;
+	TArray<UEdGraph*> Graphs = { Graph.Get() };
+	FString BackText;
+	FString WriteError;
+	const bool bWritten = BangoScriptEditor::BuildDocument(Graphs, Back, nullptr, BuildError) && Bango::WriteGraphText(Back, BackText, WriteError);
+	TestTrue(*FString::Printf(TEXT("reads back (%s%s)"), *BuildError, *WriteError), bWritten);
+	TestTrue(TEXT("with the new text, comments and all"), BackText.Contains(TEXT("// a line")) && BackText.Contains(TEXT("TxtSayM(1, 5);")) && BackText.Contains(TEXT("// an option"))
+		&& BackText.Contains(TEXT("TxtOptB(2)")) && BackText.Contains(TEXT("TxtLine(6);")) && BackText.Contains(TEXT("TxtSay(3);")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBangoMoveToNodeTest, "Bango.ScriptEditor.MoveToNode",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBangoMoveToNodeTest::RunTest(const FString& Parameters)
+{
+	// A statement, or a whole entry, moved to another node of the same command.
+	FBangoCommandTable Table;
+	FString TableError;
+	TestTrue(TEXT("MvAsk"), Table.Add(FBangoCommandSignature::Make(TEXT("MvAsk")).Block().Entries()
+		.EntriesHold({ TEXT("MvOpt"), TEXT("MvLine") }, /*bMany*/ true).DefaultHoldsAnything(), TableError));
+	TestTrue(TEXT("MvOther"), Table.Add(FBangoCommandSignature::Make(TEXT("MvOther")).Block().Entries()
+		.EntriesHold({ TEXT("MvLine") }, /*bMany*/ true), TableError));
+	TestTrue(TEXT("MvOpt"), Table.Add(FBangoCommandSignature::Make(TEXT("MvOpt")).Param(TEXT("N"), FBangoType::Int()).Block(), TableError));
+	TestTrue(TEXT("MvLine"), Table.Add(FBangoCommandSignature::Make(TEXT("MvLine")).Param(TEXT("N"), FBangoType::Int()), TableError));
+	TestTrue(TEXT("MvLog"), Table.Add(FBangoCommandSignature::Make(TEXT("MvLog")).Param(TEXT("N"), FBangoType::Int()), TableError));
+
+	class FMoveRowDecorator : public IBangoNodeDecorator
+	{
+	public:
+		virtual bool DrawsEntryStatements(const FBangoNodeDecoratorContext&, int32) const override { return true; }
+	};
+	Bango::RegisterNodeDecorator(TEXT("MvAsk"), MakeShared<FMoveRowDecorator>());
+	Bango::RegisterNodeDecorator(TEXT("MvOther"), MakeShared<FMoveRowDecorator>());
+	ON_SCOPE_EXIT
+	{
+		Bango::UnregisterNodeDecorator(TEXT("MvAsk"));
+		Bango::UnregisterNodeDecorator(TEXT("MvOther"));
+	};
+
+	const TCHAR* Source =
+		TEXT("MvAsk()                 //@1(10, 0)\n")
+		TEXT("{\n")
+		TEXT("\tentry if (true):\n")
+		TEXT("\t{\n")
+		TEXT("\t\t// opt\n")
+		TEXT("\t\tMvOpt(1)            //@2(20, 0)\n")
+		TEXT("\t\t{\n")
+		TEXT("\t\t\tMvLog(1);       //@3(30, 0)\n")
+		TEXT("\t\t}\n")
+		TEXT("\t\tMvLine(2);          //@4(20, 2)\n")
+		TEXT("\t}\n")
+		TEXT("\tentry if (false):\n")
+		TEXT("\t{\n")
+		TEXT("\t\tMvLine(3);          //@5(20, 4)\n")
+		TEXT("\t}\n")
+		TEXT("\tdefault:\n")
+		TEXT("\t{\n")
+		TEXT("\t\tMvLog(9);           //@6(20, 6)\n")
+		TEXT("\t}\n")
+		TEXT("}\n")
+		TEXT("MvAsk()                 //@7(10, 10)\n")
+		TEXT("{\n")
+		TEXT("\tentry if (1 > 0):\n")
+		TEXT("\t{\n")
+		TEXT("\t\tMvLine(4);          //@8(20, 10)\n")
+		TEXT("\t}\n")
+		TEXT("}\n")
+		TEXT("MvOther()               //@9(10, 14)\n")
+		TEXT("{\n")
+		TEXT("\tentry if (true):\n")
+		TEXT("\t{\n")
+		TEXT("\t\tMvLine(5);          //@10(20, 14)\n")
+		TEXT("\t}\n")
+		TEXT("}\n");
+	FBangoGraphDocument Doc;
+	FBangoCompileError Error;
+	if (!TestTrue(TEXT("build"), Bango::BuildGraph(Source, TEXT("move.bango"), Doc, Error)))
+	{
+		AddError(Error.ToString());
+		return false;
+	}
+	const TSharedPtr<FBangoNodeLayoutContext> Context = MakeShared<FBangoNodeLayoutContext>(Bango::MakeNodeLayoutContext(Doc, &Table));
+	TStrongObjectPtr<UEdGraph> Graph(BangoScriptEditor::CreateEdGraph(Doc.Main, Context));
+	TMap<int64, UBangoEdGraphNode*> ById;
+	for (UEdGraphNode* EdNode : Graph->Nodes)
+	{
+		if (UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(EdNode))
+		{
+			ById.Add(Node->NodeID, Node);
+		}
+	}
+	if (!TestTrue(TEXT("the nodes"), ById.Contains(1) && ById.Contains(3) && ById.Contains(6) && ById.Contains(7) && ById.Contains(9)))
+	{
+		return false;
+	}
+	UBangoEdGraphNode* A = ById[1];
+	UBangoEdGraphNode* B = ById[7];
+	UBangoEdGraphNode* Other = ById[9];
+	if (!TestTrue(TEXT("entries drawn in their rows"), A->IsEntryInRow(0) && A->IsEntryInRow(1) && !A->IsEntryInRow(2) && B->IsEntryInRow(0) && Other->IsEntryInRow(0)))
+	{
+		return false;
+	}
+	auto LinkedNode = [](UEdGraphPin* Pin) -> UEdGraphNode*
+	{
+		return Pin && Pin->LinkedTo.Num() == 1 ? Pin->LinkedTo[0]->GetOwningNode() : nullptr;
+	};
+	const FBangoNodeDecoratorContext Told = A->MakeDecoratorContext();
+	TestTrue(TEXT("the decorator is told its node, and can move to another"), Told.GraphNode == A && Told.MoveEntryStatementToNode && Told.MoveEntryToNode
+		&& Told.EntryStatements.Num() == 3 && Told.EntryStatements[0].Num() == 2 && Told.EntryStatements[0][0]->GraphNode == A);
+
+	// A statement: an option, with what's wired after it.
+	FString MoveError;
+	TestTrue(TEXT("an option moved to another node"), Told.MoveEntryStatementToNode(0, 0, B, 0, 0, MoveError));
+	TestTrue(TEXT("it's there, first, with its ID and comment"), B->EntryRows[0].Statements.Num() == 2 && B->EntryRows[0].Statements[0].NodeID == 2
+		&& B->EntryRows[0].Statements[0].Comment == TEXT("opt") && B->EntryRows[0].Statements[1].NodeID == 8);
+	TestTrue(TEXT("and gone from its own"), A->EntryRows[0].Statements.Num() == 1 && A->EntryRows[0].Statements[0].NodeID == 4 && !A->GetStatementPin(0, 0));
+	TestTrue(TEXT("its pin keeps its wire"), LinkedNode(B->GetStatementPin(0, 0)) == ById[3]);
+	TestFalse(TEXT("not into a node whose entries don't hold it"), B->MoveEntryStatementToNode(0, 0, Other, 0, 0, MoveError));
+	TestFalse(TEXT("not into an entry drawn as nodes"), B->MoveEntryStatementToNode(0, 1, A, 2, 0, MoveError));
+	TestFalse(TEXT("not a statement it hasn't got"), B->MoveEntryStatementToNode(0, 5, A, 0, 0, MoveError));
+	TestTrue(TEXT("within its node, as MoveEntryStatement"), B->MoveEntryStatementToNode(0, 1, B, 0, 0, MoveError) && B->EntryRows[0].Statements[0].NodeID == 8);
+
+	// A whole entry.
+	TestTrue(TEXT("an entry moved to another node"), B->MoveEntryToNode(0, A, 1, MoveError));
+	TestTrue(TEXT("it's there, above the default"), A->CaseValues == TArray<FString>({ TEXT("true"), TEXT("1 > 0"), TEXT("false"), FString() })
+		&& A->IsDefaultEntry(3) && A->IsEntryInRow(1) && A->EntryRows[1].Statements.Num() == 2 && B->CaseValues.Num() == 0);
+	TestTrue(TEXT("its option's pin keeps its wire"), LinkedNode(A->GetStatementPin(1, 1)) == ById[3]);
+	TestTrue(TEXT("the default keeps its wire"), LinkedNode(A->GetBranchPin(3)) == ById[6]);
+	TestFalse(TEXT("not to a node of another command"), A->MoveEntryToNode(0, Other, 0, MoveError));
+	TestTrue(TEXT("the default, to a node without one"), A->MoveEntryToNode(3, B, 0, MoveError) && B->CaseValues.Num() == 1 && B->IsDefaultEntry(0)
+		&& !A->HasDefaultEntry() && A->CaseValues.Num() == 3 && LinkedNode(B->GetBranchPin(0)) == ById[6]);
+	TestTrue(TEXT("within its node, to any place in one change"), A->MoveEntryToNode(0, A, 2, MoveError)
+		&& A->CaseValues == TArray<FString>({ TEXT("1 > 0"), TEXT("false"), TEXT("true") }) && A->EntryRows[2].Statements.Num() == 1 && A->EntryRows[2].Statements[0].NodeID == 4);
+	TestTrue(TEXT("an entry: with no condition"), A->SetCaseValues(2, FString(), MoveError));
+	TestFalse(TEXT("not an 'entry:' to a node with a default (it would never run)"), A->MoveEntryToNode(2, B, 0, MoveError));
+	TestFalse(TEXT("not a default to a node with an 'entry:'"), B->MoveEntryToNode(0, A, 0, MoveError));
+
+	// Read back as text.
+	FBangoGraphDocument Back;
+	FString BuildError;
+	FString WriteError;
+	FString BackText;
+	TArray<UEdGraph*> Graphs = { Graph.Get() };
+	const bool bWritten = BangoScriptEditor::BuildDocument(Graphs, Back, nullptr, BuildError) && Bango::WriteGraphText(Back, BackText, WriteError);
+	FBangoScript Script;
+	FBangoCompileError ParseError;
+	TestTrue(*FString::Printf(TEXT("reads back, and parses (%s%s)"), *BuildError, *WriteError), bWritten && Bango::ParseScript(BackText, TEXT("back.bango"), Script, ParseError));
+	TestTrue(TEXT("with the option's comment and its block"), BackText.Contains(TEXT("// opt")) && BackText.Contains(TEXT("MvLog(1);")) && BackText.Contains(TEXT("MvLog(9);")));
+	return true;
+}
+
 #endif
