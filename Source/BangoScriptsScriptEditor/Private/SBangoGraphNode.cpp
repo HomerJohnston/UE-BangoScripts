@@ -468,7 +468,7 @@ TSharedRef<SWidget> SBangoGraphNode::MakeDefaultCaseBox(bool bEntry) const
 	// Looks like a case's box, greyed out: Default has no values (or condition) to type.
 	const bool bDisabled = bEntry && BangoNode && BangoNode->EntryDisabled.IsValidIndex(BangoNode->CaseValues.Num() - 1) && BangoNode->EntryDisabled.Last();
 	return SNew(SBorder)
-		.BorderImage(FAppStyle::GetBrush("ToolPanel.DarkGroupBorder"))
+		.BorderImage(FAppStyle::GetBrush("NoBorder"))
 		.Padding(FMargin(4.0f, 0.0f, 3.0f, 0.0f))
 		.ColorAndOpacity(FLinearColor(1.0f, 1.0f, 1.0f, bDisabled ? 0.3f : 0.6f))
 		.ToolTipText(bEntry
@@ -625,7 +625,7 @@ TSharedRef<SWidget> SBangoGraphNode::MakeCaseValueBox(int32 Case)
 		.ColorAndOpacity(FLinearColor(1.0f, 1.0f, 1.0f, bEntryDisabled ? 0.45f : 1.0f))
 		[
 			SNew(SBorder)
-			.BorderImage(FAppStyle::GetBrush("ToolPanel.DarkGroupBorder"))
+			.BorderImage(FAppStyle::GetBrush("NoBorder"))
 			.Padding(FMargin(4.0f, 0.0f, 3.0f, 0.0f))
 			[
 				SNew(SBox)

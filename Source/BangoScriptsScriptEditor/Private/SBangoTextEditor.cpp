@@ -429,8 +429,16 @@ void SBangoTextEditor::SetText(const FText& InText)
 	TextBox->SetText(FText::FromString(VisibleText));
 	if (bKeepPlace)
 	{
-		RestoreTopLine = FMath::RoundToInt(TopFraction * OldLines);
-		RestoreCursor = Cursor;
+		const int32 NewLines = FMath::Max(Metadata.GetLines().Num(), 1);
+		// The cursor where it was (the box keeps it, unless it's past the new text's end, or the box had focus, when
+		// it's put at the end).
+		GoTo(Cursor);
+		// Going there asks the box to scroll the cursor into view, and so would the end. The box keeps its scroll offset,
+		// so ask instead for the first whole line that was in view, which is at the top of it already: nothing moves.
+		const float TopLines = TopFraction * OldLines;
+		TextBox->ScrollTo(FTextLocation(FMath::Clamp(FMath::CeilToInt(TopLines), 0, NewLines - 1), 0));
+		// In case the offset wasn't kept, Tick checks it once the new text is laid out.
+		RestoreScrollFraction = FMath::Clamp(TopLines / NewLines, 0.0f, 1.0f);
 		RestorePlaceStep = 1;
 	}
 }
@@ -866,20 +874,16 @@ void SBangoTextEditor::Tick(const FGeometry& AllottedGeometry, const double InCu
 {
 	SCompoundWidget::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
 
-	// Putting the view and the cursor back after SetText (RestorePlaceStep): the top line first, then the cursor.
+	// After SetText, the view where it was (RestorePlaceStep): only if the box didn't keep it, by more than a line, so a
+	// kept view doesn't twitch.
 	if (RestorePlaceStep > 0 && TextBox.IsValid())
 	{
+		RestorePlaceStep = 0;
 		const int32 NumLines = FMath::Max(Metadata.GetLines().Num(), 1);
-		if (RestorePlaceStep == 1)
+		if (VScrollBar.IsValid() && FMath::Abs(VScrollBar->DistanceFromTop() - RestoreScrollFraction) * NumLines > 1.0f)
 		{
-			// Scrolling up to a line puts it at the top of the view (the box is at the end after SetText).
-			TextBox->ScrollTo(FTextLocation(FMath::Clamp(RestoreTopLine, 0, NumLines - 1), 0));
-			RestorePlaceStep = 2;
-		}
-		else
-		{
-			RestorePlaceStep = 0;
-			GoTo(RestoreCursor); // clamped to the new text
+			// As if the scroll bar were dragged there: the box scrolls to it (its own way is protected).
+			VScrollBar->SetState(RestoreScrollFraction, VScrollBar->ThumbSizeFraction(), /*bCallOnUserScrolled*/ true);
 		}
 	}
 

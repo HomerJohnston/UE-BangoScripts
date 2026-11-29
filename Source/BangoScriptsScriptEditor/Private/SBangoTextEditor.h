@@ -340,13 +340,13 @@ private:
 	/** Bango::GetDefinesFingerprint when the text was last coloured: when the defines change, it's coloured and compiled again. */
 	uint64 DefinesFingerprint = 0;
 	/**
-	 * After SetText put new text in a box that had text (the graph was saved or changed): where the view and the cursor
-	 * were, put back over the next two frames, once the new text is laid out. 0: nothing to do; 1: scroll the line that
-	 * was at the top back to the top; 2: then put the cursor back (it's in view by then, so nothing scrolls).
+	 * After SetText put new text in a box that had text (the graph was saved or changed), the view stays where it was:
+	 * SetText puts the cursor back at once and keeps the box's scroll offset, and on the next Tick (RestorePlaceStep 1),
+	 * once the new text is laid out, the view is scrolled to RestoreScrollFraction (of the text's height) if it isn't
+	 * there already, more than a line out.
 	 */
 	int32 RestorePlaceStep = 0;
-	int32 RestoreTopLine = 0;
-	FTextLocation RestoreCursor;
+	float RestoreScrollFraction = 0.0f;
 	double LastEditSeconds = 0.0;
 	/** The first compile error, if the last compile had one (hidden again as soon as the text changes). */
 	bool bHasCompileError = false;
