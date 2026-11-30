@@ -250,6 +250,14 @@ public:
 	 * or statement right-clicked (Context.SetMenuTarget: Insert Entry Block Above / Below, Delete Entry) are there either way.
 	 */
 	virtual bool ShowsEntriesMenu(const FBangoNodeDecoratorContext& Context) const { return true; }
+	/**
+	 * For an entry drawn in its row: the statement an insert-here + (SBangoEntryDragRow's) puts before statement
+	 * Index of entry Entry, written as in the script (one with a block with an empty one: `hojo AddPrompt(TEXT("ID",
+	 * "")) { }`). Asked when it's clicked, so it can make a new line ID. Empty: nothing is inserted.
+	 */
+	virtual FString MakeNewStatement(const FBangoNodeDecoratorContext& Context, int32 Entry, int32 Index) const { return FString(); }
+	/** The + 's tooltip there ("Insert a line here"); empty for the usual one. */
+	virtual FText GetInsertStatementTooltip(const FBangoNodeDecoratorContext& Context, int32 Entry, int32 Index) const { return FText::GetEmpty(); }
 };
 
 /**

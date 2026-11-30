@@ -1226,6 +1226,7 @@ bool FBangoDragToGraphTest::RunTest(const FString& Parameters)
 	{
 	public:
 		virtual bool DrawsEntryStatements(const FBangoNodeDecoratorContext&, int32) const override { return true; }
+		virtual FString MakeNewStatement(const FBangoNodeDecoratorContext&, int32, int32 Index) const override { return FString::Printf(TEXT("DgLine(%d)"), 100 + Index); }
 	};
 	Bango::RegisterNodeDecorator(TEXT("DgAsk"), MakeShared<FDragRowDecorator>());
 	ON_SCOPE_EXIT
@@ -1285,8 +1286,9 @@ bool FBangoDragToGraphTest::RunTest(const FString& Parameters)
 				SNullWidget::NullWidget
 			];
 		const TSharedRef<SBangoEntryDragRow> EntryRow = SNew(SBangoEntryDragRow).Kind(EBangoEntryDragKind::Entry).GraphNode(Ask).Entry(0)
+			.Header(SBangoEntryDragRow::MakeGrip(TWeakPtr<SWidget>(), FText::GetEmpty(), /*bFullHeight*/ true))
 			[
-				SBangoEntryDragRow::MakeGrip(TWeakPtr<SWidget>(), FText::GetEmpty(), /*bFullHeight*/ true)
+				SBangoEntryDragRow::MakeFirstStatementGap(TWeakPtr<SWidget>(), Ask, 0)
 			];
 		FBangoEntryDropPlace FirstLine;
 		FirstLine.Entry = 1;
@@ -1334,6 +1336,12 @@ bool FBangoDragToGraphTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("holding the entry"), NewAsk->CaseValues == TArray<FString>({ TEXT("true") }) && NewAsk->IsEntryInRow(0) && NewAsk->EntryRows[0].Statements.Num() == 3);
 	TestTrue(TEXT("its option still wired"), LinkedNode(NewAsk->GetStatementPin(0, 1)) == ById[4]);
 	TestTrue(TEXT("the old node keeps its default"), Ask->CaseValues.Num() == 1 && Ask->IsDefaultEntry(0) && LinkedNode(Ask->GetBranchPin(0)) == ById[6]);
+
+	// An insert-here + : the decorator's new statement, put in.
+	const TSharedPtr<IBangoNodeDecorator> AskDecorator = NewAsk->GetNodeDecorator();
+	const FString NewLine = AskDecorator.IsValid() ? AskDecorator->MakeNewStatement(NewAsk->MakeDecoratorContext(), 0, 0) : FString();
+	TestTrue(*FString::Printf(TEXT("the decorator's new statement goes in, as a + puts it (%s)"), *DragError), NewLine == TEXT("DgLine(100)")
+		&& NewAsk->InsertEntryStatement(0, 0, NewLine, DragError) && NewAsk->EntryRows[0].Statements.Num() == 4);
 
 	// Read back.
 	FBangoGraphDocument Back;

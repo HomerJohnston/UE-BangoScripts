@@ -1,6 +1,10 @@
 #include "SBangoEntryDragRow.h"
 
 #include "BangoEdGraphNode.h"
+#include "BangoNodeDecorator.h"
+#include "Editor.h"
+#include "Styling/SlateTypes.h"
+#include "Widgets/Input/SButton.h"
 #include "BangoGraphEdit.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "EdGraph/EdGraph.h"
@@ -199,6 +203,10 @@ const FBangoEntryDragStyle& FBangoEntryDragStyle::GetDefault()
 		Out.TrashBrush = &RoundedWhite;
 		Out.TrashIcon = FAppStyle::GetBrush("Icons.Delete");
 		Out.VisualBrush = FAppStyle::GetBrush("Graph.Node.Body");
+		Out.ControlButtonStyle = &FAppStyle::Get().GetWidgetStyle<FButtonStyle>("SimpleButton");
+		Out.EnabledIcon = FAppStyle::GetBrush("Icons.Visible");
+		Out.DisabledIcon = FAppStyle::GetBrush("Icons.Hidden");
+		Out.InsertIcon = FAppStyle::GetBrush("Icons.Plus");
 		return Out;
 	}();
 	return Default;
@@ -214,6 +222,10 @@ FBangoEntryDragStyle FBangoEntryDragStyle::WithDefaults() const
 	Out.TrashBrush = Out.TrashBrush ? Out.TrashBrush : Default.TrashBrush;
 	Out.TrashIcon = Out.TrashIcon ? Out.TrashIcon : Default.TrashIcon;
 	Out.VisualBrush = Out.VisualBrush ? Out.VisualBrush : Default.VisualBrush;
+	Out.ControlButtonStyle = Out.ControlButtonStyle ? Out.ControlButtonStyle : Default.ControlButtonStyle;
+	Out.EnabledIcon = Out.EnabledIcon ? Out.EnabledIcon : Default.EnabledIcon;
+	Out.DisabledIcon = Out.DisabledIcon ? Out.DisabledIcon : Default.DisabledIcon;
+	Out.InsertIcon = Out.InsertIcon ? Out.InsertIcon : Default.InsertIcon;
 	return Out;
 }
 
@@ -337,6 +349,9 @@ void SBangoEntryDragRow::Construct(const FArguments& InArgs)
 	DragLabel = !InArgs._DragLabel.IsEmpty() ? InArgs._DragLabel
 		: Kind == EBangoEntryDragKind::Statement ? LOCTEXT("MoveLine", "Move line")
 		: FText::Format(LOCTEXT("MoveEntry", "Move entry {0}"), FText::AsNumber(Entry + 1));
+	EdgeOffset = InArgs._EdgeOffset.Get(Kind == EBangoEntryDragKind::Statement ? Style.StatementIndent : -Bango::NodePins::EdgeInset);
+	GripToolTip = !InArgs._GripToolTip.IsEmpty() ? InArgs._GripToolTip : LOCTEXT("Grip", "Drag to move it");
+	const bool bControls = InArgs._bShowsControls;
 	BangoEntryDragRowPrivate::LiveRows.Add(SharedThis(this));
 
 	const auto PlaceAbove = [this]() { const TSharedPtr<FBangoEntryDragOp> Op = GetActiveDrag(); return Op.IsValid() ? GetPlace(Op->Kind, true) : FBangoEntryDropPlace(); };
@@ -367,8 +382,29 @@ void SBangoEntryDragRow::Construct(const FArguments& InArgs)
 			SNew(SBox)
 			.Visibility_Lambda([this]() { return bDragging ? EVisibility::Hidden : EVisibility::Visible; })
 			[
-				InArgs._Content.Widget
+				// An entry's header first (its controls on it), then the rest.
+				Kind == EBangoEntryDragKind::Entry && InArgs._Header.IsValid()
+					? StaticCastSharedRef<SWidget>(SNew(SVerticalBox)
+						+ SVerticalBox::Slot()
+						.AutoHeight()
+						[
+							bControls ? MakeHeaderWithControls(InArgs._Header.ToSharedRef()) : InArgs._Header.ToSharedRef()
+						]
+						+ SVerticalBox::Slot()
+						.AutoHeight()
+						[
+							InArgs._Content.Widget
+						])
+					: InArgs._Content.Widget
 			]
+		]
+		// A statement's controls: a column outside the node at its left.
+		+ SOverlay::Slot()
+		.HAlign(HAlign_Left)
+		.VAlign(VAlign_Fill)
+		.Padding(-(Style.ButtonSize + Style.ControlsGap + EdgeOffset), 0, 0, 0)
+		[
+			Kind == EBangoEntryDragKind::Statement && bControls ? MakeStatementColumn() : SNullWidget::NullWidget
 		]
 		+ SOverlay::Slot()
 		[
@@ -395,12 +431,255 @@ void SBangoEntryDragRow::Construct(const FArguments& InArgs)
 	Box->AddSlot()
 	.AutoHeight()
 	[
-		MakeGapRow(MakeDropGap([this]() { return ShowsGap(false); }, PlaceBelow, NodePlaceBelow, Style), InArgs._GapBelow)
+		MakeGapRow(MakeDropGap([this]() { return ShowsGap(false); }, PlaceBelow, NodePlaceBelow, Style),
+			// A statement's insert here, after it, over its gap row (and the decorator's own GapBelow).
+			Kind == EBangoEntryDragKind::Statement && InArgs._bShowsInsert
+				? TSharedPtr<SWidget>(SNew(SOverlay)
+					+ SOverlay::Slot()
+					[
+						InArgs._GapBelow.IsValid() ? InArgs._GapBelow.ToSharedRef() : SNullWidget::NullWidget
+					]
+					+ SOverlay::Slot()
+					[
+						MakeInsertHere(SharedThis(this), GraphNode, Entry, Index + 1, EdgeOffset, Style)
+					])
+				: InArgs._GapBelow)
 	];
 	ChildSlot
 	[
 		Box
 	];
+}
+
+bool SBangoEntryDragRow::AreControlsShown(const TSharedPtr<const SWidget>& Widget)
+{
+	const bool bPlaying = GEditor && GEditor->PlayWorld;
+	return !bPlaying && Widget.IsValid() && BangoEntryDragRowPrivate::IsOwningNodeSelected(Widget);
+}
+
+TSharedRef<SWidget> SBangoEntryDragRow::MakeControlButton(const FSlateBrush* Icon, const FText& ToolTipText, TFunction<void()> OnClicked, float IconSize,
+	const FBangoEntryDragStyle& InStyle)
+{
+	TSharedPtr<SButton> Button;
+	SAssignNew(Button, SButton)
+		.Cursor(EMouseCursor::Default)
+		.ButtonStyle(InStyle.ControlButtonStyle)
+		.ContentPadding(0)
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
+		.ToolTipText(ToolTipText)
+		[
+			SNew(SImage)
+			.Image(Icon)
+			.DesiredSizeOverride(FVector2D(IconSize, IconSize))
+			.ColorAndOpacity(InStyle.ControlIconColor)
+		];
+	// Clicking one selects its node first, so the controls stay shown on the node drawn again after the change.
+	const TWeakPtr<SButton> WeakButton = Button;
+	Button->SetOnClicked(FOnClicked::CreateLambda([OnClicked, WeakButton]()
+	{
+		BangoEntryDragRowPrivate::SelectOwningNode(WeakButton.Pin());
+		if (OnClicked)
+		{
+			OnClicked();
+		}
+		return FReply::Handled();
+	}));
+	return Button.ToSharedRef();
+}
+
+TSharedRef<SWidget> SBangoEntryDragRow::MakeStatementColumn()
+{
+	const UBangoEdGraphNode* Node = GetBangoNode();
+	const bool bOff = Node && Node->IsEntryInRow(Entry) && Node->EntryRows[Entry].Statements.IsValidIndex(Index) && Node->EntryRows[Entry].Statements[Index].bDisabled;
+	const TWeakObjectPtr<UEdGraphNode> WeakNode = GraphNode;
+	const int32 InEntry = Entry;
+	const int32 InIndex = Index;
+	const TSharedRef<SWidget> Toggle = MakeControlButton(bOff ? Style.DisabledIcon : Style.EnabledIcon,
+		bOff ? LOCTEXT("Statement_Enable", "Enable") : LOCTEXT("Statement_Disable", "Disable (it's skipped)"),
+		[WeakNode, InEntry, InIndex, bOff]()
+		{
+			FString Error;
+			UBangoEdGraphNode* ToChange = Cast<UBangoEdGraphNode>(WeakNode.Get());
+			if (ToChange && !ToChange->SetEntryStatementDisabled(InEntry, InIndex, !bOff, Error))
+			{
+				BangoEntryDragRowPrivate::ReportError(Error);
+			}
+		}, Style.ButtonSize, Style);
+	const TWeakPtr<SWidget> WeakThis = SharedThis(this);
+	// As tall as the row (ColumnInset in from its top and bottom), ButtonSize wide, ControlsGap left of the node's edge;
+	// its holder covers the way on to the row, so the pointer can cross. Hidden while the row's dragged.
+	return SNew(SBorder)
+		.BorderImage(FAppStyle::GetNoBrush())
+		.Padding(FMargin(0, 0, FMath::Max(0.0f, Style.ControlsGap + EdgeOffset), 0))
+		.Cursor(EMouseCursor::Default)
+		.Visibility_Lambda([this, WeakThis]()
+		{
+			return !bDragging && AreControlsShown(WeakThis.Pin()) ? EVisibility::Visible : EVisibility::Collapsed;
+		})
+		[
+			SNew(SBox)
+			.WidthOverride(Style.ButtonSize)
+			.Padding(0, Style.ColumnInset, 0, Style.ColumnInset)
+			[
+				bCanDrag
+					? MakeGrip(WeakThis, GripToolTip, /*bFullHeight*/ true, Toggle, Style.ButtonSize, Style)
+					: StaticCastSharedRef<SWidget>(SNew(SBox).VAlign(VAlign_Center).HeightOverride(Style.ButtonSize)[Toggle])
+			]
+		];
+}
+
+TSharedRef<SWidget> SBangoEntryDragRow::MakeHeaderWithControls(const TSharedRef<SWidget>& Header)
+{
+	const UBangoEdGraphNode* Node = GetBangoNode();
+	const bool bOff = Node && Node->EntryDisabled.IsValidIndex(Entry) && Node->EntryDisabled[Entry];
+	const TWeakObjectPtr<UEdGraphNode> WeakNode = GraphNode;
+	const int32 InEntry = Entry;
+	const TSharedRef<SWidget> Toggle = MakeControlButton(bOff ? Style.DisabledIcon : Style.EnabledIcon,
+		bOff ? LOCTEXT("Entry_Enable", "Enable the entry") : LOCTEXT("Entry_Disable", "Disable the entry (it's left out)"),
+		[WeakNode, InEntry, bOff]()
+		{
+			if (UBangoEdGraphNode* ToChange = Cast<UBangoEdGraphNode>(WeakNode.Get()))
+			{
+				ToChange->SetEntryDisabled(InEntry, !bOff);
+			}
+		}, Style.ButtonSize, Style);
+
+	// The toggle, then (not for the default, which stays last) the grab handle, its right edge ControlsGap left of
+	// the node's edge, as a statement's column's is; vertically centred on the header. Their holder reaches
+	// ControlsHoverMargin past them each side, and on to the row, so the pointer can cross.
+	const float GripRoom = bCanDrag ? Style.ButtonSpacing + Style.ButtonSize : 0.0f;
+	const float ControlsWidth = Style.ButtonSize + GripRoom;
+	const float ToRow = FMath::Max(0.0f, Style.ControlsGap + EdgeOffset);
+	const float Reach = ControlsWidth + Style.ControlsGap + EdgeOffset + Style.ControlsHoverMargin;
+	TSharedPtr<SOverlay> HeaderOverlay;
+	SAssignNew(HeaderOverlay, SOverlay)
+		+ SOverlay::Slot()
+		[
+			Header
+		];
+	const TWeakPtr<SWidget> WeakHeader = HeaderOverlay;
+	HeaderOverlay->AddSlot()
+	.HAlign(HAlign_Left)
+	.VAlign(VAlign_Center)
+	.Padding(-Reach, 0, 0, 0)
+	[
+		SNew(SBorder)
+		.BorderImage(FAppStyle::GetNoBrush())
+		.Padding(FMargin(Style.ControlsHoverMargin, 0, ToRow + Style.ControlsHoverMargin, 0))
+		.Cursor(EMouseCursor::Default)
+		.Visibility_Lambda([this, WeakHeader]()
+		{
+			return !bDragging && AreControlsShown(WeakHeader.Pin()) ? EVisibility::Visible : EVisibility::Collapsed;
+		})
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			[
+				SNew(SBox)
+				.WidthOverride(Style.ButtonSize)
+				.HeightOverride(Style.ButtonSize)
+				[
+					Toggle
+				]
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Fill)
+			.Padding(bCanDrag ? Style.ButtonSpacing : 0.0f, 0, 0, 0)
+			[
+				bCanDrag
+					? StaticCastSharedRef<SWidget>(SNew(SBox)
+						.WidthOverride(Style.ButtonSize)
+						[
+							MakeGrip(WeakHeader, GripToolTip, /*bFullHeight*/ true, nullptr, Style.ButtonSize, Style)
+						])
+					: SNullWidget::NullWidget
+			]
+		]
+	];
+	return HeaderOverlay.ToSharedRef();
+}
+
+TSharedRef<SWidget> SBangoEntryDragRow::MakeInsertHere(const TWeakPtr<SWidget>& Owner, const TWeakObjectPtr<UEdGraphNode>& InGraphNode, int32 InEntry, int32 At,
+	float InEdgeOffset, const FBangoEntryDragStyle& InStyle)
+{
+	// The decorator's new statement, made when it's clicked (with a new line ID, say); its tooltip asked once, when first shown.
+	const auto Insert = [InGraphNode, InEntry, At]()
+	{
+		UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(InGraphNode.Get());
+		const TSharedPtr<IBangoNodeDecorator> Decorator = Node ? Node->GetNodeDecorator() : nullptr;
+		if (!Decorator.IsValid())
+		{
+			return;
+		}
+		const FBangoNodeDecoratorContext Context = Node->MakeDecoratorContext();
+		const FString Statement = Decorator->MakeNewStatement(Context, InEntry, At);
+		FString Error;
+		if (!Statement.IsEmpty() && !Node->InsertEntryStatement(InEntry, At, Statement, Error))
+		{
+			BangoEntryDragRowPrivate::ReportError(Error);
+		}
+	};
+	const TSharedRef<TOptional<FText>> Tip = MakeShared<TOptional<FText>>();
+	const auto GetTip = [InGraphNode, InEntry, At, Tip]()
+	{
+		if (!Tip->IsSet())
+		{
+			const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(InGraphNode.Get());
+			const TSharedPtr<IBangoNodeDecorator> Decorator = Node ? Node->GetNodeDecorator() : nullptr;
+			FText Text = Decorator.IsValid() ? Decorator->GetInsertStatementTooltip(Node->MakeDecoratorContext(), InEntry, At) : FText::GetEmpty();
+			*Tip = Text.IsEmpty() ? LOCTEXT("InsertHere", "Insert one here") : Text;
+		}
+		return Tip->GetValue();
+	};
+
+	// InsertButtonHeight tall, centred on the gap row (it overhangs it, asking for no room: a graph node doesn't
+	// clip), in the controls' column; shown with the controls, but not while a row's dragged (the drop gaps show then).
+	const float Overhang = (InStyle.InsertButtonHeight - InStyle.RowGapSpace) * 0.5f;
+	TSharedRef<SWidget> Button = MakeControlButton(InStyle.InsertIcon, FText::GetEmpty(), Insert, InStyle.InsertButtonHeight, InStyle);
+	Button->SetToolTipText(TAttribute<FText>::CreateLambda(GetTip));
+	return SNew(SBox)
+		.HeightOverride(InStyle.RowGapSpace)
+		[
+			SNew(SOverlay)
+			+ SOverlay::Slot()
+			.HAlign(HAlign_Left)
+			.VAlign(VAlign_Fill)
+			.Padding(-(InStyle.ButtonSize + InStyle.ControlsGap + InEdgeOffset), -Overhang, 0, -Overhang)
+			[
+				SNew(SBox)
+				.WidthOverride(InStyle.ButtonSize)
+				.HeightOverride(InStyle.InsertButtonHeight)
+				.Visibility_Lambda([Owner]()
+				{
+					return AreControlsShown(Owner.Pin()) && !FSlateApplication::Get().IsDragDropping() ? EVisibility::Visible : EVisibility::Hidden;
+				})
+				[
+					Button
+				]
+			]
+		];
+}
+
+TSharedRef<SWidget> SBangoEntryDragRow::MakeFirstStatementGap(const TWeakPtr<SWidget>& Owner, UEdGraphNode* InGraphNode, int32 InEntry,
+	const FBangoEntryDragStyle& InStyle, bool bShowsInsert)
+{
+	const FBangoEntryDragStyle GapStyle = InStyle.WithDefaults();
+	FBangoEntryDropPlace FirstLine;
+	FirstLine.Kind = EBangoEntryDragKind::Statement;
+	FirstLine.Entry = InEntry;
+	FirstLine.Index = 0;
+	return SNew(SOverlay)
+		+ SOverlay::Slot()
+		[
+			MakePlaceGap(Owner, FirstLine, EBangoEntryDragKind::Statement, GapStyle)
+		]
+		+ SOverlay::Slot()
+		[
+			bShowsInsert ? MakeInsertHere(Owner, InGraphNode, InEntry, 0, GapStyle.StatementIndent, GapStyle) : SNullWidget::NullWidget
+		];
 }
 
 SBangoEntryDragRow::~SBangoEntryDragRow()

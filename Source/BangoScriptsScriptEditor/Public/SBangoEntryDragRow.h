@@ -3,9 +3,11 @@
 #include "CoreMinimal.h"
 #include "Input/DragAndDrop.h"
 #include "Styling/SlateBrush.h"
+#include "Styling/SlateColor.h"
 #include "Widgets/SCompoundWidget.h"
 
 class SGraphNode;
+struct FButtonStyle;
 class SBangoEntryDragRow;
 class UEdGraphNode;
 class UBangoEdGraphNode;
@@ -56,6 +58,31 @@ struct BANGOSCRIPTSSCRIPTEDITOR_API FBangoEntryDragStyle
 	/** Behind the copy of a row shown under the pointer, at VisualOpacity. */
 	const FSlateBrush* VisualBrush = nullptr;
 	float VisualOpacity = 0.7f;
+
+	/**
+	 * The rows' controls, outside the node at its left while it's selected (not while a game plays in the editor):
+	 * a statement's grab handle with its disable toggle on its middle, an entry's disable toggle and grab handle on its
+	 * header, and an insert-here + in the gaps between statements. Their buttons' style (null: the editor's simple
+	 * button), the toggle's icons (enabled, disabled), the +'s, and their tint.
+	 */
+	const FButtonStyle* ControlButtonStyle = nullptr;
+	const FSlateBrush* EnabledIcon = nullptr;
+	const FSlateBrush* DisabledIcon = nullptr;
+	const FSlateBrush* InsertIcon = nullptr;
+	FSlateColor ControlIconColor = FSlateColor::UseForeground();
+	/** A control's width (and a toggle's height), and the room between an entry's toggle and its grab handle. */
+	float ButtonSize = 16.0f;
+	float ButtonSpacing = 2.0f;
+	/** From the controls' right edge (a statement's column, an entry's grab handle) to the node's left edge. */
+	float ControlsGap = 6.0f;
+	/** The + 's height: centred on its gap row, overhanging it. */
+	float InsertButtonHeight = 12.0f;
+	/** A statement's column, this far in from its row's top and bottom. */
+	float ColumnInset = 8.0f;
+	/** How far statements are indented inside the node's edge (their rows' default EdgeOffset). */
+	float StatementIndent = 12.0f;
+	/** An entry's controls' holder reaches this far past them on each side, so the pointer can cross to them. */
+	float ControlsHoverMargin = 6.0f;
 
 	/** The editor's look (its brushes filled in). */
 	static const FBangoEntryDragStyle& GetDefault();
@@ -154,6 +181,8 @@ public:
 		, _Index(0)
 		, _bCanDrag(true)
 		, _bShowsTrash(true)
+		, _bShowsControls(true)
+		, _bShowsInsert(true)
 		, _Style(FBangoEntryDragStyle::GetDefault())
 	{}
 		SLATE_DEFAULT_SLOT(FArguments, Content)
@@ -176,6 +205,21 @@ public:
 		SLATE_ARGUMENT(bool, bShowsTrash)
 		/** Narrows what it takes (optional). */
 		SLATE_ARGUMENT(FCanDrop, CanDrop)
+		/**
+		 * An entry's: its own row (the condition, say), drawn first, with the entry's controls on it; the slot's content
+		 * (its statements) goes under it. Without it, an entry's row has no controls.
+		 */
+		SLATE_ARGUMENT(TSharedPtr<SWidget>, Header)
+		/**
+		 * How far right of the node's left edge this row starts (default: a statement's, Style.StatementIndent; an
+		 * entry's, -Bango::NodePins::EdgeInset, a row of the whole rows area), to put the controls outside the node.
+		 */
+		SLATE_ARGUMENT(TOptional<float>, EdgeOffset)
+		/** Whether it draws its controls (a statement's column, an entry's on its Header), and a statement's + below it. */
+		SLATE_ARGUMENT(bool, bShowsControls)
+		SLATE_ARGUMENT(bool, bShowsInsert)
+		/** The grab handle's tooltip (default: "Drag to move it"). */
+		SLATE_ARGUMENT(FText, GripToolTip)
 		SLATE_ARGUMENT(FBangoEntryDragStyle, Style)
 	SLATE_END_ARGS()
 
@@ -203,6 +247,14 @@ public:
 	 */
 	static TSharedRef<SWidget> MakeGrip(const TWeakPtr<SWidget>& Owner, const FText& ToolTipText, bool bFullHeight = false,
 		const TSharedPtr<SWidget>& Middle = nullptr, float MiddleSize = 16.0f, const FBangoEntryDragStyle& Style = FBangoEntryDragStyle::GetDefault());
+
+	/**
+	 * The place before an entry's first statement, for under its header: a drop gap (MakePlaceGap's) with an
+	 * insert-here + over it (unless bShowsInsert is false). Put it where the entry's statements start (its left
+	 * Style.StatementIndent right of the node's edge). Owner: any widget in the node (its header, say).
+	 */
+	static TSharedRef<SWidget> MakeFirstStatementGap(const TWeakPtr<SWidget>& Owner, UEdGraphNode* GraphNode, int32 Entry,
+		const FBangoEntryDragStyle& Style = FBangoEntryDragStyle::GetDefault(), bool bShowsInsert = true);
 
 	/** Whether Op may come to a row of the node widget Node: from that node, or from another its row can go into. Sets Op.bOverSourceNode. */
 	static bool CanComeTo(const FBangoEntryDragOp& Op, const TSharedPtr<SGraphNode>& Node);
@@ -261,6 +313,18 @@ private:
 	/** The place a node dragged to its gap below would go into (a statement's row: after it), or unset. */
 	FBangoEntryDropPlace GetNodeGapPlace() const;
 
+	/** An entry's controls on its header: its disable toggle, then its grab handle (not the default's). */
+	TSharedRef<SWidget> MakeHeaderWithControls(const TSharedRef<SWidget>& Header);
+	/** A statement's column of controls: a full-height grab handle with its disable toggle on its middle. */
+	TSharedRef<SWidget> MakeStatementColumn();
+	/** A control's button: Icon filling it, IconSize; clicking selects the node first. */
+	static TSharedRef<SWidget> MakeControlButton(const FSlateBrush* Icon, const FText& ToolTipText, TFunction<void()> OnClicked, float IconSize, const FBangoEntryDragStyle& InStyle);
+	/** An insert-here + in a gap row (RowGapSpace tall), the controls' column's place for a row EdgeOffset in from the node's edge. */
+	static TSharedRef<SWidget> MakeInsertHere(const TWeakPtr<SWidget>& Owner, const TWeakObjectPtr<UEdGraphNode>& InGraphNode, int32 InEntry, int32 At,
+		float InEdgeOffset, const FBangoEntryDragStyle& InStyle);
+	/** Whether the controls show for a widget in a node: it's selected, and no game plays in the editor. */
+	static bool AreControlsShown(const TSharedPtr<const SWidget>& Widget);
+
 	/** A drop gap in its kept space: drawn while IsShown, or a node is dragged to GetNodeGapPlace; brighter while GetGapPlace is picked. */
 	static TSharedRef<SWidget> MakeDropGap(TFunction<bool()> IsShown, TFunction<FBangoEntryDropPlace()> GetGapPlace,
 		TFunction<FBangoEntryDropPlace()> GetNodeGapPlace, const FBangoEntryDragStyle& Style);
@@ -280,6 +344,8 @@ private:
 	TFunction<void()> OnRightClick;
 	FCanDrop ExtraCanDrop;
 	FBangoEntryDragStyle Style;
+	float EdgeOffset = 0.0f;
+	FText GripToolTip;
 
 	/** While it's dragged. */
 	bool bDragging = false;
