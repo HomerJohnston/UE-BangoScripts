@@ -411,6 +411,29 @@ public:
 	 * undoable change. Entries stay above a default; a default goes last, to a node without one.
 	 */
 	bool MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, int32 ToEntry, FString& OutError);
+	/**
+	 * Takes a statement drawn in a row out of its entry, to be a node of its own on the graph at GraphPosition (snapped
+	 * to the grid), as one undoable change: its ID, comment and disabled state go with it, and the wire on an option's
+	 * pin moves to the new node's Body. Its In and Then are unwired. The new node, or null (OutError says why).
+	 */
+	UBangoEdGraphNode* MoveEntryStatementToGraph(int32 Entry, int32 Index, const FVector2f& GraphPosition, FString& OutError);
+	/**
+	 * Takes entry Entry out, to be the one entry of a new node of the same command at GraphPosition, with this node's
+	 * text (its arguments) copied: its condition, disabled state, statements and the wires on its pins go with it.
+	 * One undoable change. The new node, or null.
+	 */
+	UBangoEdGraphNode* MoveEntryToGraph(int32 Entry, const FVector2f& GraphPosition, FString& OutError);
+	/**
+	 * Whether Node, a node of the same graph, can go into entry Entry, drawn in its row, as a statement: one call of a
+	 * command the entry holds (of its kind: with a block or without), with room for it, and with nothing wired to its
+	 * In or Then (only its Body may be wired).
+	 */
+	bool CanMoveNodeIntoEntry(const UBangoEdGraphNode* Node, int32 Entry, FString& OutError) const;
+	/**
+	 * Moves Node into entry Entry, before statement Index, as one undoable change: it stops being a node, its ID,
+	 * comment and disabled state going with it, and the wire on its Body moving to the statement's pin.
+	 */
+	bool MoveNodeIntoEntry(UBangoEdGraphNode* Node, int32 Entry, int32 Index, FString& OutError);
 	/** A new entry, with no condition, put at Entry (0 first; below the others, above the default, at most), as an undoable edit. */
 	bool InsertEntryAt(int32 Entry, FString& OutError);
 	/**

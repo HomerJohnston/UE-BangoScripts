@@ -64,6 +64,11 @@ protected:
 	virtual TSharedRef<SWidget> CreateTitleWidget(TSharedPtr<SNodeTitle> NodeTitle) override;
 	/** Entry nodes (Script Start, a function's start) stay at (0,0): they're never moved, even with other nodes. */
 	virtual void MoveTo(const FVector2f& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty = true) override;
+	/**
+	 * The node, dragged alone, was let go: over a place in an entry drawn in its row (SBangoEntryDragRow::UpdateNodeDrag,
+	 * from MoveTo), it goes in there (UBangoEdGraphNode::MoveNodeIntoEntry), once the graph panel has finished the move.
+	 */
+	virtual void EndUserInteraction() const override;
 	//~ End SGraphNode
 
 	/** Draws the debugger's outline (see EBangoNodeDebugState) behind the node. */

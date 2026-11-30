@@ -22,6 +22,7 @@
 #include "BangoNodeDecorator.h"
 #include "Misc/ScopeExit.h"
 #include "SBangoGraphNode.h"
+#include "SBangoEntryDragRow.h"
 #include "SGraphPin.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SNullWidget.h"
@@ -1204,6 +1205,147 @@ bool FBangoEntryMenuTest::RunTest(const FString& Parameters)
 	FBangoCompileError ParseError;
 	TestTrue(*FString::Printf(TEXT("reads back, and parses (%s%s)"), *BuildError, *WriteError), bWritten && Bango::ParseScript(BackText, TEXT("back.bango"), Script, ParseError));
 	TestTrue(TEXT("with the option's block and the default's"), BackText.Contains(TEXT("EmLog(2);")) && BackText.Contains(TEXT("EmLog(9);")));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBangoDragToGraphTest, "Bango.ScriptEditor.DragToGraph",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBangoDragToGraphTest::RunTest(const FString& Parameters)
+{
+	// A line out of its entry to the graph, a node back into an entry, and a whole entry out to a new node.
+	FBangoCommandTable Table;
+	FString TableError;
+	TestTrue(TEXT("DgAsk"), Table.Add(FBangoCommandSignature::Make(TEXT("DgAsk")).Param(TEXT("Mode"), FBangoType::Int()).Block().Entries()
+		.EntriesHold({ TEXT("DgOpt"), TEXT("DgLine") }, /*bMany*/ true).DefaultHoldsAnything(), TableError));
+	TestTrue(TEXT("DgOpt"), Table.Add(FBangoCommandSignature::Make(TEXT("DgOpt")).Param(TEXT("N"), FBangoType::Int()).Block(), TableError));
+	TestTrue(TEXT("DgLine"), Table.Add(FBangoCommandSignature::Make(TEXT("DgLine")).Param(TEXT("N"), FBangoType::Int()), TableError));
+	TestTrue(TEXT("DgLog"), Table.Add(FBangoCommandSignature::Make(TEXT("DgLog")).Param(TEXT("N"), FBangoType::Int()), TableError));
+
+	class FDragRowDecorator : public IBangoNodeDecorator
+	{
+	public:
+		virtual bool DrawsEntryStatements(const FBangoNodeDecoratorContext&, int32) const override { return true; }
+	};
+	Bango::RegisterNodeDecorator(TEXT("DgAsk"), MakeShared<FDragRowDecorator>());
+	ON_SCOPE_EXIT
+	{
+		Bango::UnregisterNodeDecorator(TEXT("DgAsk"));
+	};
+
+	const TCHAR* Source =
+		TEXT("DgAsk(7)                //@1(10, 0)\n")
+		TEXT("{\n")
+		TEXT("\tentry if (true):\n")
+		TEXT("\t{\n")
+		TEXT("\t\tDgLine(1);          //@2(20, 0)\n")
+		TEXT("\t\tDgOpt(2)            //@3(20, 2)\n")
+		TEXT("\t\t{\n")
+		TEXT("\t\t\tDgLog(2);       //@4(30, 2)\n")
+		TEXT("\t\t}\n")
+		TEXT("\t\tDgLine(3);          //@5(20, 4)\n")
+		TEXT("\t}\n")
+		TEXT("\tdefault:\n")
+		TEXT("\t{\n")
+		TEXT("\t\tDgLog(9);           //@6(20, 6)\n")
+		TEXT("\t}\n")
+		TEXT("}\n");
+	FBangoGraphDocument Doc;
+	FBangoCompileError Error;
+	if (!TestTrue(TEXT("build"), Bango::BuildGraph(Source, TEXT("drag.bango"), Doc, Error)))
+	{
+		AddError(Error.ToString());
+		return false;
+	}
+	const TSharedPtr<FBangoNodeLayoutContext> Context = MakeShared<FBangoNodeLayoutContext>(Bango::MakeNodeLayoutContext(Doc, &Table));
+	TStrongObjectPtr<UEdGraph> Graph(BangoScriptEditor::CreateEdGraph(Doc.Main, Context));
+	TMap<int64, UBangoEdGraphNode*> ById;
+	for (UEdGraphNode* EdNode : Graph->Nodes)
+	{
+		if (UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(EdNode))
+		{
+			ById.Add(Node->NodeID, Node);
+		}
+	}
+	if (!TestTrue(TEXT("the nodes"), ById.Contains(1) && ById.Contains(4) && ById.Contains(6) && ById[1]->IsEntryInRow(0) && ById[1]->EntryRows[0].Statements.Num() == 3))
+	{
+		return false;
+	}
+	UBangoEdGraphNode* Ask = ById[1];
+	auto LinkedNode = [](UEdGraphPin* Pin) -> UEdGraphNode*
+	{
+		return Pin && Pin->LinkedTo.Num() == 1 ? Pin->LinkedTo[0]->GetOwningNode() : nullptr;
+	};
+	FString DragError;
+
+	// The rows a decorator wraps its rows in (BangoScripts drags them): made for a line, an entry and the default.
+	{
+		const TSharedRef<SBangoEntryDragRow> LineRow = SNew(SBangoEntryDragRow).Kind(EBangoEntryDragKind::Statement).GraphNode(Ask).Entry(0).Index(1)
+			[
+				SNullWidget::NullWidget
+			];
+		const TSharedRef<SBangoEntryDragRow> EntryRow = SNew(SBangoEntryDragRow).Kind(EBangoEntryDragKind::Entry).GraphNode(Ask).Entry(0)
+			[
+				SBangoEntryDragRow::MakeGrip(TWeakPtr<SWidget>(), FText::GetEmpty(), /*bFullHeight*/ true)
+			];
+		FBangoEntryDropPlace FirstLine;
+		FirstLine.Entry = 1;
+		const TSharedRef<SBangoEntryDragRow> DefaultRow = SNew(SBangoEntryDragRow).Kind(EBangoEntryDragKind::Entry).GraphNode(Ask).Entry(1)
+			[
+				SBangoEntryDragRow::MakePlaceGap(TWeakPtr<SWidget>(), FirstLine, EBangoEntryDragKind::Statement)
+			];
+		TestTrue(TEXT("the rows are made"), &LineRow.Get() != &EntryRow.Get() && &EntryRow.Get() != &DefaultRow.Get());
+		TestTrue(TEXT("the default look has its brushes"), FBangoEntryDragStyle::GetDefault().GapBrush && FBangoEntryDragStyle::GetDefault().TrashIcon
+			&& FBangoEntryDragStyle().WithDefaults().GripImage == FBangoEntryDragStyle::GetDefault().GripImage);
+	}
+
+	// The option out to the graph: a node of its own, its block's wire on its Body.
+	UBangoEdGraphNode* Opt = Ask->MoveEntryStatementToGraph(0, 1, FVector2f(330.0f, 500.0f), DragError);
+	if (!TestNotNull(*FString::Printf(TEXT("the option is a node (%s)"), *DragError), Opt))
+	{
+		return false;
+	}
+	TestTrue(TEXT("with its ID and text, on the grid"), Opt->NodeID == 3 && Opt->Text == TEXT("DgOpt(2)") && Opt->GetKind() == EBangoGraphNodeKind::BlockCall
+		&& Opt->NodePosX % BangoGraphGridSize == 0 && Opt->NodePosY == 496 && Graph->Nodes.Contains(Opt));
+	TestTrue(TEXT("its block's wire is on its Body"), LinkedNode(Opt->GetBranchPin(0)) == ById[4]);
+	TestTrue(TEXT("In and Then unwired"), Opt->GetInputPin()->LinkedTo.Num() == 0 && Opt->GetNextPin()->LinkedTo.Num() == 0);
+	TestTrue(TEXT("the entry keeps the other two"), Ask->EntryRows[0].Statements.Num() == 2 && Ask->EntryRows[0].Statements[0].NodeID == 2 && Ask->EntryRows[0].Statements[1].NodeID == 5);
+
+	// Back in: refused while wired, or for a command the entries don't hold.
+	ById[6]->GetNextPin()->MakeLinkTo(Opt->GetInputPin());
+	TestFalse(TEXT("not while its In is wired"), Ask->CanMoveNodeIntoEntry(Opt, 0, DragError));
+	ById[6]->GetNextPin()->BreakAllPinLinks();
+	TestFalse(TEXT("not a command the entries don't hold"), Ask->CanMoveNodeIntoEntry(ById[6], 0, DragError));
+	TestFalse(TEXT("not the entry command itself"), Ask->CanMoveNodeIntoEntry(Ask, 0, DragError));
+	TestTrue(*FString::Printf(TEXT("unwired, it can go in (%s)"), *DragError), Ask->CanMoveNodeIntoEntry(Opt, 0, DragError));
+	TestTrue(TEXT("into the entry, between the lines"), Ask->MoveNodeIntoEntry(Opt, 0, 1, DragError));
+	TestTrue(TEXT("a line again, in its place"), Ask->EntryRows[0].Statements.Num() == 3 && Ask->EntryRows[0].Statements[1].NodeID == 3
+		&& Ask->EntryRows[0].Statements[1].HasBlock());
+	TestTrue(TEXT("its block's wire on its pin"), LinkedNode(Ask->GetStatementPin(0, 1)) == ById[4]);
+	TestFalse(TEXT("the node is gone"), Graph->Nodes.Contains(Opt));
+
+	// The whole entry out: a new DgAsk(7) holding just it.
+	UBangoEdGraphNode* NewAsk = Ask->MoveEntryToGraph(0, FVector2f(0.0f, 800.0f), DragError);
+	if (!TestNotNull(*FString::Printf(TEXT("a new node (%s)"), *DragError), NewAsk))
+	{
+		return false;
+	}
+	TestTrue(TEXT("of the same command, its arguments copied"), NewAsk->IsEntries() && NewAsk->Text == Ask->Text && NewAsk->NodeID == 0);
+	TestTrue(TEXT("holding the entry"), NewAsk->CaseValues == TArray<FString>({ TEXT("true") }) && NewAsk->IsEntryInRow(0) && NewAsk->EntryRows[0].Statements.Num() == 3);
+	TestTrue(TEXT("its option still wired"), LinkedNode(NewAsk->GetStatementPin(0, 1)) == ById[4]);
+	TestTrue(TEXT("the old node keeps its default"), Ask->CaseValues.Num() == 1 && Ask->IsDefaultEntry(0) && LinkedNode(Ask->GetBranchPin(0)) == ById[6]);
+
+	// Read back.
+	FBangoGraphDocument Back;
+	FString BuildError;
+	FString WriteError;
+	FString BackText;
+	TArray<UEdGraph*> Graphs = { Graph.Get() };
+	const bool bWritten = BangoScriptEditor::BuildDocument(Graphs, Back, nullptr, BuildError) && Bango::WriteGraphText(Back, BackText, WriteError);
+	FBangoScript Script;
+	FBangoCompileError ParseError;
+	TestTrue(*FString::Printf(TEXT("reads back, and parses (%s%s)"), *BuildError, *WriteError), bWritten && Bango::ParseScript(BackText, TEXT("back.bango"), Script, ParseError));
+	TestTrue(TEXT("two DgAsk nodes"), BackText.Contains(TEXT("DgAsk(7)")) && BackText.Find(TEXT("DgAsk(7)")) != BackText.Find(TEXT("DgAsk(7)"), ESearchCase::CaseSensitive, ESearchDir::FromEnd));
 	return true;
 }
 

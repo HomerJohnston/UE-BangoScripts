@@ -1295,6 +1295,170 @@ bool UBangoEdGraphNode::MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, 
 	return true;
 }
 
+namespace BangoEdGraphNodePrivate
+{
+	/** A new node like From's (its graph kind, layout context), at Position on the grid; not yet in the graph. */
+	static UBangoEdGraphNode* MakeNodeLike(const UBangoEdGraphNode& From, UEdGraph* Graph, EBangoGraphNodeKind Kind, const FString& Text, const FVector2f& Position)
+	{
+		UBangoEdGraphNode* Node = NewObject<UBangoEdGraphNode>(Graph, NAME_None, RF_Transactional);
+		Node->KindValue = (uint8)Kind;
+		Node->Text = Text;
+		Node->NodeID = 0;
+		Node->bInFunctionGraph = From.bInFunctionGraph;
+		Node->LayoutContext = From.LayoutContext;
+		Node->CreateNewGuid();
+		Node->NodePosX = FMath::RoundToInt(Position.X / BangoGraphGridSize) * BangoGraphGridSize;
+		Node->NodePosY = FMath::RoundToInt(Position.Y / BangoGraphGridSize) * BangoGraphGridSize;
+		return Node;
+	}
+}
+
+UBangoEdGraphNode* UBangoEdGraphNode::MoveEntryStatementToGraph(int32 Entry, int32 Index, const FVector2f& GraphPosition, FString& OutError)
+{
+	using namespace BangoEdGraphNodePrivate;
+	UEdGraph* Graph = GetGraph();
+	if (!Graph || !IsEntryInRow(Entry) || !EntryRows[Entry].Statements.IsValidIndex(Index))
+	{
+		OutError = TEXT("That entry has no such statement.");
+		return nullptr;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("MoveEntryStatementToGraph", "Move to Graph"));
+	Modify();
+	Graph->Modify();
+	const FBangoEdStatement Moved = EntryRows[Entry].Statements[Index];
+	TArray<UEdGraphPin*> Links;
+	if (Moved.HasBlock())
+	{
+		// Its pin's wire goes to the new node's Body: what's wired after it stays where it is.
+		Links = TakeLinks(FindPin(GetStatementPinName(Moved.PinKey), EGPD_Output));
+		RemoveStatementPin(Moved.PinKey);
+	}
+	EntryRows[Entry].Statements.RemoveAt(Index);
+	FocusStatementEntry = INDEX_NONE;
+	FocusStatementIndex = INDEX_NONE;
+	UpdateLayout();
+
+	UBangoEdGraphNode* Node = MakeNodeLike(*this, Graph, Moved.GetKind(), Moved.Text, GraphPosition);
+	Node->NodeID = Moved.NodeID;
+	Node->NodeComment = Moved.Comment;
+	Node->bCommentBubbleVisible = !Moved.Comment.IsEmpty();
+	Node->bCommentBubblePinned = Node->bCommentBubbleVisible;
+	Node->UpdateLayout();
+	Node->AllocateDefaultPins();
+	if (Moved.bDisabled && Node->CanBeDisabled())
+	{
+		Node->SetEnabledState(ENodeEnabledState::Disabled, /*bUserAction*/ false);
+	}
+	Graph->AddNode(Node, /*bUserAction*/ true, /*bSelectNewNode*/ false);
+	GiveLinks(Node->GetBranchPin(0), Links);
+	Graph->NotifyNodeChanged(this);
+	return Node;
+}
+
+UBangoEdGraphNode* UBangoEdGraphNode::MoveEntryToGraph(int32 Entry, const FVector2f& GraphPosition, FString& OutError)
+{
+	using namespace BangoEdGraphNodePrivate;
+	UEdGraph* Graph = GetGraph();
+	if (!Graph || !IsEntries() || !CaseValues.IsValidIndex(Entry))
+	{
+		OutError = TEXT("This node has no such entry.");
+		return nullptr;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("MoveEntryToGraph", "Move Entry to a New Node"));
+	Graph->Modify();
+	// A node of the same command, with this one's arguments and no entries yet; then the entry moves to it.
+	UBangoEdGraphNode* Node = MakeNodeLike(*this, Graph, EBangoGraphNodeKind::BlockCall, Text, GraphPosition);
+	Node->bEntries = true;
+	Node->UpdateLayout();
+	Node->AllocateDefaultPins();
+	Graph->AddNode(Node, /*bUserAction*/ true, /*bSelectNewNode*/ false);
+	if (!MoveEntryToNode(Entry, Node, 0, OutError))
+	{
+		Graph->RemoveNode(Node);
+		return nullptr;
+	}
+	Graph->NotifyNodeChanged(this);
+	return Node;
+}
+
+bool UBangoEdGraphNode::CanMoveNodeIntoEntry(const UBangoEdGraphNode* Node, int32 Entry, FString& OutError) const
+{
+	FBangoEntryHold Hold;
+	if (!Node || Node == this || Node->GetGraph() != GetGraph() || !IsEntryInRow(Entry) || !GetEntryHold(Hold))
+	{
+		OutError = TEXT("A node can go only into an entry drawn in its row, in a node of the same graph.");
+		return false;
+	}
+	if (Node->GetKind() != EBangoGraphNodeKind::Call && !(Node->GetKind() == EBangoGraphNodeKind::BlockCall && !Node->bEntries))
+	{
+		OutError = FString::Printf(TEXT("A %s's entries hold only calls of %s."), *Layout.CallName, *FString::Join(Hold.Commands, TEXT(", ")));
+		return false;
+	}
+	// The statement as an entry would hold it (one with a block, with an empty one).
+	const FString Statement = Node->GetKind() == EBangoGraphNodeKind::BlockCall ? Node->Text + TEXT(" { }") : Node->Text;
+	FBangoGraphNode Parsed;
+	if (!Bango::ValidateEntryStatement(Statement, Hold, Parsed, OutError, LayoutContext.IsValid() ? LayoutContext->Commands : nullptr))
+	{
+		return false;
+	}
+	if (Parsed.Kind != Node->GetKind())
+	{
+		OutError = TEXT("That command doesn't take a block the way this node has one.");
+		return false;
+	}
+	if (!Hold.bMany && EntryRows[Entry].Statements.Num() > 0)
+	{
+		OutError = FString::Printf(TEXT("A %s's entries each hold one: that entry has its one already."), *Layout.CallName);
+		return false;
+	}
+	const UEdGraphPin* In = Node->GetInputPin();
+	const UEdGraphPin* Then = Node->GetNextPin();
+	if ((In && In->LinkedTo.Num() > 0) || (Then && Then->LinkedTo.Num() > 0))
+	{
+		OutError = TEXT("Unwire the node's In and Then first: a line in an entry has neither.");
+		return false;
+	}
+	return true;
+}
+
+bool UBangoEdGraphNode::MoveNodeIntoEntry(UBangoEdGraphNode* Node, int32 Entry, int32 Index, FString& OutError)
+{
+	using namespace BangoEdGraphNodePrivate;
+	if (!CanMoveNodeIntoEntry(Node, Entry, OutError))
+	{
+		return false;
+	}
+	UEdGraph* Graph = GetGraph();
+	const FScopedTransaction Transaction(LOCTEXT("MoveNodeIntoEntry", "Move into Entry"));
+	Modify();
+	Node->Modify();
+	Graph->Modify();
+	FBangoEdStatement Added;
+	Added.KindValue = Node->KindValue;
+	Added.NodeID = Node->NodeID;
+	Added.Text = Node->Text;
+	Added.Comment = Node->NodeComment;
+	Added.bDisabled = Node->IsDisabledNode();
+	Added.X = FMath::RoundToInt((float)Node->NodePosX / BangoGraphGridSize);
+	Added.Y = FMath::RoundToInt((float)Node->NodePosY / BangoGraphGridSize);
+	const TArray<UEdGraphPin*> Links = Added.HasBlock() ? TakeLinks(Node->GetBranchPin(0)) : TArray<UEdGraphPin*>();
+	Node->BreakAllNodeLinks();
+	Node->DestroyNode();
+	TArray<FBangoEdStatement>& Statements = EntryRows[Entry].Statements;
+	Index = FMath::Clamp(Index, 0, Statements.Num());
+	if (Added.HasBlock())
+	{
+		Added.PinKey = NextStatementPinKey++;
+		GiveLinks(CreateStatementPin(Added.PinKey), Links);
+	}
+	Statements.Insert(Added, Index);
+	FocusStatementEntry = Entry;
+	FocusStatementIndex = Index;
+	UpdateLayout();
+	Graph->NotifyNodeChanged(this);
+	return true;
+}
+
 bool UBangoEdGraphNode::InsertEntryAt(int32 Entry, FString& OutError)
 {
 	if (!IsEntries())

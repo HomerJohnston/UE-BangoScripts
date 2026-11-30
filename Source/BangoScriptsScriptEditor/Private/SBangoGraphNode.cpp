@@ -13,6 +13,9 @@
 #include "HAL/PlatformTime.h"
 #include "GraphEditorSettings.h"
 #include "SBangoGraphPin.h"
+#include "SBangoEntryDragRow.h"
+#include "SGraphPanel.h"
+#include "Containers/Ticker.h"
 #include "SBangoRerouteNode.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Framework/Notifications/NotificationManager.h"
@@ -1427,6 +1430,64 @@ void SBangoGraphNode::MoveTo(const FVector2f& NewPosition, FNodeSet& NodeFilter,
 	{
 		BangoNode->bMovedByUser = true; // for the script editor: a moved node can turn on #USES_GRAPH_EDITOR
 	}
+	// Dragged by hand, alone (the button still down, the panel moving it): a call over an entry drawn in its row shows
+	// where it would go in. Not while the panel puts nodes back or finishes a move (the button's up then).
+	const TSharedPtr<SGraphPanel> Panel = GetOwnerPanel();
+	const bool bCall = BangoNode && (BangoNode->GetKind() == EBangoGraphNodeKind::Call || (BangoNode->GetKind() == EBangoGraphNodeKind::BlockCall && !BangoNode->bEntries));
+	if (bCall && Panel.IsValid() && Panel->HasMouseCapture() && FSlateApplication::Get().GetPressedMouseButtons().Contains(EKeys::LeftMouseButton)
+		&& Panel->SelectionManager.GetSelectedNodes().Num() == 1 && Panel->SelectionManager.IsNodeSelected(BangoNode))
+	{
+		SBangoEntryDragRow::UpdateNodeDrag(BangoNode, FVector2f(FSlateApplication::Get().GetCursorPos()));
+	}
+}
+
+void SBangoGraphNode::EndUserInteraction() const
+{
+	SGraphNode::EndUserInteraction();
+	UEdGraphNode* Target = nullptr;
+	int32 Entry = INDEX_NONE;
+	int32 Index = 0;
+	bool bAllowed = false;
+	FString Why;
+	if (!SBangoEntryDragRow::TakeNodeDrop(BangoNode, Target, Entry, Index, bAllowed, Why))
+	{
+		return;
+	}
+	if (!bAllowed)
+	{
+		if (!Why.IsEmpty())
+		{
+			FNotificationInfo Info(FText::FromString(Why));
+			Info.ExpireDuration = 6.0f;
+			Info.bUseSuccessFailIcons = true;
+			if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+			{
+				Item->SetCompletionState(SNotificationItem::CS_Fail);
+			}
+		}
+		return;
+	}
+	// The panel is still finishing the move (its transaction, putting the node where it was let go): the node goes
+	// in on the next tick, as an undoable change of its own.
+	const TWeakObjectPtr<UBangoEdGraphNode> WeakTarget = Cast<UBangoEdGraphNode>(Target);
+	const TWeakObjectPtr<UBangoEdGraphNode> WeakDragged = BangoNode;
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakTarget, WeakDragged, Entry, Index](float)
+	{
+		UBangoEdGraphNode* ToNode = WeakTarget.Get();
+		UBangoEdGraphNode* Dragged = WeakDragged.Get();
+		FString Error;
+		if (ToNode && Dragged && !ToNode->MoveNodeIntoEntry(Dragged, Entry, Index, Error) && !Error.IsEmpty())
+		{
+			FNotificationInfo Info(FText::FromString(Error));
+			Info.ExpireDuration = 6.0f;
+			Info.bUseSuccessFailIcons = true;
+			if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+			{
+				Item->SetCompletionState(SNotificationItem::CS_Fail);
+			}
+		}
+		return false; // once
+	}));
 }
 
 TSharedRef<SWidget> SBangoGraphNode::CreateTitleWidget(TSharedPtr<SNodeTitle> NodeTitle)

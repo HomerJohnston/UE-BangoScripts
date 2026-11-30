@@ -231,6 +231,9 @@ public:
 	 * in its row, and its pin: Context.MakePinWidget(Bango::NodePins::Entry(Entry)), or Default), and the output
 	 * column has only Then and the pins not placed. Without a rows area, the entries are drawn in the output column,
 	 * a condition box beside each pin. Made again whenever the node is drawn again.
+	 * Wrap each entry's row, and each statement's, in an SBangoEntryDragRow (SBangoEntryDragRow.h): it drags and drops
+	 * them (within the node, to another node, onto the bare graph, the trash), takes nodes dragged in from the graph,
+	 * and tells the node what its menu is for on a right-click.
 	 */
 	virtual TSharedPtr<SWidget> MakeRowsArea(const FBangoNodeDecoratorContext& Context) { return nullptr; }
 	/**
