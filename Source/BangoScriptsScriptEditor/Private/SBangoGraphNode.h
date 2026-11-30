@@ -59,6 +59,8 @@ protected:
 	/** Sequence and switch nodes spread their outputs out: a grid square (16 px) between rows, after the first. */
 	void AddOutputGap();
 	virtual FReply OnAddPin() override;
+	/** A right-click on the node clears its menu target (the rows a decorator draws set it again, after this: they're inside). */
+	virtual FReply OnPreviewMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual TSharedRef<SWidget> CreateTitleWidget(TSharedPtr<SNodeTitle> NodeTitle) override;
 	/** Entry nodes (Script Start, a function's start) stay at (0,0): they're never moved, even with other nodes. */
 	virtual void MoveTo(const FVector2f& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty = true) override;

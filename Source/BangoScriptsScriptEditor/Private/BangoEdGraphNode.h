@@ -239,6 +239,12 @@ public:
 	/** The statement drawn in a row that was just inserted or moved, for its row to focus once, else -1 for both. Not saved. */
 	int32 FocusStatementEntry = -1;
 	int32 FocusStatementIndex = -1;
+	/**
+	 * What the node menu about to open is for (FBangoNodeDecoratorContext::SetMenuTarget): an entry, and a statement
+	 * drawn in its row or -1 for the entry's own row; -1 for both, none. Read (and cleared) as the menu is made. Not saved.
+	 */
+	mutable int32 MenuTargetEntry = -1;
+	mutable int32 MenuTargetStatement = -1;
 	/** For the debugger's trail: when the script being debugged last ran this node (FPlatformTime::Seconds), or 0. Fades out. */
 	double DebugPingTime = 0.0;
 
@@ -405,6 +411,13 @@ public:
 	 * undoable change. Entries stay above a default; a default goes last, to a node without one.
 	 */
 	bool MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, int32 ToEntry, FString& OutError);
+	/** A new entry, with no condition, put at Entry (0 first; below the others, above the default, at most), as an undoable edit. */
+	bool InsertEntryAt(int32 Entry, FString& OutError);
+	/**
+	 * Splits entry Entry, drawn in its row, at statement FromStatement: a new entry, with no condition, just below it,
+	 * takes its statements from that one on (none, for its count), with their comments, blocks and wires. An undoable edit.
+	 */
+	bool SplitEntry(int32 Entry, int32 FromStatement, FString& OutError);
 	bool SetEntryStatementDisabled(int32 Entry, int32 Index, bool bDisabled, FString& OutError);
 	bool SetStatementFieldValue(int32 Entry, int32 Index, int32 FieldIndex, const FString& Value, FString& OutError);
 	/** Replaces a statement's whole text in its entry's row: one its entry holds, of the same kind (with a block or without). */

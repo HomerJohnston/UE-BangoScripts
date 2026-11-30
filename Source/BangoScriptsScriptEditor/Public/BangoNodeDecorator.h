@@ -141,6 +141,14 @@ struct FBangoNodeDecoratorContext
 	 */
 	TFunction<void()> AddEntry;
 	/**
+	 * Says what the node menu about to open is for: entry Entry's own row (Statement INDEX_NONE: its condition), or
+	 * statement Statement drawn in its row. Call it as a right-click goes down on the row (in OnPreviewMouseButtonDown,
+	 * not taking the click). The menu then has Insert Entry Block Above and Below (a new entry there, splitting the
+	 * entry at a statement) and Delete Entry for it. It's kept until the menu opens, and cleared by a right-click
+	 * anywhere else on the node.
+	 */
+	TFunction<void(int32 Entry, int32 Statement)> SetMenuTarget;
+	/**
 	 * Moves statement FromIndex of entry FromEntry (drawn in its row) to before ToIndex in entry ToEntry of ToNode (an
 	 * entry drawn in its row, of a node in the same graph whose entries hold it; or of this node), as one undoable
 	 * change: its comment, ID, disabled state and block go with it, and the wire on its pin (an option's), so what's
@@ -233,6 +241,12 @@ public:
 	 * yet its statements.
 	 */
 	virtual bool DrawsEntryStatements(const FBangoNodeDecoratorContext& Context, int32 Entry) const { return false; }
+	/**
+	 * For a command with entries: false to leave the node menu's Entries section out (Add Entry, Add Default, each
+	 * entry's Remove, Move and Disable, Use a Plain Block), for a node whose rows do all that. The items for the entry
+	 * or statement right-clicked (Context.SetMenuTarget: Insert Entry Block Above / Below, Delete Entry) are there either way.
+	 */
+	virtual bool ShowsEntriesMenu(const FBangoNodeDecoratorContext& Context) const { return true; }
 };
 
 /**

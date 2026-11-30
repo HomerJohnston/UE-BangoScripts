@@ -1078,4 +1078,123 @@ bool FBangoMoveToNodeTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBangoEntryMenuTest, "Bango.ScriptEditor.EntryMenu",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBangoEntryMenuTest::RunTest(const FString& Parameters)
+{
+	// The node menu's items for the entry or statement right-clicked: a new entry there, splitting an entry.
+	FBangoCommandTable Table;
+	FString TableError;
+	TestTrue(TEXT("EmAsk"), Table.Add(FBangoCommandSignature::Make(TEXT("EmAsk")).Block().Entries()
+		.EntriesHold({ TEXT("EmOpt"), TEXT("EmLine") }, /*bMany*/ true).DefaultHoldsAnything(), TableError));
+	TestTrue(TEXT("EmOpt"), Table.Add(FBangoCommandSignature::Make(TEXT("EmOpt")).Param(TEXT("N"), FBangoType::Int()).Block(), TableError));
+	TestTrue(TEXT("EmLine"), Table.Add(FBangoCommandSignature::Make(TEXT("EmLine")).Param(TEXT("N"), FBangoType::Int()), TableError));
+	TestTrue(TEXT("EmLog"), Table.Add(FBangoCommandSignature::Make(TEXT("EmLog")).Param(TEXT("N"), FBangoType::Int()), TableError));
+
+	class FMenuRowDecorator : public IBangoNodeDecorator
+	{
+	public:
+		virtual bool DrawsEntryStatements(const FBangoNodeDecoratorContext&, int32) const override { return true; }
+	};
+	Bango::RegisterNodeDecorator(TEXT("EmAsk"), MakeShared<FMenuRowDecorator>());
+	ON_SCOPE_EXIT
+	{
+		Bango::UnregisterNodeDecorator(TEXT("EmAsk"));
+	};
+
+	const TCHAR* Source =
+		TEXT("EmAsk()                 //@1(10, 0)\n")
+		TEXT("{\n")
+		TEXT("\tentry if (true):\n")
+		TEXT("\t{\n")
+		TEXT("\t\tEmLine(1);          //@2(20, 0)\n")
+		TEXT("\t\tEmOpt(2)            //@3(20, 2)\n")
+		TEXT("\t\t{\n")
+		TEXT("\t\t\tEmLog(2);       //@4(30, 2)\n")
+		TEXT("\t\t}\n")
+		TEXT("\t\tEmLine(3);          //@5(20, 4)\n")
+		TEXT("\t}\n")
+		TEXT("\tdefault:\n")
+		TEXT("\t{\n")
+		TEXT("\t\tEmLog(9);           //@6(20, 6)\n")
+		TEXT("\t}\n")
+		TEXT("}\n");
+	FBangoGraphDocument Doc;
+	FBangoCompileError Error;
+	if (!TestTrue(TEXT("build"), Bango::BuildGraph(Source, TEXT("menu.bango"), Doc, Error)))
+	{
+		AddError(Error.ToString());
+		return false;
+	}
+	const TSharedPtr<FBangoNodeLayoutContext> Context = MakeShared<FBangoNodeLayoutContext>(Bango::MakeNodeLayoutContext(Doc, &Table));
+	TStrongObjectPtr<UEdGraph> Graph(BangoScriptEditor::CreateEdGraph(Doc.Main, Context));
+	TMap<int64, UBangoEdGraphNode*> ById;
+	for (UEdGraphNode* EdNode : Graph->Nodes)
+	{
+		if (UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(EdNode))
+		{
+			ById.Add(Node->NodeID, Node);
+		}
+	}
+	if (!TestTrue(TEXT("the nodes"), ById.Contains(1) && ById.Contains(4) && ById.Contains(6) && ById[1]->IsEntryInRow(0) && ById[1]->HasDefaultEntry()))
+	{
+		return false;
+	}
+	UBangoEdGraphNode* Ask = ById[1];
+	auto LinkedNode = [](UEdGraphPin* Pin) -> UEdGraphNode*
+	{
+		return Pin && Pin->LinkedTo.Num() == 1 ? Pin->LinkedTo[0]->GetOwningNode() : nullptr;
+	};
+
+	// The target, and the Entries section.
+	const FBangoNodeDecoratorContext Told = Ask->MakeDecoratorContext();
+	if (TestTrue(TEXT("a decorator can say what the menu is for"), (bool)Told.SetMenuTarget))
+	{
+		Told.SetMenuTarget(0, 1);
+		TestTrue(TEXT("the target is kept"), Ask->MenuTargetEntry == 0 && Ask->MenuTargetStatement == 1);
+	}
+	const TSharedPtr<IBangoNodeDecorator> Decorator = Ask->GetNodeDecorator();
+	TestTrue(TEXT("the Entries section is shown, unless a decorator says not"), Decorator.IsValid() && Decorator->ShowsEntriesMenu(Told));
+
+	// Splitting an entry at a statement (Above: from that one on).
+	FString MenuError;
+	TestTrue(TEXT("split at the option"), Ask->SplitEntry(0, 1, MenuError));
+	TestTrue(TEXT("a new entry just below, with the option and the line after it"), Ask->CaseValues == TArray<FString>({ TEXT("true"), FString(), FString() })
+		&& Ask->EntryRows[0].Statements.Num() == 1 && Ask->EntryRows[0].Statements[0].NodeID == 2
+		&& Ask->IsEntryInRow(1) && Ask->EntryRows[1].Statements.Num() == 2 && Ask->EntryRows[1].Statements[0].NodeID == 3 && Ask->EntryRows[1].Statements[1].NodeID == 5);
+	TestTrue(TEXT("the option's pin keeps its wire"), LinkedNode(Ask->GetStatementPin(1, 0)) == ById[4]);
+	TestTrue(TEXT("the default stays last, wired"), Ask->IsDefaultEntry(2) && LinkedNode(Ask->GetBranchPin(2)) == ById[6]);
+	TestFalse(TEXT("nothing below the default"), Ask->SplitEntry(2, 0, MenuError));
+	// Below the last statement: a new, empty entry.
+	TestTrue(TEXT("split after the last statement"), Ask->SplitEntry(1, 2, MenuError) && Ask->CaseValues.Num() == 4
+		&& Ask->EntryRows[1].Statements.Num() == 2 && Ask->IsEntryInRow(2) && Ask->EntryRows[2].Statements.Num() == 0 && Ask->IsDefaultEntry(3));
+
+	// A new entry above one, or below the last (above the default).
+	TestTrue(TEXT("insert above the first"), Ask->InsertEntryAt(0, MenuError) && Ask->CaseValues.Num() == 5 && Ask->CaseValues[0].IsEmpty()
+		&& Ask->CaseValues[1] == TEXT("true") && Ask->IsEntryInRow(0) && Ask->IsDefaultEntry(4));
+	TestTrue(TEXT("insert past the end: above the default"), Ask->InsertEntryAt(99, MenuError) && Ask->CaseValues.Num() == 6 && Ask->IsDefaultEntry(5)
+		&& Ask->CaseValues[4].IsEmpty() && LinkedNode(Ask->GetBranchPin(5)) == ById[6]);
+
+	// Read back (with conditions on the new entries: an 'entry:' beside a default is refused).
+	for (int32 Entry = 0; Entry + 1 < Ask->CaseValues.Num(); ++Entry)
+	{
+		if (Ask->CaseValues[Entry].IsEmpty())
+		{
+			Ask->SetCaseValues(Entry, TEXT("false"), MenuError);
+		}
+	}
+	FBangoGraphDocument Back;
+	FString BuildError;
+	FString WriteError;
+	FString BackText;
+	TArray<UEdGraph*> Graphs = { Graph.Get() };
+	const bool bWritten = BangoScriptEditor::BuildDocument(Graphs, Back, nullptr, BuildError) && Bango::WriteGraphText(Back, BackText, WriteError);
+	FBangoScript Script;
+	FBangoCompileError ParseError;
+	TestTrue(*FString::Printf(TEXT("reads back, and parses (%s%s)"), *BuildError, *WriteError), bWritten && Bango::ParseScript(BackText, TEXT("back.bango"), Script, ParseError));
+	TestTrue(TEXT("with the option's block and the default's"), BackText.Contains(TEXT("EmLog(2);")) && BackText.Contains(TEXT("EmLog(9);")));
+	return true;
+}
+
 #endif

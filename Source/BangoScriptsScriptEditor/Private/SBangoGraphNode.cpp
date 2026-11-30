@@ -87,6 +87,16 @@ void SBangoGraphNode::Construct(const FArguments& InArgs, UBangoEdGraphNode* InN
 	bConstructed = true;
 }
 
+FReply SBangoGraphNode::OnPreviewMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	if (MouseEvent.GetEffectingButton() == EKeys::RightMouseButton && BangoNode)
+	{
+		BangoNode->MenuTargetEntry = INDEX_NONE;
+		BangoNode->MenuTargetStatement = INDEX_NONE;
+	}
+	return SGraphNode::OnPreviewMouseButtonDown(MyGeometry, MouseEvent);
+}
+
 void SBangoGraphNode::UpdateGraphNode()
 {
 	SGraphNode::UpdateGraphNode();

@@ -696,7 +696,49 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 				FUIAction(FExecuteAction::CreateLambda([MutableThis, Case]() { MutableThis->RemoveSwitchCase(Case); })));
 		}
 	}
-	if (GetKind() == EBangoGraphNodeKind::BlockCall && (IsEntries() || TakesOptionalEntries()))
+	// What a decorator's row said the menu is for (SetMenuTarget), read once: it's cleared as the menu is made.
+	const int32 TargetEntry = MenuTargetEntry;
+	const int32 TargetStatement = MenuTargetStatement;
+	MenuTargetEntry = INDEX_NONE;
+	MenuTargetStatement = INDEX_NONE;
+	const TSharedPtr<IBangoNodeDecorator> EntriesDecorator = IsEntries() ? GetNodeDecorator() : nullptr;
+	const bool bShowsEntriesMenu = !EntriesDecorator.IsValid() || EntriesDecorator->ShowsEntriesMenu(MakeDecoratorContext());
+	const bool bHasTarget = IsEntries() && !Context->Pin && CaseValues.IsValidIndex(TargetEntry)
+		&& (TargetStatement == INDEX_NONE || (IsEntryInRow(TargetEntry) && EntryRows[TargetEntry].Statements.IsValidIndex(TargetStatement)));
+	if (bHasTarget)
+	{
+		// A new entry where the pointer was (splitting the entry at a statement), and deleting the entry.
+		UBangoEdGraphNode* MutableThis = const_cast<UBangoEdGraphNode*>(this);
+		FToolMenuSection& Section = Menu->AddSection(TEXT("BangoEntryTarget"), LOCTEXT("EntryTargetSection", "Entry"));
+		const bool bIsDefault = IsDefaultEntry(TargetEntry);
+		const bool bOnStatement = TargetStatement != INDEX_NONE;
+		Section.AddMenuEntry(TEXT("InsertEntryAbove"), LOCTEXT("InsertEntryAboveItem", "Insert Entry Block Above"),
+			bOnStatement
+				? LOCTEXT("InsertEntryAboveSplitTooltip", "Splits this entry here: a new entry, with no condition, just below it, takes this statement and the ones after it.")
+				: LOCTEXT("InsertEntryAboveTooltip", "Adds a new, empty entry, with no condition, just above this one."),
+			FSlateIcon(),
+			FUIAction(FExecuteAction::CreateLambda([MutableThis, TargetEntry, TargetStatement, bOnStatement]()
+				{
+					FString Error;
+					bOnStatement ? MutableThis->SplitEntry(TargetEntry, TargetStatement, Error) : MutableThis->InsertEntryAt(TargetEntry, Error);
+				}),
+				FCanExecuteAction::CreateLambda([bIsDefault, bOnStatement]() { return !(bIsDefault && bOnStatement); })));
+		Section.AddMenuEntry(TEXT("InsertEntryBelow"), LOCTEXT("InsertEntryBelowItem", "Insert Entry Block Below"),
+			bOnStatement
+				? LOCTEXT("InsertEntryBelowSplitTooltip", "Splits this entry after this statement: a new entry, with no condition, just below it, takes the statements after this one.")
+				: LOCTEXT("InsertEntryBelowTooltip", "Adds a new, empty entry, with no condition, just below this one (after its statements). Nothing goes below the default."),
+			FSlateIcon(),
+			FUIAction(FExecuteAction::CreateLambda([MutableThis, TargetEntry, TargetStatement, bOnStatement]()
+				{
+					FString Error;
+					bOnStatement ? MutableThis->SplitEntry(TargetEntry, TargetStatement + 1, Error) : MutableThis->InsertEntryAt(TargetEntry + 1, Error);
+				}),
+				FCanExecuteAction::CreateLambda([bIsDefault]() { return !bIsDefault; })));
+		Section.AddMenuEntry(TEXT("DeleteEntry"), bIsDefault ? LOCTEXT("DeleteDefaultItem", "Delete Default") : LOCTEXT("DeleteEntryItem", "Delete Entry"),
+			LOCTEXT("DeleteEntryTooltip", "Removes this entry, and what it holds, and its wire (the nodes on it stay, unwired). The entries after it move up."), FSlateIcon(),
+			FUIAction(FExecuteAction::CreateLambda([MutableThis, TargetEntry]() { MutableThis->RemoveSwitchCase(TargetEntry); })));
+	}
+	if (GetKind() == EBangoGraphNodeKind::BlockCall && (IsEntries() || TakesOptionalEntries()) && bShowsEntriesMenu)
 	{
 		// A command's entries: add one at the end; right-clicking an entry's output removes, moves or disables it.
 		UBangoEdGraphNode* MutableThis = const_cast<UBangoEdGraphNode*>(this);
@@ -1232,6 +1274,71 @@ bool UBangoEdGraphNode::MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, 
 	return true;
 }
 
+bool UBangoEdGraphNode::InsertEntryAt(int32 Entry, FString& OutError)
+{
+	if (!IsEntries())
+	{
+		OutError = TEXT("This node has no entries.");
+		return false;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("InsertEntryAt", "Insert Entry"));
+	Modify();
+	AddCaseRow();
+	int32 At = CaseValues.Num() - 1;
+	if (HasDefaultEntry() && At > 0)
+	{
+		SwapEntryRows(At - 1, At); // above the default
+		--At;
+	}
+	for (const int32 Target = FMath::Clamp(Entry, 0, At); At > Target; --At)
+	{
+		SwapEntryRows(At - 1, At);
+	}
+	EntryRows[At].bInRow = WouldDrawEntryInRow(At);
+	UpdateLayout();
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
+	return true;
+}
+
+bool UBangoEdGraphNode::SplitEntry(int32 Entry, int32 FromStatement, FString& OutError)
+{
+	if (!IsEntryInRow(Entry) || FromStatement < 0 || FromStatement > EntryRows[Entry].Statements.Num())
+	{
+		OutError = TEXT("That entry has no such statement.");
+		return false;
+	}
+	if (IsDefaultEntry(Entry))
+	{
+		OutError = TEXT("Nothing goes below the default: it's last.");
+		return false;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SplitEntry", "Insert Entry"));
+	FString Unused;
+	InsertEntryAt(Entry + 1, Unused);
+	// The statements from FromStatement on go to the new entry, in their order; their pins (by their keys) and wires stay.
+	TArray<FBangoEdStatement>& From = EntryRows[Entry].Statements;
+	TArray<FBangoEdStatement> Taken;
+	for (int32 Index = FromStatement; Index < From.Num(); ++Index)
+	{
+		Taken.Add(From[Index]);
+	}
+	From.SetNum(FromStatement);
+	FBangoEdEntryRow& New = EntryRows[Entry + 1];
+	New.Statements = MoveTemp(Taken);
+	New.bInRow = New.bInRow || New.Statements.Num() > 0; // they were drawn in a row, and stay so
+	EntryDisabled.SetNum(CaseValues.Num());
+	EntryDisabled[Entry + 1] = EntryDisabled[Entry]; // they were one entry: disabled together
+	UpdateLayout();
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
+	return true;
+}
+
 bool UBangoEdGraphNode::SetEntryStatementDisabled(int32 Entry, int32 Index, bool bDisabled, FString& OutError)
 {
 	if (!IsEntryInRow(Entry) || !EntryRows[Entry].Statements.IsValidIndex(Index))
@@ -1454,6 +1561,14 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 		Context.MoveEntry = [WeakNode](int32 Entry, int32 Delta) { if (UBangoEdGraphNode* Node = WeakNode.Get()) { Node->MoveEntry(Entry, Delta); } };
 		Context.SetEntryDisabled = [WeakNode](int32 Entry, bool bOff) { if (UBangoEdGraphNode* Node = WeakNode.Get()) { Node->SetEntryDisabled(Entry, bOff); } };
 		Context.AddEntry = [WeakNode]() { if (UBangoEdGraphNode* Node = WeakNode.Get()) { Node->AddSwitchCase(); } };
+		Context.SetMenuTarget = [WeakNode](int32 Entry, int32 Statement)
+		{
+			if (UBangoEdGraphNode* Node = WeakNode.Get())
+			{
+				Node->MenuTargetEntry = Entry;
+				Node->MenuTargetStatement = Statement;
+			}
+		};
 		Context.MoveEntryStatementToNode = [WeakNode](int32 FromEntry, int32 FromIndex, UEdGraphNode* ToNode, int32 ToEntry, int32 ToIndex, FString& OutError)
 		{
 			UBangoEdGraphNode* Node = WeakNode.Get();
