@@ -418,6 +418,21 @@ public:
 	 * takes its statements from that one on (none, for its count), with their comments, blocks and wires. An undoable edit.
 	 */
 	bool SplitEntry(int32 Entry, int32 FromStatement, FString& OutError);
+	/**
+	 * Whether entry Entry's statements can move up into the entry above it (MergeEntryUp): both drawn in their rows,
+	 * Entry not the first, and room for them there (an entry of a command whose entries hold one holds just one).
+	 */
+	bool CanMergeEntryUp(int32 Entry) const;
+	/**
+	 * Deletes entry Entry, moving its statements to the end of the entry above it, in their order, with their
+	 * comments, blocks and wires (they take on that entry's disabled state). One undoable edit.
+	 */
+	bool MergeEntryUp(int32 Entry, FString& OutError);
+	/**
+	 * The menu's Delete Entry: deletes entry Entry with what it holds, except that if it isn't the first and holds
+	 * lines, it first asks (a modal dialog) whether to delete them too or move them up (MergeEntryUp), or cancel.
+	 */
+	void DeleteEntryAsking(int32 Entry);
 	bool SetEntryStatementDisabled(int32 Entry, int32 Index, bool bDisabled, FString& OutError);
 	bool SetStatementFieldValue(int32 Entry, int32 Index, int32 FieldIndex, const FString& Value, FString& OutError);
 	/** Replaces a statement's whole text in its entry's row: one its entry holds, of the same kind (with a block or without). */

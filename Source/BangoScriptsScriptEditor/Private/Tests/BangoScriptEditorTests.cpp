@@ -1176,6 +1176,16 @@ bool FBangoEntryMenuTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("insert past the end: above the default"), Ask->InsertEntryAt(99, MenuError) && Ask->CaseValues.Num() == 6 && Ask->IsDefaultEntry(5)
 		&& Ask->CaseValues[4].IsEmpty() && LinkedNode(Ask->GetBranchPin(5)) == ById[6]);
 
+	// Delete Entry, moving its lines up: to the end of the entry above, wires and all.
+	TestFalse(TEXT("the first entry has none above"), Ask->CanMergeEntryUp(0));
+	TestFalse(TEXT("nor the default, whose block isn't drawn in a row"), Ask->CanMergeEntryUp(5));
+	TestTrue(TEXT("merge the option's entry up"), Ask->MergeEntryUp(2, MenuError));
+	TestTrue(TEXT("its lines follow the line above"), Ask->CaseValues.Num() == 5 && Ask->CaseValues[1] == TEXT("true")
+		&& Ask->EntryRows[1].Statements.Num() == 3 && Ask->EntryRows[1].Statements[0].NodeID == 2
+		&& Ask->EntryRows[1].Statements[1].NodeID == 3 && Ask->EntryRows[1].Statements[2].NodeID == 5);
+	TestTrue(TEXT("the option's pin keeps its wire"), LinkedNode(Ask->GetStatementPin(1, 1)) == ById[4]);
+	TestTrue(TEXT("the default is still last, wired"), Ask->IsDefaultEntry(4) && LinkedNode(Ask->GetBranchPin(4)) == ById[6]);
+
 	// Read back (with conditions on the new entries: an 'entry:' beside a default is refused).
 	for (int32 Entry = 0; Entry + 1 < Ask->CaseValues.Num(); ++Entry)
 	{

@@ -12,6 +12,8 @@
 #include "Logging/TokenizedMessage.h"
 #include "ScopedTransaction.h"
 #include "BangoNodeDecorator.h"
+#include "Dialog/SCustomDialog.h"
+#include "Widgets/Text/STextBlock.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BangoEdGraphNode)
 
@@ -707,12 +709,12 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 		&& (TargetStatement == INDEX_NONE || (IsEntryInRow(TargetEntry) && EntryRows[TargetEntry].Statements.IsValidIndex(TargetStatement)));
 	if (bHasTarget)
 	{
-		// A new entry where the pointer was (splitting the entry at a statement), and deleting the entry.
+		// A new entry where the pointer was (splitting the entry at a statement), and deleting the line or the entry.
 		UBangoEdGraphNode* MutableThis = const_cast<UBangoEdGraphNode*>(this);
 		FToolMenuSection& Section = Menu->AddSection(TEXT("BangoEntryTarget"), LOCTEXT("EntryTargetSection", "Entry"));
 		const bool bIsDefault = IsDefaultEntry(TargetEntry);
 		const bool bOnStatement = TargetStatement != INDEX_NONE;
-		Section.AddMenuEntry(TEXT("InsertEntryAbove"), LOCTEXT("InsertEntryAboveItem", "Insert Entry Block Above"),
+		Section.AddMenuEntry(TEXT("InsertEntryAbove"), LOCTEXT("InsertEntryAboveItem", "Insert Entry Above"),
 			bOnStatement
 				? LOCTEXT("InsertEntryAboveSplitTooltip", "Splits this entry here: a new entry, with no condition, just below it, takes this statement and the ones after it.")
 				: LOCTEXT("InsertEntryAboveTooltip", "Adds a new, empty entry, with no condition, just above this one."),
@@ -723,7 +725,7 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 					bOnStatement ? MutableThis->SplitEntry(TargetEntry, TargetStatement, Error) : MutableThis->InsertEntryAt(TargetEntry, Error);
 				}),
 				FCanExecuteAction::CreateLambda([bIsDefault, bOnStatement]() { return !(bIsDefault && bOnStatement); })));
-		Section.AddMenuEntry(TEXT("InsertEntryBelow"), LOCTEXT("InsertEntryBelowItem", "Insert Entry Block Below"),
+		Section.AddMenuEntry(TEXT("InsertEntryBelow"), LOCTEXT("InsertEntryBelowItem", "Insert Entry Below"),
 			bOnStatement
 				? LOCTEXT("InsertEntryBelowSplitTooltip", "Splits this entry after this statement: a new entry, with no condition, just below it, takes the statements after this one.")
 				: LOCTEXT("InsertEntryBelowTooltip", "Adds a new, empty entry, with no condition, just below this one (after its statements). Nothing goes below the default."),
@@ -734,11 +736,30 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 					bOnStatement ? MutableThis->SplitEntry(TargetEntry, TargetStatement + 1, Error) : MutableThis->InsertEntryAt(TargetEntry + 1, Error);
 				}),
 				FCanExecuteAction::CreateLambda([bIsDefault]() { return !bIsDefault; })));
-		Section.AddMenuEntry(TEXT("DeleteEntry"), bIsDefault ? LOCTEXT("DeleteDefaultItem", "Delete Default") : LOCTEXT("DeleteEntryItem", "Delete Entry"),
-			LOCTEXT("DeleteEntryTooltip", "Removes this entry, and what it holds, and its wire (the nodes on it stay, unwired). The entries after it move up."), FSlateIcon(),
-			FUIAction(FExecuteAction::CreateLambda([MutableThis, TargetEntry]() { MutableThis->RemoveSwitchCase(TargetEntry); })));
+		if (bOnStatement)
+		{
+			Section.AddMenuEntry(TEXT("DeleteLine"), LOCTEXT("DeleteLineItem", "Delete Line"),
+				LOCTEXT("DeleteLineTooltip", "Removes this line from its entry, and its block (the nodes wired to it stay, unwired)."), FSlateIcon(),
+				FUIAction(FExecuteAction::CreateLambda([MutableThis, TargetEntry, TargetStatement]()
+					{
+						FString Error;
+						MutableThis->RemoveEntryStatement(TargetEntry, TargetStatement, Error);
+					})));
+		}
+		else
+		{
+			Section.AddMenuEntry(TEXT("DeleteEntry"), bIsDefault ? LOCTEXT("DeleteDefaultItem", "Delete Default") : LOCTEXT("DeleteEntryItem", "Delete Entry"),
+				LOCTEXT("DeleteEntryTooltip", "Removes this entry and its wire (the nodes on it stay, unwired). If it holds lines and isn't the first, you're asked whether to delete them too or move them up into the entry above. The entries after it move up."), FSlateIcon(),
+				FUIAction(FExecuteAction::CreateLambda([MutableThis, TargetEntry]() { MutableThis->DeleteEntryAsking(TargetEntry); })));
+		}
 	}
-	if (GetKind() == EBangoGraphNodeKind::BlockCall && (IsEntries() || TakesOptionalEntries()) && bShowsEntriesMenu)
+	// The Entries section: for a node whose entries aren't drawn in rows (those have the Entry items above instead).
+	bool bAnyEntryInRow = false;
+	for (int32 Entry = 0; Entry < CaseValues.Num(); ++Entry)
+	{
+		bAnyEntryInRow |= IsEntryInRow(Entry);
+	}
+	if (GetKind() == EBangoGraphNodeKind::BlockCall && (IsEntries() || TakesOptionalEntries()) && bShowsEntriesMenu && !bAnyEntryInRow)
 	{
 		// A command's entries: add one at the end; right-clicking an entry's output removes, moves or disables it.
 		UBangoEdGraphNode* MutableThis = const_cast<UBangoEdGraphNode*>(this);
@@ -1337,6 +1358,85 @@ bool UBangoEdGraphNode::SplitEntry(int32 Entry, int32 FromStatement, FString& Ou
 		Graph->NotifyNodeChanged(this);
 	}
 	return true;
+}
+
+bool UBangoEdGraphNode::CanMergeEntryUp(int32 Entry) const
+{
+	FBangoEntryHold Hold;
+	if (Entry < 1 || !IsEntryInRow(Entry) || !IsEntryInRow(Entry - 1) || !GetEntryHold(Hold))
+	{
+		return false;
+	}
+	return Hold.bMany || EntryRows[Entry - 1].Statements.Num() + EntryRows[Entry].Statements.Num() <= 1;
+}
+
+bool UBangoEdGraphNode::MergeEntryUp(int32 Entry, FString& OutError)
+{
+	if (!CanMergeEntryUp(Entry))
+	{
+		OutError = Entry < 1 ? TEXT("The first entry has no entry above it.")
+			: TEXT("Its lines can't move up: both entries must be drawn in their rows, with room for them in the one above.");
+		return false;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("MergeEntryUp", "Delete Entry"));
+	Modify();
+	// The statements go up first, so removing the entry leaves their pins (by their keys) and wires alone.
+	TArray<FBangoEdStatement>& Above = EntryRows[Entry - 1].Statements;
+	Above.Append(EntryRows[Entry].Statements);
+	EntryRows[Entry].Statements.Reset();
+	RemoveSwitchCase(Entry);
+	UpdateLayout();
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
+	return true;
+}
+
+void UBangoEdGraphNode::DeleteEntryAsking(int32 Entry)
+{
+	if (!CaseValues.IsValidIndex(Entry))
+	{
+		return;
+	}
+	// The first entry, or one holding no lines: deleted with what it holds, without asking.
+	const int32 Lines = IsEntryInRow(Entry) ? EntryRows[Entry].Statements.Num() : 0;
+	if (Entry == 0 || Lines == 0)
+	{
+		RemoveSwitchCase(Entry);
+		return;
+	}
+	const bool bCanMove = CanMergeEntryUp(Entry);
+	const FText Name = IsDefaultEntry(Entry) ? LOCTEXT("TheDefault", "The default") : LOCTEXT("ThisEntry", "This entry");
+	const FText Message = bCanMove
+		? FText::Format(LOCTEXT("DeleteEntryAskMove", "{0} holds {1} {1}|plural(one=line,other=lines). Delete {1}|plural(one=it,other=them) with it, or move {1}|plural(one=it,other=them) up to the end of the entry above?"), Name, Lines)
+		: FText::Format(LOCTEXT("DeleteEntryAskDelete", "{0} holds {1} {1}|plural(one=line,other=lines), and the entry above has no room for {1}|plural(one=it,other=them). Delete {1}|plural(one=it,other=them) with it?"), Name, Lines);
+	TArray<SCustomDialog::FButton> Buttons;
+	Buttons.Add(SCustomDialog::FButton(LOCTEXT("DeleteLinesButton", "Delete Lines")));
+	if (bCanMove)
+	{
+		Buttons.Add(SCustomDialog::FButton(LOCTEXT("MoveLinesUpButton", "Move Lines Up")));
+	}
+	Buttons.Add(SCustomDialog::FButton(LOCTEXT("CancelButton", "Cancel")));
+	TSharedRef<SCustomDialog> Dialog = SNew(SCustomDialog)
+		.Title(IsDefaultEntry(Entry) ? LOCTEXT("DeleteDefaultTitle", "Delete Default") : LOCTEXT("DeleteEntryTitle", "Delete Entry"))
+		.Content()
+		[
+			SNew(STextBlock)
+			.Text(Message)
+			.AutoWrapText(true)
+		]
+		.Buttons(Buttons);
+	const int32 Answer = Dialog->ShowModal();
+	if (Answer == 0)
+	{
+		RemoveSwitchCase(Entry);
+	}
+	else if (bCanMove && Answer == 1)
+	{
+		FString Error;
+		MergeEntryUp(Entry, Error);
+	}
 }
 
 bool UBangoEdGraphNode::SetEntryStatementDisabled(int32 Entry, int32 Index, bool bDisabled, FString& OutError)
