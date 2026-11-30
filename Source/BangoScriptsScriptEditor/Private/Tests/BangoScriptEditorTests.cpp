@@ -1357,4 +1357,123 @@ bool FBangoDragToGraphTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBangoDefaultRuleTest, "Bango.ScriptEditor.DefaultRule",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBangoDefaultRuleTest::RunTest(const FString& Parameters)
+{
+	// A command that keeps its default itself (DefaultWhenAllConditional): there exactly when every enabled entry has a condition.
+	FBangoCommandTable Table;
+	FString TableError;
+	TestFalse(TEXT("not without entries"), Table.Add(FBangoCommandSignature::Make(TEXT("DrPlain")).Block().DefaultWhenAllConditional(), TableError));
+	TestTrue(TEXT("DrAsk"), Table.Add(FBangoCommandSignature::Make(TEXT("DrAsk")).Block().Entries()
+		.EntriesHold({ TEXT("DrLine") }, /*bMany*/ true).DefaultHoldsAnything().DefaultWhenAllConditional(), TableError));
+	TestTrue(TEXT("DrLine"), Table.Add(FBangoCommandSignature::Make(TEXT("DrLine")).Param(TEXT("N"), FBangoType::Int()), TableError));
+	TestTrue(TEXT("DrLog"), Table.Add(FBangoCommandSignature::Make(TEXT("DrLog")).Param(TEXT("N"), FBangoType::Int()), TableError));
+
+	class FRuleRowDecorator : public IBangoNodeDecorator
+	{
+	public:
+		virtual bool DrawsEntryStatements(const FBangoNodeDecoratorContext&, int32) const override { return true; }
+	};
+	Bango::RegisterNodeDecorator(TEXT("DrAsk"), MakeShared<FRuleRowDecorator>());
+	ON_SCOPE_EXIT
+	{
+		Bango::UnregisterNodeDecorator(TEXT("DrAsk"));
+	};
+
+	// Typed with no default, though every entry has a condition: not changed, only marked.
+	const TCHAR* Source =
+		TEXT("DrAsk()                 //@1(10, 0)\n")
+		TEXT("{\n")
+		TEXT("\tentry if (true):\n")
+		TEXT("\t{\n")
+		TEXT("\t\tDrLine(1);          //@2(20, 0)\n")
+		TEXT("\t}\n")
+		TEXT("\tentry if (false):\n")
+		TEXT("\t{\n")
+		TEXT("\t}\n")
+		TEXT("}\n")
+		TEXT("DrLog(9);               //@5(10, 10)\n");
+	FBangoGraphDocument Doc;
+	FBangoCompileError Error;
+	if (!TestTrue(TEXT("build"), Bango::BuildGraph(Source, TEXT("rule.bango"), Doc, Error)))
+	{
+		AddError(Error.ToString());
+		return false;
+	}
+	const TSharedPtr<FBangoNodeLayoutContext> Context = MakeShared<FBangoNodeLayoutContext>(Bango::MakeNodeLayoutContext(Doc, &Table));
+	TStrongObjectPtr<UEdGraph> Graph(BangoScriptEditor::CreateEdGraph(Doc.Main, Context));
+	TMap<int64, UBangoEdGraphNode*> ById;
+	for (UEdGraphNode* EdNode : Graph->Nodes)
+	{
+		if (UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(EdNode))
+		{
+			ById.Add(Node->NodeID, Node);
+		}
+	}
+	if (!TestTrue(TEXT("the nodes"), ById.Contains(1) && ById.Contains(5) && ById[1]->IsEntries() && ById[1]->CaseValues.Num() == 2))
+	{
+		return false;
+	}
+	UBangoEdGraphNode* Ask = ById[1];
+	FString Reason;
+	FString RuleError;
+	TestTrue(TEXT("it keeps its default itself"), Ask->AddsDefaultItself() && !ById[5]->AddsDefaultItself());
+	TestTrue(TEXT("typed without the default: marked missing, not changed"), Ask->GetDefaultProblem(Reason) == EBangoDefaultProblem::Missing && !Ask->HasDefaultEntry());
+	TestTrue(TEXT("with a warning"), Ask->UpdateCompileWarnings() >= 1 && Ask->ErrorMsg.Contains(TEXT("no default")));
+	{
+		const FBangoNodeDecoratorContext Told = Ask->MakeDecoratorContext();
+		TestTrue(TEXT("the decorator is told"), Told.bAddsDefaultItself && Told.bDefaultMissing && !Told.bDefaultUnreachable && !Told.bCanAddDefaultEntry && !Told.DefaultProblem.IsEmpty());
+	}
+
+	// An entry: made: no default wanted (it'd never run); nothing to remove.
+	TestTrue(TEXT("clear entry 2's condition"), Ask->SetCaseValues(1, TEXT(""), RuleError));
+	TestTrue(TEXT("no default, no problem"), !Ask->HasDefaultEntry() && Ask->GetDefaultProblem(Reason) == EBangoDefaultProblem::None);
+
+	// Every entry with a condition again: the default is added, in the same edit.
+	TestTrue(TEXT("give it a condition"), Ask->SetCaseValues(1, TEXT("false"), RuleError));
+	TestTrue(TEXT("the default is added, empty and last"), Ask->HasDefaultEntry() && Ask->CaseValues.Num() == 3 && Ask->IsDefaultEmpty()
+		&& Ask->GetDefaultProblem(Reason) == EBangoDefaultProblem::None);
+	if (GEditor && GEditor->Trans)
+	{
+		GEditor->UndoTransaction();
+		TestTrue(TEXT("one undo takes both back"), !Ask->HasDefaultEntry() && Ask->CaseValues.Num() == 2 && Ask->CaseValues[1].IsEmpty());
+		GEditor->RedoTransaction();
+		TestTrue(TEXT("redo puts both back"), Ask->HasDefaultEntry() && Ask->CaseValues.Num() == 3 && Ask->CaseValues[1] == TEXT("false"));
+	}
+	else
+	{
+		AddWarning(TEXT("No editor transaction buffer; the undo checks were skipped."));
+	}
+
+	// A default holding something is kept when an entry: comes, and marked.
+	const int32 Default = Ask->CaseValues.Num() - 1;
+	Ask->GetBranchPin(Default)->MakeLinkTo(ById[5]->GetInputPin());
+	TestTrue(TEXT("clear entry 1's condition"), Ask->SetCaseValues(0, TEXT(""), RuleError));
+	TestTrue(TEXT("the wired default is kept"), Ask->HasDefaultEntry() && Ask->GetDefaultProblem(Reason) == EBangoDefaultProblem::Unreachable
+		&& Reason.Contains(TEXT("entry 1")));
+	TestTrue(TEXT("its pin is marked"), Ask->IsUnreachableDefaultPin(Ask->GetBranchPin(Default)) && !Ask->IsUnreachableDefaultPin(Ask->GetBranchPin(0)));
+	FString Hover;
+	Ask->GetPinHoverText(*Ask->GetBranchPin(Default), Hover);
+	TestTrue(TEXT("and says why"), Hover.Contains(TEXT("never run")));
+
+	// Emptied, it goes at the next edit; a disabled entry: doesn't count.
+	Ask->GetBranchPin(Default)->BreakAllPinLinks();
+	Ask->SetEntryDisabled(0, true);
+	TestTrue(TEXT("with the entry: disabled, the default stays (every enabled entry has a condition)"), Ask->HasDefaultEntry() && Ask->GetDefaultProblem(Reason) == EBangoDefaultProblem::None);
+	Ask->SetEntryDisabled(0, false);
+	TestTrue(TEXT("enabled again, the empty default goes"), !Ask->HasDefaultEntry() && Ask->CaseValues.Num() == 2);
+
+	// Adding and removing entries apply it too; with no enabled entries, nothing is added.
+	Ask->RemoveSwitchCase(0);
+	TestTrue(TEXT("the entry: removed: the default comes back"), Ask->HasDefaultEntry() && Ask->CaseValues.Num() == 2);
+	Ask->AddSwitchCase();
+	TestTrue(TEXT("a new entry (no condition): the empty default goes"), !Ask->HasDefaultEntry() && Ask->CaseValues.Num() == 2);
+	Ask->SetEntryDisabled(0, true);
+	Ask->SetEntryDisabled(1, true);
+	TestTrue(TEXT("no enabled entries: no default added"), !Ask->HasDefaultEntry() && Ask->GetDefaultProblem(Reason) == EBangoDefaultProblem::None);
+	return true;
+}
+
 #endif

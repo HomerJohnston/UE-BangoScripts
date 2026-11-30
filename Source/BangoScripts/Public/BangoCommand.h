@@ -178,6 +178,8 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	bool bEntriesHoldMany = false;
 	/** With EntriesHoldCommands: the `default:` holds anything (it's a bypass, not one more entry). See DefaultHoldsAnything. */
 	bool bDefaultHoldsAnything = false;
+	/** With bEntries: the graph editor keeps a default exactly when every enabled entry has a condition. See DefaultWhenAllConditional. */
+	bool bDefaultWhenAllConditional = false;
 	/** What's wrong with how the signature was built (a type parameter that doesn't exist, ...): FBangoCommandTable::Add fails with it. */
 	FString BuildError;
 	/**
@@ -316,6 +318,13 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	FBangoCommandSignature& EntriesHold(const TArray<FString>& CommandNames, bool bMany);
 	/** With EntriesHold: the `default:` entry holds ordinary statements, as a bypass (a goto, ending a conversation). */
 	FBangoCommandSignature& DefaultHoldsAnything();
+	/**
+	 * With Entries: in the graph editor, the `default:` is there exactly when every enabled entry has a condition: added
+	 * (empty) by any edit that leaves them all with one, removed (if it holds nothing) by any that leaves an `entry:`,
+	 * which always passes; a default that can't run, or one that's missing, is marked, with a warning. The language
+	 * doesn't change: a script as written still compiles as before.
+	 */
+	FBangoCommandSignature& DefaultWhenAllConditional();
 	FBangoCommandSignature& InCategory(const FString& InCategory);
 	FBangoCommandSignature& Describe(const FString& InDescription);
 };

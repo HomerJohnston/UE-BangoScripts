@@ -7,6 +7,16 @@
 #include "BangoGraphLayout.h"
 #include "BangoEdGraphNode.generated.h"
 
+/** What's wrong with a node's default, for a command that keeps its default itself (DefaultWhenAllConditional). */
+enum class EBangoDefaultProblem : uint8
+{
+	None,
+	/** There's a default, but an enabled entry has no condition (an `entry:`, which always passes): it can never run. */
+	Unreachable,
+	/** Every enabled entry has a condition, but there's no default: if none passes, nothing runs. */
+	Missing,
+};
+
 /** How the script instance being debugged is using a node (SBangoScriptEditor's Debug dropdown). Drawn as an outline. */
 enum class EBangoNodeDebugState : uint8
 {
@@ -370,6 +380,25 @@ public:
 	/** Adds `default:` at the end, as an undoable edit. Not with an enabled `entry:`, which always passes (the default would never run). */
 	void AddDefaultEntry();
 	bool CanAddDefaultEntry() const;
+	/**
+	 * Whether its command keeps its default itself (FBangoCommandSignature::DefaultWhenAllConditional): there exactly
+	 * when every enabled entry has a condition (ApplyDefaultRule, after every edit of the entries).
+	 */
+	bool AddsDefaultItself() const;
+	/** For such a command: what's wrong with the default as it is (None for any other), and why, for its mark and warning. */
+	EBangoDefaultProblem GetDefaultProblem(FString& OutReason) const;
+	/** Whether the default holds nothing: nothing wired to its pin, no statements in its row. */
+	bool IsDefaultEmpty() const;
+	/** Whether Pin is the output of a default that can never run (GetDefaultProblem's Unreachable): it and its wire are drawn red. */
+	bool IsUnreachableDefaultPin(const UEdGraphPin* Pin) const;
+	/**
+	 * For a command that keeps its default itself: adds an empty default when every enabled entry has a condition and
+	 * there's none; removes it, if it holds nothing, when an enabled entry has no condition. Done at the end of each
+	 * edit of the entries (inside its undoable change); kept, and marked, when the default isn't empty.
+	 */
+	void ApplyDefaultRule();
+	/** How many edits of the entries are under way (the outermost applies the default rule as it ends). */
+	int32 DefaultRuleDepth = 0;
 	/** (In an edit that's under way:) adds a row at the end, with its output pin above Then (or Default); swaps two entries' rows, wires and all. */
 	void AddCaseRow();
 	void SwapEntryRows(int32 Entry, int32 Other);
@@ -479,6 +508,8 @@ public:
 	virtual FLinearColor GetNodeTitleColor() const override;
 	virtual FText GetTooltipText() const override;
 	virtual FText GetPinDisplayName(const UEdGraphPin* Pin) const override;
+	/** A default that can never run says why on its pin. */
+	virtual void GetPinHoverText(const UEdGraphPin& Pin, FString& HoverTextOut) const override;
 	/** A reroute is drawn like Blueprint's: one point that is both its input (pin 0) and its output (pin 1). */
 	virtual bool ShouldDrawNodeAsControlPointOnly(int32& OutInputPinIndex, int32& OutOutputPinIndex) const override;
 	virtual bool CanUserDeleteNode() const override { return !IsEntry(); }

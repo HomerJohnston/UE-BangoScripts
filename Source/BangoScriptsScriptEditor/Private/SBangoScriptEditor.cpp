@@ -6100,8 +6100,18 @@ FReply SBangoScriptEditor::OnCompileClicked()
 		{
 			GraphEditor->JumpToNode(FirstWarned, /*bRequestRename*/ false, /*bSelectNode*/ true);
 		}
+		// Its first warning: a field's, or (with none) its default's (UBangoEdGraphNode::GetDefaultProblem).
+		FString FirstMessage;
+		if (FirstWarned->FieldWarnings.Num() > 0)
+		{
+			FirstMessage = FirstWarned->FieldWarnings[0].Message;
+		}
+		else
+		{
+			FirstWarned->GetDefaultProblem(FirstMessage);
+		}
 		Notify(FText::Format(LOCTEXT("CompiledWithWarnings", "{0} compiled with {1} warning(s). {2}"), FText::FromString(FileName),
-			FText::AsNumber(NumWarnings), FText::FromString(FirstWarned->FieldWarnings[0].Message)), true);
+			FText::AsNumber(NumWarnings), FText::FromString(FirstMessage)), true);
 		return FReply::Handled();
 	}
 

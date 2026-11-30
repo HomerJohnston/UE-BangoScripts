@@ -163,8 +163,18 @@ struct FBangoNodeDecoratorContext
 	 */
 	TFunction<bool(int32 Entry, UEdGraphNode* ToNode, int32 ToEntry, FString& OutError)> MoveEntryToNode;
 	TFunction<void()> AddDefaultEntry;
-	/** Whether a default can be added (there's none yet, and every enabled entry has a condition). */
+	/** Whether a default can be added (there's none yet, and every enabled entry has a condition; never for a command that adds it itself). */
 	bool bCanAddDefaultEntry = false;
+	/**
+	 * Whether the command keeps its default itself (FBangoCommandSignature::DefaultWhenAllConditional): there exactly
+	 * when every enabled entry has a condition, added and removed by the edits (no add button needed). Then, what's
+	 * wrong with it as it is, for the node's mark: a default that can never run (kept because it isn't empty; its
+	 * pin is red), or one that's missing (a script typed so); DefaultProblem says why.
+	 */
+	bool bAddsDefaultItself = false;
+	bool bDefaultUnreachable = false;
+	bool bDefaultMissing = false;
+	FString DefaultProblem;
 
 	// ---- Entries drawn in their rows (IBangoNodeDecorator::DrawsEntryStatements) ----
 

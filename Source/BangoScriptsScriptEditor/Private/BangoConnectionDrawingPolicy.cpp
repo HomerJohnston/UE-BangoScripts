@@ -1,6 +1,7 @@
 #include "BangoConnectionDrawingPolicy.h"
 
 #include "BangoEdGraphSchema.h"
+#include "BangoEdGraphNode.h"
 #include "BangoEditorStyle.h"
 #include "GraphEditorSettings.h"
 
@@ -21,6 +22,12 @@ void FBangoConnectionDrawingPolicy::DetermineWiringStyle(UEdGraphPin* OutputPin,
 	// A little thinner than Blueprint's exec wires, and grey rather than white, like the pins' names.
 	Params.WireThickness = Settings->DefaultExecutionWireThickness * WireThicknessScale;
 	Params.WireColor = FBangoEditorStyle::GetWireColor();
+	// From a default that can never run: red, as its pin.
+	const UBangoEdGraphNode* From = OutputPin ? Cast<UBangoEdGraphNode>(OutputPin->GetOwningNodeUnchecked()) : nullptr;
+	if (From && From->IsUnreachableDefaultPin(OutputPin))
+	{
+		Params.WireColor = FLinearColor(0.9f, 0.15f, 0.15f);
+	}
 }
 
 FConnectionDrawingPolicy* FBangoConnectionDrawingPolicyFactory::CreateConnectionPolicy(const UEdGraphSchema* Schema, int32 InBackLayerID, int32 InFrontLayerID, float ZoomFactor, const FSlateRect& InClippingRect, FSlateWindowElementList& InDrawElements, UEdGraph* InGraphObj) const

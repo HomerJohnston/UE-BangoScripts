@@ -528,6 +528,12 @@ FBangoCommandSignature& FBangoCommandSignature::DefaultHoldsAnything()
 	return *this;
 }
 
+FBangoCommandSignature& FBangoCommandSignature::DefaultWhenAllConditional()
+{
+	bDefaultWhenAllConditional = true;
+	return *this;
+}
+
 FBangoCommandSignature& FBangoCommandSignature::InCategory(const FString& InCategory)
 {
 	CategoryName = InCategory;
@@ -599,6 +605,11 @@ bool FBangoCommandTable::Add(const FBangoCommand& Command, FString& OutError)
 	if (Command.Signature.bDefaultHoldsAnything && Command.Signature.EntriesHoldCommands.IsEmpty())
 	{
 		OutError = FString::Printf(TEXT("'%s' lets its default hold anything (DefaultHoldsAnything), but doesn't say what its other entries hold (EntriesHold)."), *Name);
+		return false;
+	}
+	if (Command.Signature.bDefaultWhenAllConditional && !Command.Signature.bEntries)
+	{
+		OutError = FString::Printf(TEXT("'%s' keeps a default when every entry has a condition (DefaultWhenAllConditional), but doesn't take entries (Entries)."), *Name);
 		return false;
 	}
 	if (Command.EntryEnded && !Command.Signature.bEntries)

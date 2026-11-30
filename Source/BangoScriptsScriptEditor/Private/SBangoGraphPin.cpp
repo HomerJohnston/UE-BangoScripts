@@ -1,6 +1,7 @@
 #include "SBangoGraphPin.h"
 
 #include "BangoEditorStyle.h"
+#include "BangoEdGraphNode.h"
 #include "Fonts/FontMeasure.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Rendering/DrawElements.h"
@@ -59,6 +60,13 @@ const FSlateBrush* SBangoGraphPin::GetCircleBrush() const
 
 FSlateColor SBangoGraphPin::GetCircleColor() const
 {
+	// A default that can never run (its command keeps it only while every entry has a condition): red, as an orphaned pin.
+	const UEdGraphPin* Pin = GetPinObj();
+	const UBangoEdGraphNode* Node = Pin ? Cast<UBangoEdGraphNode>(Pin->GetOwningNodeUnchecked()) : nullptr;
+	if (Node && Node->IsUnreachableDefaultPin(Pin))
+	{
+		return FSlateColor(FLinearColor(0.9f, 0.15f, 0.15f));
+	}
 	if (IsHovered())
 	{
 		return FSlateColor(BangoGraphPinStyle::HoveredCircleColor);

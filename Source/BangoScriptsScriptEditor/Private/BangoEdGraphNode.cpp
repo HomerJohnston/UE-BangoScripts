@@ -19,6 +19,57 @@
 
 #define LOCTEXT_NAMESPACE "BangoEdGraphNode"
 
+namespace BangoEdGraphNodePrivate
+{
+	/**
+	 * An edit of a node's entries under way: when the outermost one ends (inside its transaction, declared after it),
+	 * the node's default rule is applied (UBangoEdGraphNode::ApplyDefaultRule), in the same undoable change.
+	 */
+	struct FDefaultRuleScope
+	{
+		explicit FDefaultRuleScope(UBangoEdGraphNode* InNode)
+			: Node(InNode)
+		{
+			if (Node)
+			{
+				++Node->DefaultRuleDepth;
+			}
+		}
+		~FDefaultRuleScope()
+		{
+			if (Node && --Node->DefaultRuleDepth == 0)
+			{
+				++Node->DefaultRuleDepth; // its own edits don't apply it again
+				Node->ApplyDefaultRule();
+				--Node->DefaultRuleDepth;
+			}
+		}
+		FDefaultRuleScope(const FDefaultRuleScope&) = delete;
+		FDefaultRuleScope& operator=(const FDefaultRuleScope&) = delete;
+
+		UBangoEdGraphNode* Node;
+	};
+
+	/** The enabled entries other than the default, and the first of them with no condition (INDEX_NONE if none). */
+	static void CountEnabledEntries(const UBangoEdGraphNode& Node, int32& OutCounted, int32& OutUnconditional)
+	{
+		OutCounted = 0;
+		OutUnconditional = INDEX_NONE;
+		for (int32 Entry = 0; Entry < Node.CaseValues.Num(); ++Entry)
+		{
+			if (Node.IsDefaultEntry(Entry) || (Node.EntryDisabled.IsValidIndex(Entry) && Node.EntryDisabled[Entry]))
+			{
+				continue;
+			}
+			++OutCounted;
+			if (Node.CaseValues[Entry].IsEmpty() && OutUnconditional == INDEX_NONE)
+			{
+				OutUnconditional = Entry;
+			}
+		}
+	}
+}
+
 const FName UBangoEdGraphNode::InPinName(TEXT("In"));
 const FName UBangoEdGraphNode::NextPinName(TEXT("Next"));
 const FName UBangoEdGraphNode::DefaultPinName(TEXT("Default"));
@@ -68,6 +119,7 @@ void UBangoEdGraphNode::AddSwitchCase()
 		return;
 	}
 	const FScopedTransaction Transaction(IsEntries() ? LOCTEXT("AddEntry", "Add Entry") : LOCTEXT("AddSwitchCase", "Add Switch Case"));
+	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	Modify();
 	AddCaseRow();
 	if (HasDefaultEntry() && CaseValues.Num() >= 2)
@@ -97,6 +149,86 @@ bool UBangoEdGraphNode::CanAddDefaultEntry() const
 		}
 	}
 	return true;
+}
+
+bool UBangoEdGraphNode::AddsDefaultItself() const
+{
+	const FBangoCommandSignature* Signature = GetKind() == EBangoGraphNodeKind::BlockCall && LayoutContext.IsValid() && LayoutContext->Commands
+		? LayoutContext->Commands->FindCommand(Layout.CallName) : nullptr;
+	return IsEntries() && Signature && Signature->bEntries && Signature->bDefaultWhenAllConditional;
+}
+
+EBangoDefaultProblem UBangoEdGraphNode::GetDefaultProblem(FString& OutReason) const
+{
+	OutReason.Reset();
+	if (!AddsDefaultItself())
+	{
+		return EBangoDefaultProblem::None;
+	}
+	int32 Counted = 0;
+	int32 Unconditional = INDEX_NONE;
+	BangoEdGraphNodePrivate::CountEnabledEntries(*this, Counted, Unconditional);
+	if (HasDefaultEntry() && Unconditional != INDEX_NONE)
+	{
+		OutReason = FString::Printf(TEXT("This default can never run: entry %d has no condition, so it always passes."), Unconditional + 1);
+		return EBangoDefaultProblem::Unreachable;
+	}
+	if (!HasDefaultEntry() && Counted > 0 && Unconditional == INDEX_NONE)
+	{
+		OutReason = TEXT("Every entry has a condition, but there's no default: if none passes, nothing runs.");
+		return EBangoDefaultProblem::Missing;
+	}
+	return EBangoDefaultProblem::None;
+}
+
+bool UBangoEdGraphNode::IsDefaultEmpty() const
+{
+	if (!HasDefaultEntry())
+	{
+		return true;
+	}
+	const int32 Default = CaseValues.Num() - 1;
+	const UEdGraphPin* Pin = FindPin(GetBranchPinName(Default), EGPD_Output);
+	if (Pin && Pin->LinkedTo.Num() > 0)
+	{
+		return false;
+	}
+	return !(EntryRows.IsValidIndex(Default) && EntryRows[Default].Statements.Num() > 0);
+}
+
+bool UBangoEdGraphNode::IsUnreachableDefaultPin(const UEdGraphPin* Pin) const
+{
+	FString Reason;
+	return Pin && HasDefaultEntry() && IsDefaultEntry(GetCaseOfPin(Pin)) && GetDefaultProblem(Reason) == EBangoDefaultProblem::Unreachable;
+}
+
+void UBangoEdGraphNode::ApplyDefaultRule()
+{
+	FString Reason;
+	switch (GetDefaultProblem(Reason))
+	{
+	case EBangoDefaultProblem::Missing:
+		AddDefaultEntry(); // every enabled entry has a condition, so it can be
+		break;
+	case EBangoDefaultProblem::Unreachable:
+		if (IsDefaultEmpty())
+		{
+			RemoveSwitchCase(CaseValues.Num() - 1);
+		}
+		break; // otherwise kept, and marked, until it's emptied or every entry has a condition again
+	default:
+		break;
+	}
+}
+
+void UBangoEdGraphNode::GetPinHoverText(const UEdGraphPin& Pin, FString& HoverTextOut) const
+{
+	Super::GetPinHoverText(Pin, HoverTextOut);
+	FString Reason;
+	if (GetDefaultProblem(Reason) == EBangoDefaultProblem::Unreachable && IsDefaultEntry(GetCaseOfPin(&Pin)))
+	{
+		HoverTextOut = HoverTextOut.IsEmpty() ? Reason : HoverTextOut + TEXT("\n\n") + Reason;
+	}
 }
 
 void UBangoEdGraphNode::AddDefaultEntry()
@@ -144,6 +276,7 @@ void UBangoEdGraphNode::RemoveSwitchCase(int32 Case)
 		return;
 	}
 	const FScopedTransaction Transaction(IsEntries() ? LOCTEXT("RemoveEntry", "Remove Entry") : LOCTEXT("RemoveSwitchCase", "Remove Switch Case"));
+	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	Modify();
 	// Each case's wire, without the removed one's: the later cases move up one, wires and all.
 	TArray<TArray<UEdGraphPin*>> Links;
@@ -228,6 +361,7 @@ bool UBangoEdGraphNode::SetCaseValues(int32 Case, const FString& Values, FString
 		return true;
 	}
 	const FScopedTransaction Transaction(IsEntries() ? LOCTEXT("EditEntryCondition", "Edit Entry Condition") : LOCTEXT("EditSwitchCase", "Edit Switch Case"));
+	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	Modify();
 	CaseValues[Case] = Trimmed;
 	UpdateLayout();
@@ -319,6 +453,7 @@ void UBangoEdGraphNode::SetEntryDisabled(int32 Entry, bool bDisabled)
 		return;
 	}
 	const FScopedTransaction Transaction(bDisabled ? LOCTEXT("DisableEntry", "Disable Entry") : LOCTEXT("EnableEntry", "Enable Entry"));
+	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	Modify();
 	EntryDisabled[Entry] = bDisabled;
 	UpdateLayout();
@@ -336,6 +471,7 @@ void UBangoEdGraphNode::UseEntries()
 	}
 	// Body and the first entry's output are the same pin (Branch0), so its wire stays: what was in the block is the entry's.
 	const FScopedTransaction Transaction(LOCTEXT("UseEntries", "Use Entries"));
+	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	Modify();
 	bEntries = true;
 	bEntryDefault = false;
@@ -620,18 +756,25 @@ void UBangoEdGraphNode::SetCompileError(const FString& Message, int32 FieldIndex
 int32 UBangoEdGraphNode::UpdateCompileWarnings()
 {
 	Bango::GetNodeWarnings(Layout, FieldWarnings);
-	if (FieldWarnings.Num() > 0 && !bHasCompilerMessage)
+	// A default kept by its command that can't run, or that's missing (a script typed so, or a default kept because it held something).
+	FString DefaultReason;
+	const bool bDefaultWarning = GetDefaultProblem(DefaultReason) != EBangoDefaultProblem::None;
+	if ((FieldWarnings.Num() > 0 || bDefaultWarning) && !bHasCompilerMessage)
 	{
 		TArray<FString> Messages;
 		for (const Bango::FBangoFieldWarning& Warning : FieldWarnings)
 		{
 			Messages.Add(Warning.Message);
 		}
+		if (bDefaultWarning)
+		{
+			Messages.Add(DefaultReason);
+		}
 		bHasCompilerMessage = true;
 		ErrorType = EMessageSeverity::Warning;
 		ErrorMsg = FString::Join(Messages, TEXT("\n"));
 	}
-	return FieldWarnings.Num();
+	return FieldWarnings.Num() + (bDefaultWarning ? 1 : 0);
 }
 
 bool UBangoEdGraphNode::CanCreateUnderSpecifiedSchema(const UEdGraphSchema* Schema) const
@@ -748,9 +891,19 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 		}
 		else
 		{
+			// A default its command keeps (every enabled entry has a condition) isn't deleted: it'd be put back.
+			const bool bKeptDefault = bIsDefault && AddsDefaultItself() && [this]()
+			{
+				int32 Counted = 0;
+				int32 Unconditional = INDEX_NONE;
+				BangoEdGraphNodePrivate::CountEnabledEntries(*this, Counted, Unconditional);
+				return Counted > 0 && Unconditional == INDEX_NONE;
+			}();
 			Section.AddMenuEntry(TEXT("DeleteEntry"), bIsDefault ? LOCTEXT("DeleteDefaultItem", "Delete Default") : LOCTEXT("DeleteEntryItem", "Delete Entry"),
-				LOCTEXT("DeleteEntryTooltip", "Removes this entry and its wire (the nodes on it stay, unwired). If it holds lines and isn't the first, you're asked whether to delete them too or move them up into the entry above. The entries after it move up."), FSlateIcon(),
-				FUIAction(FExecuteAction::CreateLambda([MutableThis, TargetEntry]() { MutableThis->DeleteEntryAsking(TargetEntry); })));
+				bKeptDefault ? LOCTEXT("DeleteKeptDefaultTooltip", "This command keeps its default while every entry has a condition: give an entry no condition (or disable the others) to take it out.")
+					: LOCTEXT("DeleteEntryTooltip", "Removes this entry and its wire (the nodes on it stay, unwired). If it holds lines and isn't the first, you're asked whether to delete them too or move them up into the entry above. The entries after it move up."), FSlateIcon(),
+				FUIAction(FExecuteAction::CreateLambda([MutableThis, TargetEntry]() { MutableThis->DeleteEntryAsking(TargetEntry); }),
+					FCanExecuteAction::CreateLambda([bKeptDefault]() { return !bKeptDefault; })));
 		}
 	}
 	// The Entries section: for a node whose entries aren't drawn in rows (those have the Entry items above instead).
@@ -769,7 +922,7 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 			Section.AddMenuEntry(TEXT("AddEntry"), LOCTEXT("AddEntryItem", "Add Entry"),
 				LOCTEXT("AddEntryTooltip", "Adds an entry after the others (above the default, if there's one). Type its condition in its box, or leave it empty for one that always passes."), FSlateIcon(),
 				FUIAction(FExecuteAction::CreateLambda([MutableThis]() { MutableThis->AddSwitchCase(); })));
-			if (!bEntryDefault)
+			if (!bEntryDefault && !AddsDefaultItself())
 			{
 				Section.AddMenuEntry(TEXT("AddDefaultEntry"), LOCTEXT("AddDefaultEntryItem", "Add Default"),
 					LOCTEXT("AddDefaultEntryTooltip", "Adds default: at the end, which passes when none of the other entries does. Not with an entry that has no condition: that one always passes, so the default would never run."), FSlateIcon(),
@@ -1233,13 +1386,15 @@ bool UBangoEdGraphNode::MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, 
 			: TEXT("That node has an 'entry:', which always passes, so a default there would never run.");
 		return false;
 	}
-	if (bAlwaysPasses && ToNode->HasDefaultEntry())
+	if (bAlwaysPasses && ToNode->HasDefaultEntry() && !(ToNode->AddsDefaultItself() && ToNode->IsDefaultEmpty()))
 	{
 		OutError = TEXT("This 'entry:' always passes, so that node's default would never run: give it a condition first.");
 		return false;
 	}
 
 	const FScopedTransaction Transaction(LOCTEXT("MoveEntryToNode", "Move Entry to Another Node"));
+	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
+	const BangoEdGraphNodePrivate::FDefaultRuleScope ToRuleScope(ToNode);
 	Modify();
 	ToNode->Modify();
 
@@ -1365,6 +1520,7 @@ UBangoEdGraphNode* UBangoEdGraphNode::MoveEntryToGraph(int32 Entry, const FVecto
 		return nullptr;
 	}
 	const FScopedTransaction Transaction(LOCTEXT("MoveEntryToGraph", "Move Entry to a New Node"));
+	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	Graph->Modify();
 	// A node of the same command, with this one's arguments and no entries yet; then the entry moves to it.
 	UBangoEdGraphNode* Node = MakeNodeLike(*this, Graph, EBangoGraphNodeKind::BlockCall, Text, GraphPosition);
@@ -1467,6 +1623,7 @@ bool UBangoEdGraphNode::InsertEntryAt(int32 Entry, FString& OutError)
 		return false;
 	}
 	const FScopedTransaction Transaction(LOCTEXT("InsertEntryAt", "Insert Entry"));
+	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	Modify();
 	AddCaseRow();
 	int32 At = CaseValues.Num() - 1;
@@ -1501,6 +1658,7 @@ bool UBangoEdGraphNode::SplitEntry(int32 Entry, int32 FromStatement, FString& Ou
 		return false;
 	}
 	const FScopedTransaction Transaction(LOCTEXT("SplitEntry", "Insert Entry"));
+	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	FString Unused;
 	InsertEntryAt(Entry + 1, Unused);
 	// The statements from FromStatement on go to the new entry, in their order; their pins (by their keys) and wires stay.
@@ -1543,6 +1701,7 @@ bool UBangoEdGraphNode::MergeEntryUp(int32 Entry, FString& OutError)
 		return false;
 	}
 	const FScopedTransaction Transaction(LOCTEXT("MergeEntryUp", "Delete Entry"));
+	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	Modify();
 	// The statements go up first, so removing the entry leaves their pins (by their keys) and wires alone.
 	TArray<FBangoEdStatement>& Above = EntryRows[Entry - 1].Statements;
@@ -1854,7 +2013,12 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 			return Node->MoveEntryToNode(Entry, Cast<UBangoEdGraphNode>(ToNode), ToEntry, OutError);
 		};
 		Context.AddDefaultEntry = [WeakNode]() { if (UBangoEdGraphNode* Node = WeakNode.Get(); Node && Node->CanAddDefaultEntry()) { Node->AddDefaultEntry(); } };
-		Context.bCanAddDefaultEntry = CanAddDefaultEntry();
+		// A command that keeps its default itself adds it with no button.
+		Context.bCanAddDefaultEntry = CanAddDefaultEntry() && !AddsDefaultItself();
+		Context.bAddsDefaultItself = AddsDefaultItself();
+		const EBangoDefaultProblem DefaultProblem = GetDefaultProblem(Context.DefaultProblem);
+		Context.bDefaultUnreachable = DefaultProblem == EBangoDefaultProblem::Unreachable;
+		Context.bDefaultMissing = DefaultProblem == EBangoDefaultProblem::Missing;
 
 		// The statements of entries drawn in their rows, each told about as a node of its own would be.
 		Context.EntryDrawsStatements.Init(false, CaseValues.Num());
