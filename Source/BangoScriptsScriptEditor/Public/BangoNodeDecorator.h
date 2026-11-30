@@ -37,6 +37,16 @@ struct FBangoNodeLayout;
  * FBangoNodeLayout::CallName). Nodes already on screen pick a new decorator up when they're next drawn again.
  */
 
+
+/** What an entry's condition box shows, and how what's typed in it is written (FBangoNodeDecoratorContext::MakeEntryConditionWidgetWithView). */
+struct FBangoConditionView
+{
+	/** The text shown and edited (all selected when the box is focused). */
+	FString Shown;
+	/** The condition to write for the text typed, as SetEntryCondition takes it (empty: `entry:`); unbound: as typed. */
+	TFunction<FString(const FString& Typed)> Write;
+};
+
 /** What a decorator is told about one node. */
 struct FBangoNodeDecoratorContext
 {
@@ -122,6 +132,12 @@ struct FBangoNodeDecoratorContext
 	 * wherever the row wants it; for the default, the box saying Default. Call it once per entry; don't keep it.
 	 */
 	TFunction<TSharedRef<SWidget>(int32 Entry)> MakeEntryConditionWidget;
+	/**
+	 * As MakeEntryConditionWidget, but the box shows and edits View.Shown (the hint "Always" when it's empty), and what's
+	 * typed is written as View.Write(Typed) (unbound: as typed): for a row that stands for part of the condition
+	 * itself, as a "Skip if:" button for the `!( )` around it. Everything else about the box is as usual.
+	 */
+	TFunction<TSharedRef<SWidget>(int32 Entry, const struct FBangoConditionView& View)> MakeEntryConditionWidgetWithView;
 	/**
 	 * While a game plays in the editor and the debugger follows a copy of the script with this node's block open:
 	 * true, with whether each entry passed when its conditions were last worked out, and the entry running (-1 none).

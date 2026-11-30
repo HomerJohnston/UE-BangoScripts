@@ -124,6 +124,7 @@ TSharedRef<SWidget> SBangoGraphNode::CreateNodeContentArea()
 	StatementPinWidgets.Reset();
 	PlacedStatementPins.Reset();
 	CaseEditBoxes.Reset();
+	CaseViewWriters.Reset();
 	CaseEditBoxes.SetNum(BangoNode && BangoNode->HasCaseRows() ? BangoNode->CaseValues.Num() : 0);
 	EditingCase = INDEX_NONE;
 	// The decorator's areas are made now, before the pins: the pins it places go in slots (PinSlots) filled by AddPin.
@@ -607,10 +608,19 @@ TSharedRef<SWidget> SBangoGraphNode::MakeRowStatements(int32 Entry)
 	return Box;
 }
 
-TSharedRef<SWidget> SBangoGraphNode::MakeCaseValueBox(int32 Case)
+TSharedRef<SWidget> SBangoGraphNode::MakeCaseValueBox(int32 Case, const FBangoConditionView* View)
 {
 	using namespace BangoGraphNodeStyle;
-	const FString Values = BangoNode->CaseValues.IsValidIndex(Case) ? BangoNode->CaseValues[Case] : FString();
+	// With a view, the part of the condition it shows (and, as it's committed, how it's written back).
+	const FString Values = View ? View->Shown : BangoNode->CaseValues.IsValidIndex(Case) ? BangoNode->CaseValues[Case] : FString();
+	if (View && View->Write)
+	{
+		CaseViewWriters.Add(Case, View->Write);
+	}
+	else
+	{
+		CaseViewWriters.Remove(Case);
+	}
 	const bool bEmpty = Values.IsEmpty();
 	const bool bHasError = BangoNode->ErrorCase == Case;
 	const bool bEntry = BangoNode->IsEntries();
@@ -708,7 +718,9 @@ void SBangoGraphNode::OnCaseCommitted(const FText& NewText, ETextCommit::Type Co
 		return; // Escape: keep the old values
 	}
 	FString Error;
-	if (!BangoNode->SetCaseValues(Case, NewText.ToString(), Error))
+	const TFunction<FString(const FString&)>* Writer = CaseViewWriters.Find(Case);
+	const FString Typed = NewText.ToString();
+	if (!BangoNode->SetCaseValues(Case, Writer && *Writer ? (*Writer)(Typed) : Typed, Error))
 	{
 		PendingCaseEdit = INDEX_NONE;
 		FNotificationInfo Info(FText::FromString(Error));
@@ -796,6 +808,15 @@ void SBangoGraphNode::PrepareDecorator()
 			return SNullWidget::NullWidget;
 		}
 		return This->BangoNode->IsDefaultEntry(Entry) ? This->MakeDefaultCaseBox(/*bEntry*/ true) : This->MakeCaseValueBox(Entry);
+	};
+	DecoratorContext->MakeEntryConditionWidgetWithView = [WeakThis](int32 Entry, const FBangoConditionView& View) -> TSharedRef<SWidget>
+	{
+		const TSharedPtr<SBangoGraphNode> This = WeakThis.Pin();
+		if (!This.IsValid() || !This->bMakingAreas || !This->BangoNode || !This->CaseEditBoxes.IsValidIndex(Entry))
+		{
+			return SNullWidget::NullWidget;
+		}
+		return This->BangoNode->IsDefaultEntry(Entry) ? This->MakeDefaultCaseBox(/*bEntry*/ true) : This->MakeCaseValueBox(Entry, &View);
 	};
 	// A new entry's condition box opens for typing once the node has rebuilt, as from the Add pin button.
 	if (DecoratorContext->AddEntry)

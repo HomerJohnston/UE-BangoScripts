@@ -197,8 +197,13 @@ private:
 	/** Enter or Tab in a case box: the case to open once the node has rebuilt, or INDEX_NONE. */
 	int32 PendingCaseEdit = INDEX_NONE;
 
-	/** The case's values, shown on one line beside its pin; clicking edits them in place. */
-	TSharedRef<SWidget> MakeCaseValueBox(int32 Case);
+	/**
+	 * The case's values, shown on one line beside its pin; clicking edits them in place. With a View (an entry's, from a
+	 * decorator): it shows and edits View->Shown, and writes View->Write(what's typed).
+	 */
+	TSharedRef<SWidget> MakeCaseValueBox(int32 Case, const struct FBangoConditionView* View = nullptr);
+	/** Each case box's View.Write, for a box made with a view (applied as it's committed). */
+	TMap<int32, TFunction<FString(const FString&)>> CaseViewWriters;
 	/** The box beside a switch's Default output: like a case's, but greyed out and not editable. */
 	TSharedRef<SWidget> MakeDefaultCaseBox(bool bEntry = false) const;
 	/**
