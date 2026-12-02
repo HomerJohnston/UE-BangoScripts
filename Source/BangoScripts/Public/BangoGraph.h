@@ -121,7 +121,8 @@ struct BANGOSCRIPTS_API FBangoGraphNode
 
 	/**
 	 * Switch: each case's values as written, like `1` or `"north", "south"`. Branches[i] is case i's output.
-	 * BlockCall with bEntries: each entry's condition as written, empty for `entry:`. Branches[i] is entry i's output.
+	 * BlockCall with bEntries: each entry's condition as written, empty for none. Branches[i] is entry i's output,
+	 * wired to its command's node (an entry is one command).
 	 */
 	TArray<FString> CaseValues;
 
@@ -135,8 +136,19 @@ struct BANGOSCRIPTS_API FBangoGraphNode
 	bool bEntries = false;
 	/** With bEntries: whether each entry is disabled (written between the disabled-code markers). One per entry. */
 	TArray<bool> EntryDisabled;
-	/** With bEntries: the last entry is `default:` (its CaseValues is empty), which passes when no other entry does. */
+	/** Unused since slot entries (spec v0.156): the language has no `default:` entry. Always false; to be removed. */
 	bool bEntryDefault = false;
+	/** With bEntries: each entry's slot number, ID (`ID:number`), `-> label` (empty for none) and flags (Bango::GraphEntry...). One per entry. */
+	TArray<int32> EntrySlots;
+	TArray<int32> EntryIds;
+	TArray<FString> EntryGotos;
+	TArray<uint8> EntryFlags;
+	/**
+	 * A Call that is an entry's command: its text doesn't write the entry's ID, its signature's first parameter (the
+	 * entry line gives it), so its layout (Bango::GetNodeLayout) leaves that parameter out: field i is argument i as
+	 * written. Set by BuildGraph; not compared or written (it follows from where the node is wired).
+	 */
+	bool bEntryCommand = false;
 
 	bool operator==(const FBangoGraphNode& Other) const;
 	bool operator!=(const FBangoGraphNode& Other) const { return !(*this == Other); }
@@ -149,6 +161,11 @@ struct BANGOSCRIPTS_API FBangoGraphNode
  */
 namespace Bango
 {
+	/** FBangoGraphNode::EntryFlags bits: an entry's <once>, <showOnce> and <fallback>. */
+	constexpr uint8 GraphEntryOnce = 1;
+	constexpr uint8 GraphEntryShowOnce = 2;
+	constexpr uint8 GraphEntryFallback = 4;
+
 	/**
 	 * A Global node's statement, without its ';': its text is the declaration without 'global' (`bool opened = true`,
 	 * or `persistent bool gold = 5` for a persistent global), and this puts the keyword back

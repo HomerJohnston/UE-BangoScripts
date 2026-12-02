@@ -215,6 +215,11 @@ struct FBangoCallExpr : FBangoExpr
 	bool bReflect = false;
 	/** For a reflection call: where `call` is. */
 	FBangoSourceLocation CallLoc;
+	/**
+	 * An entry's command (FBangoEntry): Args[0] is its ID, put there by the parser (written as `ID:number` before
+	 * the command, not in its parentheses), and the arguments as written follow.
+	 */
+	bool bEntryId = false;
 };
 
 /** A vector's part: `_pos.x`, `_path[2].y`, `_who GetPos().z`. */
@@ -472,23 +477,39 @@ struct FBangoSpawnStmt : FBangoStmt
  * the block. The parser makes one of any call followed by a `{`; the compiler says whether the command takes one.
  */
 /**
- * One entry of a block command's entry list: `entry if (condition):`, `entry:` or `default:` (the last, if there's one),
- * then its block. The entry line isn't a node of its own (in the graph it's a row of the command's node).
+ * One entry of a block command's entry list, on one line:
+ * `<slot> ID:<number> [target] Command(args) [-> label] [if (condition)] [<flag>] ...;`. The entry line isn't a
+ * node of its own (in the graph it's a row of the command's node).
  */
 struct FBangoEntry
 {
-	/** Where its `entry` is. */
+	/** Where its slot number is (the line's start). */
 	FBangoSourceLocation Loc;
-	/** Its condition, or null for `entry:` and `default:`. */
+	/** Its slot number, as written. Entries are written in increasing slot order. */
+	int32 Slot = 0;
+	/** Its ID (`ID:number`), unique across the project; the command gets it as its first argument. */
+	int32 Id = 0;
+	FBangoSourceLocation IdLoc;
+	/** Its condition, or null for none (it always passes). */
 	FBangoExprPtr Condition;
-	/** `default:`: it passes when none of the other entries does. Always the last entry. */
-	bool bDefault = false;
 	/** The columns of its condition's text on the entry line (from its first token to the end of its last), or 0. */
 	int32 ConditionBegin = 0;
 	int32 ConditionEnd = 0;
+	/** `-> label`: after its command, the block ends and the script goes to this label. Empty for none. */
+	FString GotoLabel;
+	FBangoSourceLocation GotoLoc;
+	/** Its flags: `<once>` (used up when it runs), `<showOnce>` (used up when it's shown), `<fallback>`. */
+	bool bOnce = false;
+	bool bShowOnce = false;
+	/** `<fallback>`: eligible only when no other entry of the block is. Fallbacks make up the block's last slot. */
+	bool bFallback = false;
 	/** Disabled (inside the disabled-code markers): left out, as a disabled statement is. */
 	bool bDisabled = false;
+	/** The entry's command: one call statement (an FBangoCallStmt). */
 	FBangoBlock Body;
+	/** The columns of the command's text on the entry line (its target or name, to its ')'). */
+	int32 CommandBegin = 0;
+	int32 CommandEnd = 0;
 };
 
 struct FBangoBlockCallStmt : FBangoStmt

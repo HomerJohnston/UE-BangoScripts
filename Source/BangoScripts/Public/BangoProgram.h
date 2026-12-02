@@ -24,8 +24,24 @@ namespace Bango
 	/** In a block's entry slot (FBangoBlockInfo::EntrySlot): its flags, and each entry's. */
 	constexpr int64 EntryWatched = 1;
 	constexpr int64 EntryRecheck = 2;
+	/** An entry has run since the block opened: no fallback is eligible after that. */
+	constexpr int64 EntryAnyRun = 4;
 	constexpr int64 EntryPassed = 1;
 	constexpr int64 EntryHasCondition = 2;
+	/** Used up (a <once> that ran, a <showOnce> that was shown) when the block opened. */
+	constexpr int64 EntryUsedUp = 4;
+	/** Eligible: passed, not used up, and for a fallback, no other entry eligible and none run. */
+	constexpr int64 EntryEligible = 8;
+	/** FBangoBlockInfo::EntryStatic bits. */
+	constexpr uint8 EntryOnce = 1;
+	constexpr uint8 EntryShowOnce = 2;
+	constexpr uint8 EntryFallback = 4;
+	constexpr uint8 EntryHasTarget = 8;
+	/** The global-store key a used-up entry is kept under (FBangoGlobalStore::DeclarePersistentLocal): this, the owner, '|', the ID. */
+	inline const TCHAR* UsedUpEntryPrefix = TEXT("%entry ");
+	/** In a used-up entry's value: it ran (<once>), it was shown (<showOnce>). */
+	constexpr int64 UsedUpRan = 1;
+	constexpr int64 UsedUpShown = 2;
 	/** The entry slot's elements before the entries' own: the entry running, and the flags. */
 	constexpr int32 EntryHeader = 2;
 	/** A WaitBegin instruction's B: which values it takes off the stack (pushed in this order). */
@@ -113,7 +129,7 @@ enum class EBangoOp : uint8
 
 	ForEachNext,        // A = slot holding the array copy (A + 1 holds the int position), B = loop variable slot, C = target when done
 	SpawnBlock,         // A = target: starts another instance at A with a copy of this frame's slots (a spawn block); this one carries on. B = 1: push the new instance's id
-	CloseBlock,         // A = block (FBangoFunctionCode::Blocks): its command's close handler runs, then its state is emptied. B = 1: the script is leaving the block early (return, break, continue, goto)
+	CloseBlock,         // A = block (FBangoFunctionCode::Blocks): its command's close handler runs, then its state is emptied. B = 1: the script is leaving the block early (return, break, continue, goto); B = 2: an entry's `->` (closes as at its end; the jump follows)
 
 	// ---- A block command's entries (FBangoBlockInfo::EntryCount) ----
 	// Its entries' conditions are checked in one run of code, EntryCheckBegin to EntryCheckEnd: when the block opens
@@ -122,8 +138,10 @@ enum class EBangoOp : uint8
 	EntryCheckBegin,    // A = block. Starts checking its entries' conditions: an entry without one passes
 	EntryCond,          // A = block, B = entry, C = where the next entry's check starts. Its condition follows: while it's worked out, a global that's unset makes it false (on at C), and it can't wait
 	EntryResult,        // A = block, B = entry.  bool -> : whether it passed
-	EntryCheckEnd,      // A = block. Done checking (a default passes if no other entry did): when the block opens, on to the command's call; for a re-check, back to the command, still waiting
-	EntryEnd,           // A = block, B = entry: the entry's closing brace. The command's EntryEnded handler runs, and runs another entry, or the block closes
+	EntryCheckEnd,      // A = block. Done checking (eligibility and candidates worked out): when the block opens, on to the command's call; for a re-check, back to the command, still waiting
+	EntryEnd,           // A = block, B = entry: the entry's end. The command's EntryEnded handler runs, and runs another entry, or the block closes
+	EntryArgs,          // A = block, B = entry.  [target], args... -> : stored in the entry's argument slots (FBangoBlockInfo::EntryArgFirst), when the block opens (ReadsEntryArgs)
+	EntryArgsPush,      // A = block, B = entry.  -> [target], args... : the stored values, for the entry's own command call, which follows
 
 	// ---- waitUntil (Program.WaitSets) ----
 	WaitBegin,          // A = wait set (one with a heldFor or a timeout), B = which of the Bango::WaitHas... values are there.  [hold seconds] [timeout seconds] [ignoreHold] -> : notes them, before its first WaitCheck
@@ -230,10 +248,19 @@ struct FBangoBlockInfo
 	int32 CheckEnd = -1;
 	/** Each entry's first instruction. */
 	TArray<int32> EntryAt;
-	/** Whether each entry has a condition (`entry if (...):`) or not (`entry:`, which always passes, and `default:`). */
+	/** Whether each entry has a condition (`if (...)`) or not (it always passes). */
 	TArray<bool> EntryConditions;
-	/** The `default:` entry (the last), which passes when no other entry does, or -1. Worked out at EntryCheckEnd. */
-	int32 DefaultEntry = -1;
+	/** Each entry's slot: an index into SlotNumbers. */
+	TArray<int32> EntrySlotIndex;
+	/** Each slot's number as written, in order. */
+	TArray<int32> SlotNumbers;
+	/** Each entry's ID (`ID:number`). */
+	TArray<int32> EntryIds;
+	/** Each entry's Bango::EntryOnce, EntryShowOnce, EntryFallback and EntryHasTarget bits. */
+	TArray<uint8> EntryStatic;
+	/** With ReadsEntryArgs: each entry's first argument slot (its target first, if it has one) and how many, else empty. */
+	TArray<int32> EntryArgFirst;
+	TArray<int32> EntryArgNum;
 	/** The globals its conditions read (themselves, or in the script's functions they call): a change to one rechecks a watched block. */
 	TArray<FString> EntryGlobals;
 	/** Empty if only those globals can change its conditions' answers; else why a watched block is rechecked every frame. */

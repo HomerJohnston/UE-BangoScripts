@@ -142,8 +142,10 @@ struct FBangoOpenEntries
 	TArray<bool> Passed;
 	/** The entry running, or -1. */
 	int32 Running = -1;
-	/** The `default:` entry (the last), or -1. */
-	int32 Default = -1;
+	/** Whether each entry is eligible (passed, not used up, and for a fallback, nothing else eligible). */
+	TArray<bool> Eligible;
+	/** Whether each entry was used up (<once>, <showOnce>) when the block opened. */
+	TArray<bool> UsedUp;
 };
 
 /** What became of a reload (FBangoInstance::RequestReload). */
@@ -436,7 +438,7 @@ private:
 	/** The script has stopped for good: tells the command it was waiting on, and the commands of the blocks left open (FBangoCommand::Abandoned). */
 	void NotifyAbandoned();
 	/** CloseBlock: the block command's close handler, then its state is emptied. */
-	bool CloseBlock(int32 Block, bool bLeftEarly, const FBangoExecContext& Context);
+	bool CloseBlock(int32 Block, bool bLeftEarly, const FBangoExecContext& Context, bool bArrow = false);
 	/** Lends a command's call the instance's own (CallScratch) for as long as the call takes. */
 	struct FCallScope;
 	/** A command's call is done: fails if it failed, and puts its result, as the type it should be, on the stack. */
@@ -640,4 +642,18 @@ private:
 	bool AfterEntryEnded(int32 Block, int32 RunEntry, const FString& CommandName);
 	/** Runs entry RunEntry of Block now (from its start or the end of another), checking that there is one. */
 	bool GoToEntry(int32 Block, int32 RunEntry, const FString& CommandName);
+
+	// ---- Slot entries: eligibility, used-up entries, stored arguments ----
+	/** The globals the script last ran with (Resume), where used-up entries are kept. Not saved. */
+	FBangoGlobalStore* LastGlobals = nullptr;
+	/** Works out each entry's Bango::EntryEligible bit in a block's entry slot values, from what passed and what's used up. */
+	void UpdateEntryEligibility(int32 Block, TArray<int64>& Values) const;
+	/** The global-store key a used-up entry is kept under, for this script's owner. */
+	FString GetUsedUpKey(int32 EntryId) const;
+	/** The entry ran (Bango::UsedUpRan) or was shown (Bango::UsedUpShown): kept, if that uses it up (<once>, <showOnce>). */
+	void UseUpEntry(int32 Block, int32 Entry, int64 How);
+	/** When the block opens: notes in its entry slot values which entries are used up. */
+	void ReadUsedUpEntries(int32 Block, TArray<int64>& Values, const FBangoGlobalStore& Globals) const;
+	/** The command is waiting at an entry's `->` close (CloseBlock with B = 2): it closes as at its end, then the jump. */
+	bool IsPendingArrowClose() const;
 };

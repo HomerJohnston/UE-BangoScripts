@@ -21,7 +21,6 @@ namespace BangoLexerPrivate
 		{ TEXT("in"), EBangoTokenKind::KwIn },
 		{ TEXT("sequence"), EBangoTokenKind::KwSequence },
 		{ TEXT("next"), EBangoTokenKind::KwNext },
-		{ TEXT("entry"), EBangoTokenKind::KwEntry },
 		{ TEXT("spawn"), EBangoTokenKind::KwSpawn },
 		{ TEXT("waitUntil"), EBangoTokenKind::KwWaitUntil },
 		{ TEXT("switch"), EBangoTokenKind::KwSwitch },
@@ -555,6 +554,7 @@ namespace BangoLexerPrivate
 			case TEXT('-'):
 				if (N == TEXT('-')) return Emit(EBangoTokenKind::MinusMinus, Loc, 2);
 				if (N == TEXT('=')) return Emit(EBangoTokenKind::MinusAssign, Loc, 2);
+				if (N == TEXT('>')) return Emit(EBangoTokenKind::Arrow, Loc, 2);
 				return Emit(EBangoTokenKind::Minus, Loc, 1);
 			case TEXT('*'):
 				if (N == TEXT('/'))
@@ -638,6 +638,9 @@ namespace Bango
 		case EBangoTokenKind::Comma: return TEXT("','");
 		case EBangoTokenKind::Colon: return TEXT("':'");
 		case EBangoTokenKind::Dot: return TEXT("'.'");
+		case EBangoTokenKind::Arrow: return TEXT("'->'");
+		case EBangoTokenKind::EntryFlagOpen: return TEXT("'<'");
+		case EBangoTokenKind::EntryFlagClose: return TEXT("'>'");
 		case EBangoTokenKind::Assign: return TEXT("'='");
 		case EBangoTokenKind::QuestionAssign: return TEXT("'?='");
 		case EBangoTokenKind::KwIn: return TEXT("'in'");

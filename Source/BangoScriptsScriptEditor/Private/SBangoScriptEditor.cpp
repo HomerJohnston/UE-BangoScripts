@@ -5306,7 +5306,7 @@ void SBangoScriptEditor::ApplyDebugStates()
 						Passed.Add(false);
 						continue;
 					}
-					Passed.Add((*Found)->Passed.IsValidIndex(Number) && (*Found)->Passed[Number]);
+					Passed.Add((*Found)->Eligible.IsValidIndex(Number) && (*Found)->Eligible[Number]); // eligible (passed, not used up): not dimmed
 					Running = (*Found)->Running == Number ? Row : Running;
 					++Number;
 				}

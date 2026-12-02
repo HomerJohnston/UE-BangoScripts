@@ -449,7 +449,9 @@ namespace Bango
 		const FString Line = WrittenText.Mid(LineStart, LineEnd - LineStart);
 		const auto IsEntryLine = [](const FString& Trimmed)
 		{
-			return Trimmed.StartsWith(TEXT("entry"), ESearchCase::CaseSensitive) || Trimmed.StartsWith(TEXT("default:"), ESearchCase::CaseSensitive);
+			// `01 ID:000056 ...`, maybe disabled: `/* 01 ID:...`
+			const FString Line = Trimmed.StartsWith(TEXT("/*"), ESearchCase::CaseSensitive) ? Trimmed.Mid(2).TrimStart() : Trimmed;
+			return Line.Len() > 0 && Line[0] >= TEXT('0') && Line[0] <= TEXT('9');
 		};
 		if (Node.Kind == EBangoGraphNodeKind::BlockCall && Node.bEntries && IsEntryLine(Line.TrimStart()))
 		{
@@ -480,9 +482,10 @@ namespace Bango
 			if (Node.CaseValues.IsValidIndex(EntryIndex))
 			{
 				OutPlace.Case = EntryIndex;
-				const int32 ConditionAt = Indent + 10; // after `entry if (`
-				const int32 Offset = Error.Column - 1 - ConditionAt;
-				if (Offset >= 0 && Offset <= Node.CaseValues[EntryIndex].Len())
+				// Into its condition: after ` if (` (as the graph editor writes the line).
+				const int32 IfAt = Line.Find(TEXT(" if ("), ESearchCase::CaseSensitive);
+				const int32 Offset = Error.Column - 1 - (IfAt + 5);
+				if (IfAt != INDEX_NONE && Offset >= 0 && Offset <= Node.CaseValues[EntryIndex].Len())
 				{
 					OutPlace.Offset = Offset;
 				}
@@ -1454,7 +1457,7 @@ namespace Bango
 		{
 			OutReroutes->Reset();
 		}
-		if (!Graph.Nodes.IsValidIndex(NodeIndex) || Hold.Commands.IsEmpty())
+		if (!Graph.Nodes.IsValidIndex(NodeIndex) || (Hold.Commands.IsEmpty() && !Hold.bAnyCommand))
 		{
 			return false;
 		}
@@ -1488,7 +1491,7 @@ namespace Bango
 				return false;
 			}
 			const FString Name = GetNodeCommandName(Statement);
-			if (Name.IsEmpty() || !Hold.Commands.ContainsByPredicate([&Name](const FString& Held) { return Held.Equals(Name, ESearchCase::CaseSensitive); }))
+			if (Name.IsEmpty() || (!Hold.bAnyCommand && !Hold.Commands.ContainsByPredicate([&Name](const FString& Held) { return Held.Equals(Name, ESearchCase::CaseSensitive); })))
 			{
 				return false;
 			}
@@ -1726,9 +1729,9 @@ namespace Bango
 			Allowed += Index == 0 ? TEXT("") : Index + 1 == Hold.Commands.Num() ? FString(TEXT(" or ")) : FString(TEXT(", "));
 			Allowed += Hold.Commands[Index];
 		}
-		if (Name.IsEmpty() || !Hold.Commands.ContainsByPredicate([&Name](const FString& Held) { return Held.Equals(Name, ESearchCase::CaseSensitive); }))
+		if (Name.IsEmpty() || (!Hold.bAnyCommand && !Hold.Commands.ContainsByPredicate([&Name](const FString& Held) { return Held.Equals(Name, ESearchCase::CaseSensitive); })))
 		{
-			OutError = FString::Printf(TEXT("This entry holds only calls of %s."), *Allowed);
+			OutError = Hold.bAnyCommand ? FString(TEXT("An entry is one command call, like 'guybrush Say(\"Hi.\")'.")) : FString::Printf(TEXT("This entry holds only calls of %s."), *Allowed);
 			return false;
 		}
 		if (Commands)
@@ -1753,7 +1756,91 @@ FBangoEntryHold FBangoEntryHold::FromSignature(const FBangoCommandSignature& Sig
 {
 	FBangoEntryHold Hold;
 	Hold.Commands = Signature.EntriesHoldCommands;
-	Hold.bMany = Signature.bEntriesHoldMany;
-	Hold.bDefaultHoldsAnything = Signature.bDefaultHoldsAnything;
+	Hold.bAnyCommand = Hold.Commands.IsEmpty();
+	Hold.bMany = false; // an entry is one command
+	Hold.bDefaultHoldsAnything = false;
 	return Hold;
+}
+
+void Bango::FindEntryIds(const FString& Text, TArray<int32>& OutIds, TArray<int32>* OutLines)
+{
+	OutIds.Reset();
+	if (OutLines)
+	{
+		OutLines->Reset();
+	}
+	const auto IsDigit = [](TCHAR C) { return C >= TEXT('0') && C <= TEXT('9'); };
+	const auto IsSpace = [](TCHAR C) { return C == TEXT(' ') || C == TEXT('\t'); };
+	int32 Line = 1;
+	int32 At = 0;
+	const int32 Len = Text.Len();
+	while (At < Len)
+	{
+		int32 End = At;
+		while (End < Len && Text[End] != TEXT('\n'))
+		{
+			++End;
+		}
+		// `[//~] [/*] <slot> ID: [-]<number>`
+		int32 Pos = At;
+		const auto SkipSpace = [&]() { while (Pos < End && IsSpace(Text[Pos])) { ++Pos; } };
+		const auto Skip = [&](const TCHAR* Word)
+		{
+			int32 Matched = 0;
+			while (Word[Matched] != 0 && Pos + Matched < End && Text[Pos + Matched] == Word[Matched])
+			{
+				++Matched;
+			}
+			if (Word[Matched] == 0)
+			{
+				Pos += Matched;
+				return true;
+			}
+			return false;
+		};
+		SkipSpace();
+		if (Skip(TEXT("//~")))
+		{
+			SkipSpace();
+		}
+		if (Skip(TEXT("/*")))
+		{
+			SkipSpace();
+		}
+		const int32 SlotStart = Pos;
+		while (Pos < End && IsDigit(Text[Pos]))
+		{
+			++Pos;
+		}
+		if (Pos > SlotStart && Pos < End && IsSpace(Text[Pos]))
+		{
+			SkipSpace();
+			if (Skip(TEXT("ID")))
+			{
+				SkipSpace();
+				if (Skip(TEXT(":")))
+				{
+					SkipSpace();
+					const bool bNegative = Skip(TEXT("-"));
+					const int32 IdStart = Pos;
+					int64 Value = 0;
+					while (Pos < End && IsDigit(Text[Pos]) && Value <= MAX_int32)
+					{
+						Value = Value * 10 + (Text[Pos] - TEXT('0'));
+						++Pos;
+					}
+					if (Pos > IdStart && Value <= MAX_int32 && (Pos == End || !(IsDigit(Text[Pos]) || (Text[Pos] >= TEXT('a') && Text[Pos] <= TEXT('z')) || (Text[Pos] >= TEXT('A') && Text[Pos] <= TEXT('Z')) || Text[Pos] == TEXT('_'))))
+					{
+						OutIds.Add(static_cast<int32>(bNegative ? -Value : Value));
+						if (OutLines)
+						{
+							OutLines->Add(Line);
+						}
+					}
+				}
+			}
+		}
+		At = End + 1;
+		++Line;
+	}
 }

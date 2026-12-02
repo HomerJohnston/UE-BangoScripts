@@ -511,27 +511,72 @@ FBangoCommandSignature& FBangoCommandSignature::Entries(bool bOptional)
 FBangoCommandSignature& FBangoCommandSignature::EntriesHold(const FString& CommandName)
 {
 	EntriesHoldCommands = { CommandName };
-	bEntriesHoldMany = false;
 	return *this;
 }
 
-FBangoCommandSignature& FBangoCommandSignature::EntriesHold(const TArray<FString>& CommandNames, bool bMany)
+FBangoCommandSignature& FBangoCommandSignature::EntriesHold(const TArray<FString>& CommandNames)
 {
 	EntriesHoldCommands = CommandNames;
-	bEntriesHoldMany = bMany;
 	return *this;
 }
 
-FBangoCommandSignature& FBangoCommandSignature::DefaultHoldsAnything()
+FBangoCommandSignature& FBangoCommandSignature::ReadsEntryArgs()
 {
-	bDefaultHoldsAnything = true;
+	bReadsEntryArgs = true;
 	return *this;
 }
 
-FBangoCommandSignature& FBangoCommandSignature::DefaultWhenAllConditional()
+FBangoCommandSignature& FBangoCommandSignature::OnlyInEntriesOf(const TArray<FString>& BlockCommands)
 {
-	bDefaultWhenAllConditional = true;
+	EntryOnlyOf = BlockCommands;
 	return *this;
+}
+
+bool FBangoCommandCall::IsFallbackSlot(int32 Slot) const
+{
+	for (int32 Index = 0; Index < EntrySlotIndex.Num(); ++Index)
+	{
+		if (EntrySlotIndex[Index] == Slot)
+		{
+			return IsEntryFallback(Index);
+		}
+	}
+	return false;
+}
+
+int32 FBangoCommandCall::GetSlotCandidate(int32 Slot) const
+{
+	for (int32 Index = 0; Index < EntrySlotIndex.Num(); ++Index)
+	{
+		if (EntrySlotIndex[Index] == Slot && IsEntryEligible(Index))
+		{
+			return Index;
+		}
+	}
+	return INDEX_NONE;
+}
+
+const FBangoValue* FBangoCommandCall::GetEntryTarget(int32 Index) const
+{
+	if (!EntryArgValues || !EntryArgFirst.IsValidIndex(Index) || !HasEntryFlag(Index, 128))
+	{
+		return nullptr;
+	}
+	return &EntryArgValues[EntryArgFirst[Index]];
+}
+
+TArray<FBangoValue> FBangoCommandCall::GetEntryArgs(int32 Index) const
+{
+	TArray<FBangoValue> Values;
+	if (EntryArgValues && EntryArgFirst.IsValidIndex(Index) && EntryArgNum.IsValidIndex(Index))
+	{
+		const int32 Skip = HasEntryFlag(Index, 128) ? 1 : 0;
+		for (int32 At = Skip; At < EntryArgNum[Index]; ++At)
+		{
+			Values.Add(EntryArgValues[EntryArgFirst[Index] + At]);
+		}
+	}
+	return Values;
 }
 
 FBangoCommandSignature& FBangoCommandSignature::InCategory(const FString& InCategory)
@@ -602,15 +647,23 @@ bool FBangoCommandTable::Add(const FBangoCommand& Command, FString& OutError)
 		OutError = FString::Printf(TEXT("'%s' says its entries hold a command with no name (EntriesHold)."), *Name);
 		return false;
 	}
-	if (Command.Signature.bDefaultHoldsAnything && Command.Signature.EntriesHoldCommands.IsEmpty())
+	if (Command.Signature.bReadsEntryArgs && !Command.Signature.bEntries)
 	{
-		OutError = FString::Printf(TEXT("'%s' lets its default hold anything (DefaultHoldsAnything), but doesn't say what its other entries hold (EntriesHold)."), *Name);
+		OutError = FString::Printf(TEXT("'%s' reads its entries' arguments (ReadsEntryArgs), but doesn't take entries (Entries)."), *Name);
 		return false;
 	}
-	if (Command.Signature.bDefaultWhenAllConditional && !Command.Signature.bEntries)
+	if (!Command.Signature.EntryOnlyOf.IsEmpty())
 	{
-		OutError = FString::Printf(TEXT("'%s' keeps a default when every entry has a condition (DefaultWhenAllConditional), but doesn't take entries (Entries)."), *Name);
-		return false;
+		if (Command.Signature.bBlock)
+		{
+			OutError = FString::Printf(TEXT("'%s' is only for entries (OnlyInEntriesOf), so it can't take a block: an entry is one command and nothing else."), *Name);
+			return false;
+		}
+		if (Command.Signature.Params.Num() == 0 || Command.Signature.Params[0].Type != FBangoType::Int())
+		{
+			OutError = FString::Printf(TEXT("'%s' is only for entries (OnlyInEntriesOf), so its first parameter must be an int: the entry's ID."), *Name);
+			return false;
+		}
 	}
 	if (Command.EntryEnded && !Command.Signature.bEntries)
 	{

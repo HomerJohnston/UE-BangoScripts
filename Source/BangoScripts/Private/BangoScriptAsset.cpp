@@ -2,6 +2,13 @@
 
 #include "UObject/Package.h"
 
+#if WITH_EDITOR
+#include "AssetRegistry/AssetData.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "BangoGraphEdit.h"
+#include "UObject/AssetRegistryTagsContext.h"
+#endif
+
 #if WITH_EDITORONLY_DATA
 #include "BangoLocalization.h"
 #include "BangoLog.h"
@@ -45,5 +52,65 @@ namespace BangoScriptAssetPrivate
 
 	static FAutoRegisterLocalizationDataGatheringCallback AutomaticRegistrationOfLocalizationGatherer(
 		UBangoScriptAsset::StaticClass(), &GatherBangoScriptForLocalization);
+}
+#endif
+
+#if WITH_EDITOR
+const FName UBangoScriptAsset::EntryIdsTag(TEXT("BangoEntryIds"));
+
+void UBangoScriptAsset::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
+{
+	Super::GetAssetRegistryTags(Context);
+	TArray<int32> Ids;
+	Bango::FindEntryIds(Source, Ids);
+	FString Joined;
+	for (const int32 Id : Ids)
+	{
+		Joined += Joined.IsEmpty() ? FString::FromInt(Id) : TEXT(",") + FString::FromInt(Id);
+	}
+	Context.AddTag(FAssetRegistryTag(EntryIdsTag, Joined, FAssetRegistryTag::TT_Hidden));
+}
+
+void Bango::CollectProjectEntryIds(TArray<FBangoEntryIdUse>& OutUses)
+{
+	OutUses.Reset();
+	IAssetRegistry* Registry = IAssetRegistry::Get();
+	if (!Registry)
+	{
+		return;
+	}
+	TArray<FAssetData> Assets;
+	Registry->GetAssetsByClass(UBangoScriptAsset::StaticClass()->GetClassPathName(), Assets, /*bSearchSubClasses*/ true);
+	for (const FAssetData& Data : Assets)
+	{
+		const FString Script = Data.PackageName.ToString();
+		if (const UBangoScriptAsset* Loaded = Cast<UBangoScriptAsset>(Data.FastGetAsset(/*bLoad*/ false)))
+		{
+			TArray<int32> Ids;
+			TArray<int32> Lines;
+			FindEntryIds(Loaded->Source, Ids, &Lines);
+			for (int32 Index = 0; Index < Ids.Num(); ++Index)
+			{
+				FBangoEntryIdUse& Use = OutUses.AddDefaulted_GetRef();
+				Use.Id = Ids[Index];
+				Use.Script = Script;
+				Use.Line = Lines[Index];
+			}
+			continue;
+		}
+		FString Value;
+		if (!Data.GetTagValue(UBangoScriptAsset::EntryIdsTag, Value) || Value.IsEmpty())
+		{
+			continue;
+		}
+		TArray<FString> Parts;
+		Value.ParseIntoArray(Parts, TEXT(","));
+		for (const FString& Part : Parts)
+		{
+			FBangoEntryIdUse& Use = OutUses.AddDefaulted_GetRef();
+			Use.Id = FCString::Atoi(*Part);
+			Use.Script = Script;
+		}
+	}
 }
 #endif

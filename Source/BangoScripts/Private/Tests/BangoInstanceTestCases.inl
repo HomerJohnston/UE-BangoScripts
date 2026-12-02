@@ -2077,14 +2077,15 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 			}
 		}
 
-		// Block commands with entries: `Talk(0) { entry if (c): { ... } entry: { ... } }`. The conditions are worked out
-		// when the block opens; the command runs the entries it chooses, is told at each one's end, and can have the
-		// conditions checked again, or watched while it waits.
+		// Block commands with slot entries: `Talk(0) { 01 ID:000001 Line(5) -> there if (c) <once>; ... }`. The conditions
+		// are worked out when the block opens; each slot's candidate is its first eligible entry; the command runs the
+		// entries it chooses; <once>/<showOnce> use an entry up from the block's next opening; `->` closes, then jumps.
 		{
 			TArray<FString> EntryLog;
 			FBangoCommandTable EntryTable;
 			bool bEntryTableMade = true;
 			bool bFlag = false;
+			int32 ChooseSlot = -1;
 			auto AddEntryCommand = [&](const FBangoCommand& Command)
 			{
 				FString AddError;
@@ -2094,9 +2095,9 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					OutFailures.Add(FString::Printf(TEXT("entries: can't add a test command: %s"), *AddError));
 				}
 			};
-			// What a call has of its entries: "-" if the block isn't an entry list, else a 1 or 0 for each one passing
-			// (D or d for a default).
-			const auto Passed = [](const FBangoCommandCall& Call) -> FString
+			// What a call has of its entries: "-" if the block isn't an entry list, else per entry E (eligible), u (passed,
+			// used up), p (passed, not eligible: a fallback while another is) or 0 (didn't pass), then each slot's candidate.
+			const auto Describe = [](const FBangoCommandCall& Call) -> FString
 			{
 				if (!Call.HasEntries())
 				{
@@ -2105,33 +2106,41 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				FString Bits;
 				for (int32 Index = 0; Index < Call.GetEntryCount(); ++Index)
 				{
-					Bits += Call.EntryIsDefault(Index) ? (Call.EntryPassed(Index) ? TEXT("D") : TEXT("d")) : Call.EntryPassed(Index) ? TEXT("1") : TEXT("0");
+					Bits += Call.IsEntryEligible(Index) ? TEXT("E") : !Call.EntryPassed(Index) ? TEXT("0") : Call.IsEntryUsedUp(Index) ? TEXT("u") : TEXT("p");
 				}
-				return Bits.IsEmpty() ? FString(TEXT("none")) : Bits;
-			};
-			// The next entry after From that passed, or -1.
-			const auto NextPassed = [](const FBangoCommandCall& Call, int32 From) -> int32
-			{
-				for (int32 Index = From + 1; Index < Call.GetEntryCount(); ++Index)
+				Bits += TEXT(" ");
+				for (int32 Slot = 0; Slot < Call.GetSlotCount(); ++Slot)
 				{
-					if (Call.EntryPassed(Index))
+					const int32 Candidate = Call.GetSlotCandidate(Slot);
+					Bits += Candidate < 0 ? FString(TEXT("-")) : FString::FromInt(Candidate);
+				}
+				return Bits;
+			};
+			// The first candidate in a slot after the one AfterEntry is in (from the first slot for -1), or -1.
+			const auto NextCandidate = [](const FBangoCommandCall& Call, int32 AfterEntry) -> int32
+			{
+				for (int32 Slot = AfterEntry < 0 ? 0 : Call.GetEntrySlot(AfterEntry) + 1; Slot < Call.GetSlotCount(); ++Slot)
+				{
+					if (Call.GetSlotCandidate(Slot) >= 0)
 					{
-						return Index;
+						return Call.GetSlotCandidate(Slot);
 					}
 				}
 				return -1;
 			};
 			{
-				// Talk(Mode). 0: run all; 1: the first that passed; 2: run all, checking again at each entry's end;
-				// 3: entry 1, passed or not; 4: entry 99; 5: check again from Start, then run the first; 6: asks for a
-				// check again without waiting. Its state is its mode.
+				// Talk(Mode). 0: run all (each slot's candidate in turn); 1: the first slot's candidate; 2: run all, checking
+				// again at each entry's end; 3: entry 1, eligible or not; 4: entry 99; 5: check again from Start, then as 1.
 				FBangoCommand Talk;
 				Talk.Signature = FBangoCommandSignature::Make(TEXT("Talk")).Param(TEXT("Mode"), FBangoType::Int()).Block().Entries(/*bOptional*/ true);
-				Talk.Start = [&EntryLog, Passed, NextPassed](FBangoCommandCall& Call)
+				Talk.Start = [&EntryLog, Describe, NextCandidate](FBangoCommandCall& Call)
 				{
 					const int64 Mode = Call.Args[0].GetInt();
-					*Call.BlockState = FBangoValue::MakeInt(Mode);
-					EntryLog.Add(FString::Printf(TEXT("open %s"), *Passed(Call)));
+					if (Call.BlockState)
+					{
+						*Call.BlockState = FBangoValue::MakeInt(Mode); // for EntryEnded and Poll, whose Args aren't Talk's
+					}
+					EntryLog.Add(FString::Printf(TEXT("open %s"), *Describe(Call)));
 					if (!Call.HasEntries())
 					{
 						return EBangoCommandResult::Done;
@@ -2149,19 +2158,15 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 						Call.RecheckEntries();
 						return EBangoCommandResult::Pending;
 					}
-					else if (Mode == 6)
+					else if (NextCandidate(Call, -1) >= 0)
 					{
-						Call.RecheckEntries();
-					}
-					else if (NextPassed(Call, -1) >= 0)
-					{
-						Call.RunEntry(NextPassed(Call, -1));
+						Call.RunEntry(NextCandidate(Call, -1));
 					}
 					return EBangoCommandResult::Done;
 				};
-				Talk.EntryEnded = [&EntryLog, NextPassed](FBangoCommandCall& Call)
+				Talk.EntryEnded = [&EntryLog, NextCandidate](FBangoCommandCall& Call)
 				{
-					const int64 Mode = Call.BlockState->GetInt();
+					const int64 Mode = Call.BlockState && !Call.BlockState->IsNil() ? Call.BlockState->GetInt() : -1;
 					EntryLog.Add(FString::Printf(TEXT("end %d"), Call.EntryNumber));
 					if (!Call.bEntryEnding)
 					{
@@ -2172,19 +2177,19 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 						Call.RecheckEntries();
 						return EBangoCommandResult::Pending;
 					}
-					if (Mode == 0 && NextPassed(Call, Call.EntryNumber) >= 0)
+					if (Mode == 0 && NextCandidate(Call, Call.EntryNumber) >= 0)
 					{
-						Call.RunEntry(NextPassed(Call, Call.EntryNumber));
+						Call.RunEntry(NextCandidate(Call, Call.EntryNumber));
 					}
 					return EBangoCommandResult::Done;
 				};
-				Talk.Poll = [&EntryLog, Passed, NextPassed](FBangoCommandCall& Call)
+				Talk.Poll = [&EntryLog, Describe, NextCandidate](FBangoCommandCall& Call)
 				{
-					const int32 From = Call.bEntryEnding ? Call.EntryNumber : -1;
-					EntryLog.Add(FString::Printf(TEXT("poll %s %d %s"), Call.bEntryEnding ? TEXT("end") : TEXT("start"), Call.bEntriesChanged ? 1 : 0, *Passed(Call)));
-					if (NextPassed(Call, From) >= 0)
+					EntryLog.Add(FString::Printf(TEXT("poll %s %d %s"), Call.bEntryEnding ? TEXT("end") : TEXT("start"), Call.bEntriesChanged ? 1 : 0, *Describe(Call)));
+					const int32 Next = NextCandidate(Call, Call.bEntryEnding ? Call.EntryNumber : -1);
+					if (Next >= 0)
 					{
-						Call.RunEntry(NextPassed(Call, From));
+						Call.RunEntry(Next);
 					}
 					return EBangoCommandResult::Done;
 				};
@@ -2195,24 +2200,35 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				};
 				AddEntryCommand(Talk);
 
-				// Say(N) belongs to a Talk where it's written in one. 9 ends the block; 8 tries to run an entry.
-				FBangoCommand Say;
-				Say.Signature = FBangoCommandSignature::Make(TEXT("Say")).Param(TEXT("N"), FBangoType::Int()).Inside(TEXT("Talk"), /*bOptional*/ true);
-				Say.Start = [&EntryLog](FBangoCommandCall& Call)
+				// Line(ID, N): an entry's command. Its ID comes first, from the entry line.
+				FBangoCommand Line;
+				Line.Signature = FBangoCommandSignature::Make(TEXT("Line")).Param(TEXT("ID"), FBangoType::Int()).Param(TEXT("N"), FBangoType::Int());
+				Line.Start = [&EntryLog](FBangoCommandCall& Call)
 				{
-					const int64 N = Call.Args[0].GetInt();
-					EntryLog.Add(FString::Printf(TEXT("say %lld e%d"), (long long)N, Call.BlockEntryNumber));
-					if (N == 9)
-					{
-						Call.EndBlock();
-					}
-					if (N == 8)
-					{
-						Call.RunEntry(0);
-					}
+					EntryLog.Add(FString::Printf(TEXT("line %lld %lld"), (long long)Call.Args[0].GetInt(), (long long)Call.Args[1].GetInt()));
 					return EBangoCommandResult::Done;
 				};
-				AddEntryCommand(Say);
+				AddEntryCommand(Line);
+
+				// TLine(ID, N) with a string target.
+				FBangoCommand TLine;
+				TLine.Signature = FBangoCommandSignature::Make(TEXT("TLine")).Target(FBangoType::String()).Param(TEXT("ID"), FBangoType::Int()).Param(TEXT("N"), FBangoType::Int());
+				TLine.Start = [&EntryLog](FBangoCommandCall& Call)
+				{
+					EntryLog.Add(FString::Printf(TEXT("tline %s %lld %lld"), *Call.Target.GetString(), (long long)Call.Args[0].GetInt(), (long long)Call.Args[1].GetInt()));
+					return EBangoCommandResult::Done;
+				};
+				AddEntryCommand(TLine);
+
+				// Only(ID): only for entries of Talk and Pick.
+				FBangoCommand Only;
+				Only.Signature = FBangoCommandSignature::Make(TEXT("Only")).Param(TEXT("ID"), FBangoType::Int()).OnlyInEntriesOf({ TEXT("Talk"), TEXT("Pick") });
+				Only.Start = [&EntryLog](FBangoCommandCall& Call)
+				{
+					EntryLog.Add(FString::Printf(TEXT("only %lld"), (long long)Call.Args[0].GetInt()));
+					return EBangoCommandResult::Done;
+				};
+				AddEntryCommand(Only);
 
 				// Note(N) gives N back, noting it: what's worked out, and when.
 				FBangoCommand Note;
@@ -2235,132 +2251,60 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				};
 				AddEntryCommand(Flag);
 
-				// Waits() takes a frame.
-				FBangoCommand Waits;
-				Waits.Signature = FBangoCommandSignature::Make(TEXT("Waits")).Returns(FBangoType::Bool());
-				Waits.Start = [](FBangoCommandCall&) { return EBangoCommandResult::Pending; };
-				Waits.Poll = [](FBangoCommandCall& Call)
+				// Pick(): a prompt. It shows each slot's candidate, with the arguments read when it opened (its target/ID:N),
+				// watches, and runs the candidate of slot ChooseSlot once that's set. No EntryEnded: it closes after it.
+				FBangoCommand Pick;
+				Pick.Signature = FBangoCommandSignature::Make(TEXT("Pick")).Block().Entries().EntriesHold({ TEXT("Line"), TEXT("TLine"), TEXT("Only") }).ReadsEntryArgs();
+				const auto Shown = [](FBangoCommandCall& Call) -> FString
 				{
-					Call.Result = FBangoValue::MakeBool(true);
-					return EBangoCommandResult::Done;
-				};
-				AddEntryCommand(Waits);
-
-				// Gather() runs every entry to gather its Opt, then watches the entries while it waits: its Poll says
-				// what changed, and is done once something has.
-				FBangoCommand Gather;
-				Gather.Signature = FBangoCommandSignature::Make(TEXT("Gather")).Block().Entries().EntriesHold(TEXT("Opt"));
-				Gather.Start = [](FBangoCommandCall& Call)
-				{
-					if (Call.GetEntryCount() > 0)
+					FString Text;
+					for (int32 Slot = 0; Slot < Call.GetSlotCount(); ++Slot)
 					{
-						Call.RunEntry(0);
+						const int32 Candidate = Call.GetSlotCandidate(Slot);
+						if (Candidate < 0)
+						{
+							continue;
+						}
+						Call.EntryShown(Candidate);
+						const FBangoValue* Target = Call.GetEntryTarget(Candidate);
+						const TArray<FBangoValue> Args = Call.GetEntryArgs(Candidate);
+						Text += Text.IsEmpty() ? TEXT("") : TEXT(" ");
+						Text += Target ? Target->GetString() + TEXT("/") : FString();
+						Text += FString::Printf(TEXT("%lld:%lld"), Args.Num() > 0 ? (long long)Args[0].GetInt() : -1LL, Args.Num() > 1 ? (long long)Args[1].GetInt() : -1LL);
 					}
-					return EBangoCommandResult::Done;
+					return Text;
 				};
-				Gather.EntryEnded = [](FBangoCommandCall& Call)
+				Pick.Start = [&EntryLog, Describe, Shown](FBangoCommandCall& Call)
 				{
-					if (Call.EntryNumber + 1 < Call.GetEntryCount())
-					{
-						Call.RunEntry(Call.EntryNumber + 1);
-					}
-					return EBangoCommandResult::Done;
-				};
-				Gather.Close = [&EntryLog, Passed](FBangoCommandCall& Call)
-				{
-					EntryLog.Add(FString::Printf(TEXT("show %s"), *Passed(Call)));
+					EntryLog.Add(FString::Printf(TEXT("show %s [%s]"), *Describe(Call), *Shown(Call)));
 					Call.WatchEntries(true);
 					return EBangoCommandResult::Pending;
 				};
-				Gather.Poll = [&EntryLog, Passed](FBangoCommandCall& Call)
+				Pick.Poll = [&EntryLog, &ChooseSlot, Describe, Shown](FBangoCommandCall& Call)
 				{
-					EntryLog.Add(FString::Printf(TEXT("%s %s"), Call.bEntriesChanged ? TEXT("changed") : TEXT("same"), *Passed(Call)));
-					return Call.bEntriesChanged ? EBangoCommandResult::Done : EBangoCommandResult::Pending;
-				};
-				AddEntryCommand(Gather);
-
-				FBangoCommand Opt;
-				Opt.Signature = FBangoCommandSignature::Make(TEXT("Opt")).Param(TEXT("Id"), FBangoType::Int()).Inside(TEXT("Gather"));
-				Opt.Start = [&EntryLog](FBangoCommandCall& Call)
-				{
-					EntryLog.Add(FString::Printf(TEXT("opt %lld e%d"), (long long)Call.Args[0].GetInt(), Call.BlockEntryNumber));
-					return EBangoCommandResult::Done;
-				};
-				AddEntryCommand(Opt);
-
-				// Ask() is a prompt with a bypass: its entries hold any number of Opt2 and Hint calls, and its default
-				// anything. It gathers every entry but the default, then waits in its close, watching; once no other
-				// entry passes, it runs the default from there.
-				FBangoCommand Ask;
-				Ask.Signature = FBangoCommandSignature::Make(TEXT("Ask")).Block().Entries().EntriesHold({ TEXT("Opt2"), TEXT("Hint") }, /*bMany*/ true).DefaultHoldsAnything();
-				Ask.Start = [](FBangoCommandCall& Call)
-				{
-					if (Call.GetEntryCount() > 0 && !Call.EntryIsDefault(0))
+					if (Call.bEntriesChanged)
 					{
-						Call.RunEntry(0);
+						EntryLog.Add(FString::Printf(TEXT("changed %s [%s]"), *Describe(Call), *Shown(Call)));
 					}
-					return EBangoCommandResult::Done;
-				};
-				Ask.EntryEnded = [](FBangoCommandCall& Call)
-				{
-					const int32 Next = Call.EntryNumber + 1;
-					if (Next < Call.GetEntryCount() && !Call.EntryIsDefault(Next))
+					if (ChooseSlot >= 0)
 					{
-						Call.RunEntry(Next);
-					}
-					return EBangoCommandResult::Done;
-				};
-				const auto RunBypass = [](FBangoCommandCall& Call)
-				{
-					for (int32 Index = 0; Index < Call.GetEntryCount(); ++Index)
-					{
-						if (Call.EntryIsDefault(Index) && Call.EntryPassed(Index))
+						const int32 Candidate = Call.GetSlotCandidate(ChooseSlot);
+						if (Candidate >= 0)
 						{
-							Call.RunEntry(Index);
-							return true;
+							Call.RunEntry(Candidate);
 						}
-					}
-					return false;
-				};
-				Ask.Close = [&EntryLog, Passed, RunBypass](FBangoCommandCall& Call)
-				{
-					EntryLog.Add(FString::Printf(TEXT("ask %s"), *Passed(Call)));
-					if (RunBypass(Call))
-					{
 						return EBangoCommandResult::Done;
 					}
-					Call.WatchEntries(true);
 					return EBangoCommandResult::Pending;
 				};
-				Ask.Poll = [&EntryLog, Passed, RunBypass](FBangoCommandCall& Call)
+				Pick.Close = [&EntryLog](FBangoCommandCall& Call)
 				{
-					EntryLog.Add(FString::Printf(TEXT("%s %s"), Call.bEntriesChanged ? TEXT("changed") : TEXT("same"), *Passed(Call)));
-					return RunBypass(Call) ? EBangoCommandResult::Done : EBangoCommandResult::Pending;
-				};
-				AddEntryCommand(Ask);
-
-				FBangoCommand Opt2;
-				Opt2.Signature = FBangoCommandSignature::Make(TEXT("Opt2")).Param(TEXT("Id"), FBangoType::Int()).Inside(TEXT("Ask"), /*bOptional*/ true);
-				Opt2.Start = [&EntryLog](FBangoCommandCall& Call)
-				{
-					EntryLog.Add(FString::Printf(TEXT("opt2 %lld e%d%s"), (long long)Call.Args[0].GetInt(), Call.BlockEntryNumber, Call.BlockState ? TEXT("") : TEXT(" alone")));
+					EntryLog.Add(Call.bLeftEarly ? TEXT("picked:early") : TEXT("picked"));
 					return EBangoCommandResult::Done;
 				};
-				AddEntryCommand(Opt2);
-				FBangoCommand Hint;
-				Hint.Signature = FBangoCommandSignature::Make(TEXT("Hint")).Param(TEXT("Id"), FBangoType::Int());
-				Hint.Start = [&EntryLog](FBangoCommandCall& Call)
-				{
-					EntryLog.Add(FString::Printf(TEXT("hint %lld"), (long long)Call.Args[0].GetInt()));
-					return EBangoCommandResult::Done;
-				};
-				AddEntryCommand(Hint);
-				FBangoCommand Opt3;
-				Opt3.Signature = FBangoCommandSignature::Make(TEXT("Opt3")).Inside(TEXT("Ask"));
-				Opt3.Start = [](FBangoCommandCall&) { return EBangoCommandResult::Done; };
-				AddEntryCommand(Opt3);
+				AddEntryCommand(Pick);
 
-				// CloseRuns() runs its first entry from its close: only a default may run from there.
+				// CloseRuns() runs its first entry from its close, which can't be done.
 				FBangoCommand CloseRuns;
 				CloseRuns.Signature = FBangoCommandSignature::Make(TEXT("CloseRuns")).Block().Entries();
 				CloseRuns.Start = [](FBangoCommandCall&) { return EBangoCommandResult::Done; };
@@ -2370,16 +2314,6 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					return EBangoCommandResult::Done;
 				};
 				AddEntryCommand(CloseRuns);
-
-				// Once() runs its second entry, and has no EntryEnded: its block closes after it.
-				FBangoCommand Once;
-				Once.Signature = FBangoCommandSignature::Make(TEXT("Once")).Block().Entries();
-				Once.Start = [](FBangoCommandCall& Call)
-				{
-					Call.RunEntry(1);
-					return EBangoCommandResult::Done;
-				};
-				AddEntryCommand(Once);
 
 				// A block command without entries.
 				FBangoCommand Plain;
@@ -2401,9 +2335,15 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				EndNoEntries.Signature = FBangoCommandSignature::Make(TEXT("EndNoEntries")).Block();
 				EndNoEntries.EntryEnded = [](FBangoCommandCall&) { return EBangoCommandResult::Done; };
 				Expect(!Bad.Add(EndNoEntries, AddError) && AddError.Contains(TEXT("EntryEnded handler")), TEXT("entries: EntryEnded needs Entries"));
-				FBangoCommand DefaultAnything;
-				DefaultAnything.Signature = FBangoCommandSignature::Make(TEXT("DefaultAnything")).Block().Entries().DefaultHoldsAnything();
-				Expect(!Bad.Add(DefaultAnything, AddError) && AddError.Contains(TEXT("DefaultHoldsAnything")), TEXT("entries: DefaultHoldsAnything needs EntriesHold"));
+				FBangoCommand ReadsNoEntries;
+				ReadsNoEntries.Signature = FBangoCommandSignature::Make(TEXT("ReadsNoEntries")).Block().ReadsEntryArgs();
+				Expect(!Bad.Add(ReadsNoEntries, AddError) && AddError.Contains(TEXT("ReadsEntryArgs")), TEXT("entries: ReadsEntryArgs needs Entries"));
+				FBangoCommand OnlyNoId;
+				OnlyNoId.Signature = FBangoCommandSignature::Make(TEXT("OnlyNoId")).Param(TEXT("S"), FBangoType::String()).OnlyInEntriesOf({ TEXT("Talk") });
+				Expect(!Bad.Add(OnlyNoId, AddError) && AddError.Contains(TEXT("its first parameter must be an int")), TEXT("entries: OnlyInEntriesOf needs an int first"));
+				FBangoCommand OnlyBlock;
+				OnlyBlock.Signature = FBangoCommandSignature::Make(TEXT("OnlyBlock")).Param(TEXT("ID"), FBangoType::Int()).Block().OnlyInEntriesOf({ TEXT("Talk") });
+				Expect(!Bad.Add(OnlyBlock, AddError) && AddError.Contains(TEXT("can't take a block")), TEXT("entries: OnlyInEntriesOf has no block"));
 			}
 
 			FBangoExecContext EntryContext = Context;
@@ -2451,191 +2391,151 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				const TCHAR* Source;
 				const TCHAR* Log;
 				int64 Out;       // the global `out` afterwards (-1: never set)
+				int32 Choose;    // ChooseSlot for Pick (-1: never chooses)
 			};
 			const FEntryCase EntryCases[] =
 			{
-				{ TEXT("run all: the entries that passed, in order"),
-					TEXT("global int out;\nTalk(0)\n{\n\tentry if (true):\n\t{\n\t\tSay(1);\n\t}\n\tentry if (false):\n\t{\n\t\tSay(2);\n\t}\n\tentry:\n\t{\n\t\tSay(3);\n\t}\n}\nout = 1;"),
-					TEXT("open 101, say 1 e0, end 0, say 3 e2, end 2, close"), 1 },
-				{ TEXT("select one: the first that passed"),
-					TEXT("global int out;\nTalk(1)\n{\n\tentry if (false):\n\t{\n\t\tSay(1);\n\t}\n\tentry:\n\t{\n\t\tSay(2);\n\t}\n\tentry:\n\t{\n\t\tSay(3);\n\t}\n}\nout = 1;"),
-					TEXT("open 011, say 2 e1, end 1, close"), 1 },
-				{ TEXT("the braces on the entry lines"),
-					TEXT("global int out;\nTalk(0) {\n\tentry if (true): {\n\t\tSay(1);\n\t}\n\tentry: {\n\t}\n}\nout = 1;"),
-					TEXT("open 11, say 1 e0, end 0, end 1, close"), 1 },
+				{ TEXT("run all: each slot's candidate, in order"),
+					TEXT("global int out;\nTalk(0)\n{\n\t01 ID:000001 Line(1) if (true);\n\t01 ID:000002 Line(2);\n\t02 ID:000003 Line(3) if (false);\n\t03 ID:000004 Line(4);\n}\nout = 1;"),
+					TEXT("open EE0E 0-3, line 1 1, end 0, line 4 4, end 3, close"), 1, -1 },
+				{ TEXT("select one: the first slot's candidate; a slot's later entry when the first doesn't pass"),
+					TEXT("global int out;\nTalk(1)\n{\n\t1 ID:1 Line(1) if (false);\n\t1 ID:2 Line(2);\n\t2 ID:3 Line(3);\n}\nout = 1;"),
+					TEXT("open 0EE 12, line 2 2, end 1, close"), 1, -1 },
+				{ TEXT("ID on the line is its number"),
+					TEXT("global int out;\nTalk(1)\n{\n\t1 ID:000042 Line(ID + 1) if (ID == 42);\n}\nout = 1;"),
+					TEXT("open E 0, line 42 43, end 0, close"), 1, -1 },
 				{ TEXT("a global that isn't set doesn't pass, and isn't an error"),
-					TEXT("global int out;\nglobal int notSet;\nTalk(0)\n{\n\tentry if (notSet > 0):\n\t{\n\t\tSay(1);\n\t}\n\tentry if (notSet > 0 || true):\n\t{\n\t\tSay(2);\n\t}\n\tentry if (Unknown() > 0):\n\t{\n\t\tSay(3);\n\t}\n}\nout = 1;\n\nfunction int Unknown()\n{\n\treturn notSet;\n}"),
-					TEXT("open 010, say 2 e1, end 1, close"), 1 },
+					TEXT("global int out;\nglobal int notSet;\nTalk(0)\n{\n\t1 ID:1 Line(1) if (notSet > 0);\n\t2 ID:2 Line(2) if (notSet > 0 || true);\n}\nout = 1;"),
+					TEXT("open 0E -1, line 2 2, end 1, close"), 1, -1 },
 				{ TEXT("the conditions are worked out after the arguments, before the command"),
-					TEXT("global int out;\nTalk(Note(0))\n{\n\tentry if (Note(1) > 0):\n\t{\n\t}\n\tentry if (Note(2) > 5):\n\t{\n\t}\n}\nout = 1;"),
-					TEXT("note 0, note 1, note 2, open 10, end 0, close"), 1 },
-				{ TEXT("run all without checking again: what passed when it opened"),
-					TEXT("global int out;\nint _g = 0;\nTalk(0)\n{\n\tentry:\n\t{\n\t\t_g = 1;\n\t\tSay(1);\n\t}\n\tentry if (_g == 0):\n\t{\n\t\tSay(2);\n\t}\n\tentry:\n\t{\n\t\tSay(3);\n\t}\n}\nout = 1;"),
-					TEXT("open 111, say 1 e0, end 0, say 2 e1, end 1, say 3 e2, end 2, close"), 1 },
+					TEXT("global int out;\nTalk(Note(1))\n{\n\t1 ID:1 Line(Note(5)) if (Note(2) > 0);\n}\nout = 1;"),
+					TEXT("note 1, note 2, open E 0, note 5, line 1 5, end 0, close"), 1, -1 },
 				{ TEXT("run all, checking again at each entry's end, in the same frame"),
-					TEXT("global int out;\nint _g = 0;\nTalk(2)\n{\n\tentry:\n\t{\n\t\t_g = 1;\n\t\tSay(1);\n\t}\n\tentry if (_g == 0):\n\t{\n\t\tSay(2);\n\t}\n\tentry:\n\t{\n\t\tSay(3);\n\t}\n}\nout = 1;"),
-					TEXT("open 111, say 1 e0, end 0, poll end 1 101, say 3 e2, end 2, poll end 0 101, close"), 1 },
-				{ TEXT("an entry that didn't pass can be run"),
-					TEXT("global int out;\nTalk(3)\n{\n\tentry:\n\t{\n\t\tSay(1);\n\t}\n\tentry if (false):\n\t{\n\t\tSay(2);\n\t}\n}\nout = 1;"),
-					TEXT("open 10, say 2 e1, end 1, close"), 1 },
-				{ TEXT("checking again from its start, polled straight away"),
-					TEXT("global int out;\nTalk(5)\n{\n\tentry:\n\t{\n\t\tSay(1);\n\t}\n}\nout = 1;"),
-					TEXT("open 1, poll start 0 1, say 1 e0, end 0, close"), 1 },
+					TEXT("global int out;\nglobal int g = 0;\nTalk(2)\n{\n\t1 ID:1 Line(1);\n\t2 ID:2 Line(2) if (g == 0);\n\t3 ID:3 Line(3);\n}\nout = 1;"),
+					TEXT("open EEE 012, line 1 1, end 0, poll end 0 EEE 012, line 2 2, end 1, poll end 0 EEE 012, line 3 3, end 2, poll end 0 EEE 012, close"), 1, -1 },
+				{ TEXT("an entry that isn't eligible can be run"),
+					TEXT("global int out;\nTalk(3)\n{\n\t1 ID:1 Line(1);\n\t2 ID:2 Line(2) if (false);\n}\nout = 1;"),
+					TEXT("open E0 0-, line 2 2, end 1, close"), 1, -1 },
+				{ TEXT("checking again from Start"),
+					TEXT("global int out;\nTalk(5)\n{\n\t1 ID:1 Line(1);\n}\nout = 1;"),
+					TEXT("open E 0, poll start 0 E 0, line 1 1, end 0, close"), 1, -1 },
+				{ TEXT("an empty entry list, and an ordinary block for a command with optional entries"),
+					TEXT("global int out;\nTalk(0)\n{\n}\nTalk(0)\n{\n\tLine(7, 7);\n}\nout = 1;"),
+					TEXT("open -, close, open -, line 7 7, close"), 1, -1 },
 				{ TEXT("a disabled entry is left out"),
-					TEXT("global int out;\nTalk(0)\n{\n\t/*\n\tentry:\n\t{\n\t\tSay(9);\n\t}\n\t*/\n\tentry:\n\t{\n\t\tSay(1);\n\t}\n}\nout = 1;"),
-					TEXT("open 1, say 1 e0, end 0, close"), 1 },
-				{ TEXT("no entries"), TEXT("global int out;\nGather()\n{\n}\nout = 1;"), TEXT("show none"), -1 },
-				{ TEXT("break leaves the whole block"),
-					TEXT("global int out;\nwhile (true)\n{\n\tTalk(0)\n\t{\n\t\tentry:\n\t\t{\n\t\t\tSay(1);\n\t\t\tbreak;\n\t\t}\n\t\tentry:\n\t\t{\n\t\t\tSay(2);\n\t\t}\n\t}\n}\nout = 1;"),
-					TEXT("open 11, say 1 e0, close:early"), 1 },
-				{ TEXT("return leaves it"),
-					TEXT("global int out;\nTalk(0)\n{\n\tentry:\n\t{\n\t\tout = 3;\n\t\treturn;\n\t}\n}\nout = 1;"),
-					TEXT("open 1, close:early"), 3 },
-				{ TEXT("goto out of an entry, and within one"),
-					TEXT("global int out;\nTalk(0)\n{\n\tentry:\n\t{\n\t\tgoto Skip;\n\t\tSay(5);\n\t\tlabel Skip;\n\t\tSay(1);\n\t}\n\tentry:\n\t{\n\t\tgoto Done;\n\t}\n}\nout = 9;\nlabel Done;\nout = 1;"),
-					TEXT("open 11, say 1 e0, end 0, close:early"), 1 },
-				{ TEXT("ending the block from an entry goes to its close"),
-					TEXT("global int out;\nTalk(0)\n{\n\tentry:\n\t{\n\t\tSay(9);\n\t\tSay(1);\n\t}\n\tentry:\n\t{\n\t\tSay(2);\n\t}\n}\nout = 1;"),
-					TEXT("open 11, say 9 e0, close"), 1 },
-				{ TEXT("an ordinary block, for a command with optional entries"),
-					TEXT("global int out;\nTalk(0)\n{\n\tSay(1);\n}\nSay(2);\nout = 1;"),
-					TEXT("open -, say 1 e-1, close, say 2 e-1"), 1 },
-				{ TEXT("without EntryEnded, the block closes after the entry it ran"),
-					TEXT("global int out;\nout = 0;\nOnce()\n{\n\tentry:\n\t{\n\t\tout = 1;\n\t}\n\tentry:\n\t{\n\t\tout = 2;\n\t}\n\tentry:\n\t{\n\t\tout = 3;\n\t}\n}\nout = out + 10;"),
-					TEXT(""), 12 },
-				{ TEXT("each entry runs again when the block opens again"),
-					TEXT("global int out;\nfor (int _i = 0; _i < 2; _i++)\n{\n\tTalk(1)\n\t{\n\t\tentry if (_i == 1):\n\t\t{\n\t\t\tSay(1);\n\t\t}\n\t\tentry:\n\t\t{\n\t\t\tSay(2);\n\t\t}\n\t}\n}\nout = 1;"),
-					TEXT("open 01, say 2 e1, end 1, close, open 11, say 1 e0, end 0, close"), 1 },
-				{ TEXT("entries in a function"),
-					TEXT("global int out;\nout = Pick(2);\n\nfunction int Pick(int _n)\n{\n\tint _got = 0;\n\tTalk(1)\n\t{\n\t\tentry if (_n == 1):\n\t\t{\n\t\t\t_got = 10;\n\t\t}\n\t\tentry if (_n == 2):\n\t\t{\n\t\t\t_got = 20;\n\t\t}\n\t}\n\treturn _got;\n}"),
-					TEXT("open 01, end 1, close"), 20 },
-				{ TEXT("a default passes when no other entry does"),
-					TEXT("global int out;\nglobal int notSet;\nTalk(0)\n{\n\tentry if (false):\n\t{\n\t\tSay(1);\n\t}\n\tentry if (notSet > 0):\n\t{\n\t\tSay(2);\n\t}\n\tdefault:\n\t{\n\t\tSay(3);\n\t}\n}\nout = 1;"),
-					TEXT("open 00D, say 3 e2, end 2, close"), 1 },
-				{ TEXT("a default doesn't pass when another entry does"),
-					TEXT("global int out;\nTalk(0)\n{\n\tentry if (true):\n\t{\n\t\tSay(1);\n\t}\n\tentry if (false):\n\t{\n\t\tSay(2);\n\t}\n\tdefault:\n\t{\n\t\tSay(3);\n\t}\n}\nout = 1;"),
-					TEXT("open 10d, say 1 e0, end 0, close"), 1 },
-				{ TEXT("a default is worked out again with the others"),
-					TEXT("global int out;\nint _g = 0;\nTalk(2)\n{\n\tentry if (_g == 0):\n\t{\n\t\t_g = 1;\n\t\tSay(1);\n\t}\n\tdefault:\n\t{\n\t\tSay(2);\n\t}\n}\nout = 1;"),
-					TEXT("open 1d, say 1 e0, end 0, poll end 1 0D, say 2 e1, end 1, poll end 0 0D, close"), 1 },
-				{ TEXT("a disabled entry doesn't count against the default"),
-					TEXT("global int out;\nTalk(0)\n{\n\t/*\n\tentry:\n\t{\n\t\tSay(9);\n\t}\n\t*/\n\tentry if (false):\n\t{\n\t\tSay(1);\n\t}\n\tdefault:\n\t{\n\t\tSay(2);\n\t}\n}\nout = 1;"),
-					TEXT("open 0D, say 2 e1, end 1, close"), 1 },
-				{ TEXT("a prompt gathers every entry's option, passed or not"),
-					TEXT("global int out;\nGather()\n{\n\tentry if (false):\n\t{\n\t\tOpt(1);\n\t}\n\tentry:\n\t{\n\t\t// a comment\n\t\tOpt(2);\n\t}\n\tentry:\n\t{\n\t}\n}\nout = 1;"),
-					TEXT("opt 1 e0, opt 2 e1, show 011"), -1 },
+					TEXT("global int out;\nTalk(0)\n{\n\t/* 1 ID:1 Line(1); */\n\t2 ID:2 Line(2);\n}\nout = 1;"),
+					TEXT("open E 0, line 2 2, end 0, close"), 1, -1 },
+				{ TEXT("<once>: used up from the block's next opening, and the slot's next entry steps in"),
+					TEXT("global int out;\nfor (int _i = 0; _i < 3; _i++)\n{\n\tTalk(1)\n\t{\n\t\t1 ID:10 Line(1) <once>;\n\t\t1 ID:11 Line(2);\n\t}\n}\nout = 1;"),
+					TEXT("open EE 0, line 10 1, end 0, close, open uE 1, line 11 2, end 1, close, open uE 1, line 11 2, end 1, close"), 1, -1 },
+				{ TEXT("<once> isn't used up by running another entry"),
+					TEXT("global int out;\nfor (int _i = 0; _i < 2; _i++)\n{\n\tTalk(1)\n\t{\n\t\t1 ID:10 Line(1) if (_i > 0) <once>;\n\t\t1 ID:11 Line(2);\n\t}\n}\nout = 1;"),
+					TEXT("open 0E 1, line 11 2, end 1, close, open EE 0, line 10 1, end 0, close"), 1, -1 },
+				{ TEXT("<showOnce> is used up by running it"),
+					TEXT("global int out;\nfor (int _i = 0; _i < 2; _i++)\n{\n\tTalk(0)\n\t{\n\t\t1 ID:12 Line(1) <showOnce>;\n\t\t2 ID:13 Line(2);\n\t}\n}\nout = 1;"),
+					TEXT("open EE 01, line 12 1, end 0, line 13 2, end 1, close, open uE -1, line 13 2, end 1, close"), 1, -1 },
+				{ TEXT("<fallback>: only when no other entry is eligible"),
+					TEXT("global int out;\nTalk(1)\n{\n\t1 ID:1 Line(1) if (false);\n\t2 ID:2 Line(2) <fallback>;\n}\nTalk(1)\n{\n\t1 ID:3 Line(3);\n\t2 ID:4 Line(4) <fallback>;\n}\nout = 1;"),
+					TEXT("open 0E -1, line 2 2, end 1, close, open Ep 0-, line 3 3, end 0, close"), 1, -1 },
+				{ TEXT("<fallback> once every <once> is used up"),
+					TEXT("global int out;\nfor (int _i = 0; _i < 3; _i++)\n{\n\tTalk(0)\n\t{\n\t\t1 ID:20 Line(1) <once>;\n\t\t2 ID:21 Line(2) <once>;\n\t\t3 ID:22 Line(3) <fallback>;\n\t}\n}\nout = 1;"),
+					TEXT("open EEp 01-, line 20 1, end 0, line 21 2, end 1, close, open uuE --2, line 22 3, end 2, close, open uuE --2, line 22 3, end 2, close"), 1, -1 },
+				{ TEXT("-> closes the block as at its end, then jumps"),
+					TEXT("global int out;\nout = 0;\nTalk(0)\n{\n\t1 ID:1 Line(1) -> away;\n\t2 ID:2 Line(2);\n}\nout = 1;\nlabel away;\nout = out * 10 + 3;"),
+					TEXT("open EE 01, line 1 1, close"), 3, -1 },
+				{ TEXT("-> back to a loop's hub"),
+					TEXT("global int out = 0;\nlabel hub;\nout++;\nTalk(1)\n{\n\t1 ID:1 Line(1) -> hub <once>;\n\t2 ID:2 Line(2);\n}\n"),
+					TEXT("open EE 01, line 1 1, close, open uE -1, line 2 2, end 1, close"), 2, -1 },
+				{ TEXT("a prompt: shown with the arguments read when it opened, and picked"),
+					TEXT("global int out;\nPick()\n{\n\t1 ID:1 Line(Note(5));\n\t2 ID:2 \"bob\" TLine(7) if (false);\n\t2 ID:3 \"sue\" TLine(8);\n}\nout = 1;"),
+					TEXT("note 5, show E0E 02 [1:5 sue/3:8], line 1 5, picked"), 1, 0 },
+				{ TEXT("a prompt's pick of a target's entry"),
+					TEXT("global int out;\nPick()\n{\n\t1 ID:1 Line(5);\n\t2 ID:3 \"sue\" TLine(8);\n}\nout = 1;"),
+					TEXT("show EE 01 [1:5 sue/3:8], tline sue 3 8, picked"), 1, 1 },
+				{ TEXT("a prompt's <showOnce>: shown, not picked, then gone"),
+					TEXT("global int out;\nfor (int _i = 0; _i < 2; _i++)\n{\n\tPick()\n\t{\n\t\t1 ID:30 Line(1) <showOnce>;\n\t\t2 ID:31 Line(2);\n\t}\n}\nout = 1;"),
+					TEXT("show EE 01 [30:1 31:2], line 31 2, picked, show uE -1 [31:2], line 31 2, picked"), 1, 1 },
+				{ TEXT("Only, in an entry of a block it's for"),
+					TEXT("global int out;\nTalk(1)\n{\n\t1 ID:9 Only();\n}\nout = 1;"),
+					TEXT("open E 0, only 9, end 0, close"), 1, -1 },
 			};
 			if (bEntryTableMade)
 			{
 				for (const FEntryCase& Case : EntryCases)
 				{
 					FEntryRun Run;
-					if (StartEntries(Case.Source, Run))
+					ChooseSlot = Case.Choose;
+					if (!StartEntries(Case.Source, Run))
+					{
+						continue;
+					}
+					for (int32 Frame = 0; Frame < 10 && Run.Status != EBangoInstanceStatus::Finished && Run.Status != EBangoInstanceStatus::Failed; ++Frame)
 					{
 						ResumeEntries(Run);
-						const FString RunLog = FString::Join(EntryLog, TEXT(", "));
-						const bool bOutRight = Case.Out < 0 ? OutOfEntries(Run.Globals) == -1 : OutOfEntries(Run.Globals) == Case.Out && Run.Status == EBangoInstanceStatus::Finished;
-						Expect(RunLog == Case.Log && bOutRight, *FString::Printf(TEXT("entries: %s. Log: %s. out = %lld, error: %s"),
-							Case.Name, *RunLog, (long long)OutOfEntries(Run.Globals), *Run.Instance.GetError().Message));
 					}
+					const FString RunLog = FString::Join(EntryLog, TEXT(", "));
+					Expect(Run.Status == EBangoInstanceStatus::Finished && RunLog == Case.Log && OutOfEntries(Run.Globals) == Case.Out,
+						*FString::Printf(TEXT("entries: %s. Log: %s. Out: %lld. Error: %s"), Case.Name, *RunLog, (long long)OutOfEntries(Run.Globals), *Run.Instance.GetError().Message));
 				}
+				ChooseSlot = -1;
 				{
-					// Watched: the prompt is shown, then told when an entry's condition changes (Flag() is checked every frame).
+					// Watched: the slot's candidate changes with its condition (Flag() is checked every frame), and the debugger sees it.
 					FEntryRun Run;
 					bFlag = false;
-					if (StartEntries(TEXT("global int out;\nGather()\n{\n\tentry if (Flag()):\n\t{\n\t\tOpt(1);\n\t}\n\tentry:\n\t{\n\t\tOpt(2);\n\t}\n}\nout = 1;"), Run))
+					if (StartEntries(TEXT("global int out;\nPick()\n{\n\t1 ID:1 Line(1) if (Flag());\n\t1 ID:2 Line(2);\n}\nout = 1;"), Run))
 					{
 						ResumeEntries(Run);
 						ResumeEntries(Run);
 						bFlag = true;
-						ResumeEntries(Run);
-						const FString RunLog = FString::Join(EntryLog, TEXT(", "));
-						Expect(RunLog == TEXT("opt 1 e0, opt 2 e1, show 01, same 01, changed 11") && Run.Status == EBangoInstanceStatus::Finished && OutOfEntries(Run.Globals) == 1,
-							*FString::Printf(TEXT("entries: watched, by a command. Log: %s. Error: %s"), *RunLog, *Run.Instance.GetError().Message));
-					}
-				}
-				{
-					// Watched, with a default: it's shown while the other isn't, and goes when the other comes true.
-					FEntryRun Run;
-					bFlag = false;
-					if (StartEntries(TEXT("global int out;\nGather()\n{\n\tentry if (Flag()):\n\t{\n\t\tOpt(1);\n\t}\n\tdefault:\n\t{\n\t\tOpt(2);\n\t}\n}\nout = 1;"), Run))
-					{
 						ResumeEntries(Run);
 						TArray<FBangoOpenEntries> Open;
 						Run.Instance.GetOpenEntries(Open);
-						const bool bOpenRight = Open.Num() == 1 && Open[0].Passed == TArray<bool>({ false, true }) && Open[0].Default == 1;
+						const bool bOpenRight = Open.Num() == 1 && Open[0].Passed == TArray<bool>({ true, true }) && Open[0].Eligible == TArray<bool>({ true, true });
+						ChooseSlot = 0;
 						ResumeEntries(Run);
-						bFlag = true;
-						ResumeEntries(Run);
+						ChooseSlot = -1;
 						const FString RunLog = FString::Join(EntryLog, TEXT(", "));
-						Expect(bOpenRight && RunLog == TEXT("opt 1 e0, opt 2 e1, show 0D, same 0D, changed 1d") && Run.Status == EBangoInstanceStatus::Finished && OutOfEntries(Run.Globals) == 1,
-							*FString::Printf(TEXT("entries: a watched default. Log: %s. Debugger right: %d. Error: %s"), *RunLog, bOpenRight ? 1 : 0, *Run.Instance.GetError().Message));
+						Expect(bOpenRight && RunLog == TEXT("show 0E 1 [2:2], changed EE 0 [1:1], line 1 1, picked") && Run.Status == EBangoInstanceStatus::Finished && OutOfEntries(Run.Globals) == 1,
+							*FString::Printf(TEXT("entries: watched. Log: %s. Debugger right: %d (%d open, %d %d). Error: %s"), *RunLog, bOpenRight ? 1 : 0, Open.Num(), Open.Num() > 0 ? Open[0].Passed.Num() : -1, Open.Num() > 0 ? Open[0].Eligible.Num() : -1, *Run.Instance.GetError().Message));
 					}
 				}
 				{
-					// The bypass: every option stops holding while the close waits, so it runs the default from there.
-					// The block is over then (its state gone): the default's end goes on after it, with no EntryEnded.
+					// Used up per owner, kept in the globals: saved and loaded with them, and gone with a new store.
 					FEntryRun Run;
-					bFlag = true;
-					if (StartEntries(TEXT("global int out;\nAsk()\n{\n\tentry if (Flag()):\n\t{\n\t\tOpt2(1);\n\t\tOpt2(2);\n\t}\n\tdefault:\n\t{\n\t\tOpt2(7);\n\t\tout = 5;\n\t}\n}\nout = out * 10;"), Run))
+					if (StartEntries(TEXT("global int out;\nTalk(1)\n{\n\t1 ID:50 Line(1) <once>;\n\t1 ID:51 Line(2);\n}\nout = 1;"), Run))
 					{
 						ResumeEntries(Run);
-						const bool bWaiting = Run.Status != EBangoInstanceStatus::Finished;
-						bFlag = false;
-						ResumeEntries(Run);
-						const FString RunLog = FString::Join(EntryLog, TEXT(", "));
-						Expect(bWaiting && RunLog == TEXT("opt2 1 e0, opt2 2 e0, ask 1d, changed 0D, opt2 7 e-1 alone") && Run.Status == EBangoInstanceStatus::Finished && OutOfEntries(Run.Globals) == 50,
-							*FString::Printf(TEXT("entries: the bypass, run from the close. Log: %s. Out: %lld. Error: %s"), *RunLog, (long long)OutOfEntries(Run.Globals), *Run.Instance.GetError().Message));
+						TArray<uint8> Bytes;
+						{
+							FMemoryWriter Writer(Bytes);
+							Run.Globals.Serialize(Writer);
+						}
+						FEntryRun Again;
+						{
+							FMemoryReader Reader(Bytes);
+							Again.Globals.Serialize(Reader);
+						}
+						if (StartEntries(TEXT("global int out;\nTalk(1)\n{\n\t1 ID:50 Line(1) <once>;\n\t1 ID:51 Line(2);\n}\nout = 1;"), Again))
+						{
+							ResumeEntries(Again);
+						}
+						const FString AgainLog = FString::Join(EntryLog, TEXT(", "));
+						FEntryRun Fresh;
+						if (StartEntries(TEXT("global int out;\nTalk(1)\n{\n\t1 ID:50 Line(1) <once>;\n}\nout = 1;"), Fresh))
+						{
+							ResumeEntries(Fresh);
+						}
+						const FString FreshLog = FString::Join(EntryLog, TEXT(", "));
+						Expect(AgainLog == TEXT("open uE 1, line 51 2, end 1, close") && FreshLog == TEXT("open E 0, line 50 1, end 0, close"),
+							*FString::Printf(TEXT("entries: used up, saved and loaded with the globals. Again: %s. Fresh: %s"), *AgainLog, *FreshLog));
 					}
 				}
 				{
-					// The bypass when nothing passes at the close; one that leaves with a goto; and one saved and loaded.
-					FEntryRun Run;
-					if (StartEntries(TEXT("global int out;\nAsk()\n{\n\tentry if (false):\n\t{\n\t\tOpt2(1);\n\t}\n\tdefault:\n\t{\n\t\tgoto Away;\n\t}\n}\nout = 1;\nlabel Away;\nout = 3;"), Run))
-					{
-						ResumeEntries(Run);
-						const FString RunLog = FString::Join(EntryLog, TEXT(", "));
-						Expect(RunLog == TEXT("opt2 1 e0, ask 0D") && Run.Status == EBangoInstanceStatus::Finished && OutOfEntries(Run.Globals) == 3,
-							*FString::Printf(TEXT("entries: a bypass that leaves with a goto. Log: %s. Out: %lld. Error: %s"), *RunLog, (long long)OutOfEntries(Run.Globals), *Run.Instance.GetError().Message));
-					}
-				}
-				{
-					// A command that belongs to the block can't be in a bypass run from its close: the block is over.
-					FEntryRun Run;
-					if (StartEntries(TEXT("Ask()\n{\n\tentry if (false):\n\t{\n\t}\n\tdefault:\n\t{\n\t\tOpt3();\n\t}\n}"), Run))
-					{
-						ResumeEntries(Run);
-						Expect(Run.Status == EBangoInstanceStatus::Failed && Run.Instance.GetError().Message.Contains(TEXT("Opt3 belongs to the block of 'Ask', which is over")),
-							*FString::Printf(TEXT("entries: a command of the block in a bypass. Got: %s"), *Run.Instance.GetError().Message));
-					}
-				}
-				for (const TCHAR* BadClose : { TEXT("CloseRuns()\n{\n\tentry if (true):\n\t{\n\t}\n\tdefault:\n\t{\n\t}\n}"), TEXT("CloseRuns()\n{\n\tentry:\n\t{\n\t}\n}") })
-				{
-					// Only the default may run from a close.
-					FEntryRun Run;
-					if (StartEntries(BadClose, Run))
-					{
-						ResumeEntries(Run);
-					}
-					const FString Message = Run.Instance.GetError().Message;
-					Expect(Run.Status == EBangoInstanceStatus::Failed && (Message.Contains(TEXT("Only its default (entry 1) can run from there")) || Message.Contains(TEXT("has no default to run as a bypass"))),
-						*FString::Printf(TEXT("entries: an entry run from a close. Got: %s"), *Message));
-				}
-				{
-					// Watched by a global: checked again only when it changes. Saved and loaded while watching, too.
+					// Saved and loaded while a prompt waits: its stored arguments come back with it.
 					FEntryRun Run;
 					TSharedPtr<FBangoProgram> WatchProgram;
-					if (StartEntries(TEXT("global int out;\nglobal int key;\nglobal int other;\nGather()\n{\n\tentry if (key > 0):\n\t{\n\t\tOpt(1);\n\t}\n}\nout = 1;"), Run, &WatchProgram))
+					if (StartEntries(TEXT("global int out;\nPick()\n{\n\t1 ID:1 Line(Note(4));\n}\nout = 1;"), Run, &WatchProgram))
 					{
-						ResumeEntries(Run);
-						ResumeEntries(Run);
-						ResumeEntries(Run);
-						TArray<FBangoOpenEntries> Open;
-						Run.Instance.GetOpenEntries(Open);
-						Expect(Open.Num() == 1 && Open[0].Passed == TArray<bool>({ false }) && Open[0].Running == -1,
-							*FString::Printf(TEXT("entries: the debugger sees the open block's entries (%d blocks)"), Open.Num()));
-						FString SetError;
-						Run.Globals.Set(TEXT("other"), FBangoValue::MakeInt(5), SetError);
 						ResumeEntries(Run);
 						TArray<uint8> Bytes;
 						{
@@ -2651,39 +2551,27 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 						}
 						FString BindError;
 						const bool bBound = Loaded.Instance.Bind(WatchProgram, EntryTable, BindError);
-						Loaded.Globals.Set(TEXT("key"), FBangoValue::MakeInt(1), SetError);
+						ChooseSlot = 0;
 						ResumeEntries(Loaded);
+						ChooseSlot = -1;
 						const FString RunLog = FString::Join(EntryLog, TEXT(", "));
-						Expect(bBound && RunLog == TEXT("opt 1 e0, show 0, same 0, same 0, same 0, changed 1") && Loaded.Status == EBangoInstanceStatus::Finished,
-							*FString::Printf(TEXT("entries: watched by a global, saved and loaded. Log: %s. Error: %s %s"), *RunLog, *BindError, *Loaded.Instance.GetError().Message));
+						Expect(bBound && RunLog == TEXT("note 4, show E 0 [1:4], line 1 4, picked") && Loaded.Status == EBangoInstanceStatus::Finished,
+							*FString::Printf(TEXT("entries: a waiting prompt, saved and loaded. Log: %s. Error: %s %s"), *RunLog, *BindError, *Loaded.Instance.GetError().Message));
 					}
 				}
-				{
-					// A script terminated while its command waits: the block's command is told.
-					FEntryRun Run;
-					if (StartEntries(TEXT("Gather()\n{\n\tentry:\n\t{\n\t\tOpt(1);\n\t}\n}"), Run))
-					{
-						ResumeEntries(Run);
-						Run.Instance.Terminate();
-						Expect(Run.Instance.GetStatus() == EBangoInstanceStatus::Terminated, TEXT("entries: terminated while watching"));
-					}
-				}
-				struct FEntryRunError
+				struct FEntryRuntimeError
 				{
 					const TCHAR* Name;
 					const TCHAR* Source;
 					const TCHAR* Contains;
 				};
-				const FEntryRunError EntryRunErrors[] =
+				const FEntryRuntimeError EntryRuntimeErrors[] =
 				{
-					{ TEXT("running an entry it doesn't have"), TEXT("Talk(4)\n{\n\tentry:\n\t{\n\t}\n\tentry:\n\t{\n\t}\n}"), TEXT("asked to run entry 99, but its block has 2 entries") },
-					{ TEXT("checking again without waiting"), TEXT("Talk(6)\n{\n\tentry:\n\t{\n\t}\n}"), TEXT("RecheckEntries needs the handler to return Pending") },
-					{ TEXT("a command that isn't the block's runs an entry"), TEXT("Talk(1)\n{\n\tentry:\n\t{\n\t\tSay(8);\n\t}\n}"), TEXT("only a block command with entries can run or check its entries") },
-					{ TEXT("a condition that waits"), TEXT("Talk(0)\n{\n\tentry if (Waits()):\n\t{\n\t}\n}"), TEXT("An entry's condition must answer at once, but 'Waits' waits") },
-					{ TEXT("a condition that isn't set up, and isn't a global"), TEXT("int _n;\nTalk(0)\n{\n\tentry if (_n > 0):\n\t{\n\t}\n}"), TEXT("_n") },
-					{ TEXT("an error in a condition, checked again"), TEXT("int[] _list = [1];\nTalk(2)\n{\n\tentry:\n\t{\n\t\t_list = [];\n\t}\n\tentry if (_list[0] == 1):\n\t{\n\t}\n}"), TEXT("_list") },
+					{ TEXT("an entry that isn't there"), TEXT("Talk(4)\n{\n\t1 ID:1 Line(1);\n}"), TEXT("asked to run entry 99") },
+					{ TEXT("an entry run from a close"), TEXT("CloseRuns()\n{\n\t1 ID:1 Line(1);\n}"), TEXT("can't run entry 0 from its close") },
+					{ TEXT("an entry's argument that can't be worked out, when the block opens"), TEXT("global int unset;\nPick()\n{\n\t1 ID:1 Line(unset) if (false);\n}"), TEXT("unset") },
 				};
-				for (const FEntryRunError& Case : EntryRunErrors)
+				for (const FEntryRuntimeError& Case : EntryRuntimeErrors)
 				{
 					FEntryRun Run;
 					if (StartEntries(Case.Source, Run))
@@ -2701,16 +2589,18 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				};
 				const FEntryCompileError EntryCompileErrors[] =
 				{
-					{ TEXT("entries for a command that doesn't take them"), TEXT("Plain()\n{\n\tentry:\n\t{\n\t}\n}"), TEXT("'Plain' doesn't take entries, so its block is ordinary statements") },
-					{ TEXT("statements for a command that takes only entries"), TEXT("Gather()\n{\n\tOpt(1);\n}"), TEXT("The block of 'Gather' holds entries only") },
-					{ TEXT("an entry holding something else"), TEXT("int _n = 0;\nGather()\n{\n\tentry:\n\t{\n\t\t_n = 1;\n\t\tOpt(1);\n\t}\n}"), TEXT("A Gather's entries each hold one Opt and nothing else") },
-					{ TEXT("an entry holding two"), TEXT("Gather()\n{\n\tentry:\n\t{\n\t\tOpt(1);\n\t\tOpt(2);\n\t}\n}"), TEXT("A Gather's entries each hold one Opt and nothing else") },
-					{ TEXT("an entry holding something else, for many"), TEXT("int _n = 0;\nAsk()\n{\n\tentry:\n\t{\n\t\tOpt2(1);\n\t\t_n = 1;\n\t}\n}"), TEXT("A Ask's entries hold only Opt2 and Hint calls: put conditions on the entry ('entry if (...):'), and anything else before or after the Ask.") },
-					{ TEXT("a default holding something else, when it isn't exempt"), TEXT("int _n = 0;\nGather()\n{\n\tentry if (true):\n\t{\n\t}\n\tdefault:\n\t{\n\t\t_n = 1;\n\t}\n}"), TEXT("A Gather's entries each hold one Opt and nothing else") },
-					{ TEXT("a condition that isn't a bool"), TEXT("Talk(0)\n{\n\tentry if (1):\n\t{\n\t}\n}"), TEXT("bool") },
-					{ TEXT("goto into an entry"), TEXT("goto In;\nTalk(0)\n{\n\tentry:\n\t{\n\t\tlabel In;\n\t}\n}"), TEXT("jumps into a command's block") },
-					{ TEXT("goto from one entry to another"), TEXT("Talk(0)\n{\n\tentry:\n\t{\n\t\tgoto In;\n\t}\n\tentry:\n\t{\n\t\tlabel In;\n\t}\n}"), TEXT("jumps into a command's block") },
-					{ TEXT("a local declared in an entry isn't seen in the next"), TEXT("Talk(0)\n{\n\tentry:\n\t{\n\t\tint _x = 1;\n\t}\n\tentry:\n\t{\n\t\t_x = 2;\n\t}\n}"), TEXT("_x") },
+					{ TEXT("entries for a command that doesn't take them"), TEXT("Plain()\n{\n\t1 ID:1 Line(1);\n}"), TEXT("'Plain' doesn't take entries, so its block is ordinary statements") },
+					{ TEXT("statements for a command that takes only entries"), TEXT("Pick()\n{\n\tLine(1, 1);\n}"), TEXT("The block of 'Pick' holds entries only") },
+					{ TEXT("an entry of a command the block doesn't hold"), TEXT("Pick()\n{\n\t1 ID:1 Talk(1);\n}"), TEXT("An entry of 'Pick' is a Line, TLine or Only call, but this is 'Talk'") },
+					{ TEXT("an entry's command without an int first"), TEXT("Talk(0)\n{\n\t1 ID:1 Plain();\n}"), TEXT("'Plain' takes a block, so it can't be an entry's command") },
+					{ TEXT("an entry's command with no ID parameter"), TEXT("bool _b;\nTalk(0)\n{\n\t1 ID:1 Flag();\n}"), TEXT("an entry's command takes the entry's ID as its first parameter") },
+					{ TEXT("an entry's ID written as an argument as well"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1, 2);\n}"), TEXT("after the entry's ID, which it gets first") },
+					{ TEXT("Only outside an entry"), TEXT("Only(1);"), TEXT("'Only' is only for an entry of Talk or Pick") },
+					{ TEXT("Only in an entry of another block"), TEXT("Plain()\n{\n\tOnly(1);\n}"), TEXT("'Only' is only for an entry of Talk or Pick") },
+					{ TEXT("a condition that isn't a bool"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) if (1);\n}"), TEXT("bool") },
+					{ TEXT("-> to a label that isn't there"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) -> nowhere;\n}"), TEXT("There is no label 'nowhere'") },
+					{ TEXT("an entry with no command yet"), TEXT("Talk(0)\n{\n\t1 ID:7;\n}"), TEXT("Entry 7 has no command yet") },
+					{ TEXT("-> into a block"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) -> inside;\n}\nif (true)\n{\n\tfor (int _i = 0; _i < 1; _i++)\n\t{\n\t\tlabel inside;\n\t}\n}"), TEXT("jumps into a for or forEach loop") },
 				};
 				for (const FEntryCompileError& Case : EntryCompileErrors)
 				{
@@ -2719,17 +2609,6 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					const bool bCompiled = Bango::CompileSource(Case.Source, TEXT("entries.bango"), EntryTable, ErrorProgram, ErrorCompileError);
 					Expect(!bCompiled && ErrorCompileError.Message.Contains(Case.Contains),
 						*FString::Printf(TEXT("entries: %s. Got: %s"), Case.Name, bCompiled ? TEXT("it compiled") : *ErrorCompileError.Message));
-				}
-				{
-					// Allowed in an entry that holds one command: comments, disabled statements, and nothing at all.
-					FBangoProgram HoldProgram;
-					FBangoCompileError HoldError;
-					Expect(Bango::CompileSource(TEXT("Gather()\n{\n\tentry:\n\t{\n\t\t// later\n\t}\n\tentry:\n\t{\n\t\t/*\n\t\tOpt(3);\n\t\t*/\n\t\tOpt(1);\n\t}\n}"), TEXT("entries.bango"), EntryTable, HoldProgram, HoldError),
-						*FString::Printf(TEXT("entries: comments and disabled code in an entry that holds one command. Got: %s"), *HoldError.Message));
-					// Many calls of several commands, in any mix; and a default that holds anything.
-					Expect(Bango::CompileSource(TEXT("int _n = 0;\nAsk()\n{\n\tentry if (true):\n\t{\n\t\tOpt2(1);\n\t\tHint(2);\n\t\tOpt2(3);\n\t}\n\tentry if (false):\n\t{\n\t}\n\tdefault:\n\t{\n\t}\n}\nAsk()\n{\n\tentry if (false):\n\t{\n\t}\n\tdefault:\n\t{\n\t\t_n = 1;\n\t\tif (_n > 0)\n\t\t{\n\t\t\tHint(1);\n\t\t}\n\t}\n}"),
-						TEXT("entries.bango"), EntryTable, HoldProgram, HoldError),
-						*FString::Printf(TEXT("entries: many held calls, and a default that holds anything. Got: %s"), *HoldError.Message));
 				}
 			}
 		}

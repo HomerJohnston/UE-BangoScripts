@@ -225,6 +225,10 @@ UEdGraphNode* FBangoSchemaAction_NewNode::PerformAction(UEdGraph* ParentGraph, U
 			Node->bEntries = true;
 			Node->CaseValues.Add(FString());
 			Node->EntryDisabled.Add(false);
+			Node->EntrySlots.Add(1);
+			Node->EntryIds.Add(Sibling->MakeNewEntryId()); // (this node isn't in the graph yet)
+			Node->EntryGotos.Add(FString());
+			Node->EntryFlags.Add(0);
 		}
 	}
 	Node->NodeID = 0;

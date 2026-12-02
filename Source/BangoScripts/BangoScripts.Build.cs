@@ -16,5 +16,8 @@ public class BangoScripts : ModuleRules
 				"DeveloperSettings",
 			}
 		);
+
+		// For the editor's search of the project's entry IDs (Bango::CollectProjectEntryIds).
+		PrivateDependencyModuleNames.Add("AssetRegistry");
 	}
 }

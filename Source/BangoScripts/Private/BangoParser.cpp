@@ -466,8 +466,11 @@ namespace BangoParserPrivate
 			return MoveTemp(Lit);
 		}
 
-		const TArray<FBangoToken>& Tokens;
+		/** A copy of the lexer's tokens: an entry line changes some of its own (ParseEntry). */
+		TArray<FBangoToken> Tokens;
 		const FBangoLexResult& Lex;
+		/** Each entry ID used so far in the file, and its line. */
+		TMap<int32, int32> EntryIdLines;
 		FBangoScript& Script;
 		FBangoCompileError& Error;
 
@@ -898,7 +901,7 @@ namespace BangoParserPrivate
 				Fail(First.Loc, FString::Printf(TEXT("'%s' can only be used directly inside the braces of a switch."), *First.Text));
 				return nullptr;
 			case EBangoTokenKind::KwDefault:
-				Fail(First.Loc, TEXT("'default' can only be used directly inside the braces of a switch, or as the last entry of a block command's entry list."));
+				Fail(First.Loc, TEXT("'default' can only be used directly inside the braces of a switch."));
 				return nullptr;
 
 			case EBangoTokenKind::KwElse:
@@ -907,8 +910,8 @@ namespace BangoParserPrivate
 			case EBangoTokenKind::KwNext:
 				Fail(First.Loc, TEXT("'next' only goes between a sequence's blocks, straight after the '}' of one: sequence { ... } next { ... }"));
 				return nullptr;
-			case EBangoTokenKind::KwEntry:
-				Fail(First.Loc, TEXT("'entry' only goes directly in the block of a command that takes entries, and then everything in that block must be an entry: Speech(...) { entry if (...): { ... } entry: { ... } }. In a block that starts with statements, there can be no entries."));
+			case EBangoTokenKind::Arrow:
+				Fail(First.Loc, TEXT("'->' only goes on an entry line, after its command: '01 ID:000056 guybrush Say(\"Hi.\") -> say_hello;'."));
 				return nullptr;
 			case EBangoTokenKind::LBrace:
 				Fail(First.Loc, TEXT("A '{' block must belong to an if, else, while, for, forEach, sequence, spawn, switch case or function. (To group statements, put them in a sequence: sequence { ... })"));
@@ -973,7 +976,7 @@ namespace BangoParserPrivate
 					return nullptr;
 				}
 				SetTextSpan(*BlockCall, StartTok, Pos); // the call, up to its ')': the '{' is next
-				// A block that starts with `entry` (perhaps disabled) is an entry list; any other is an ordinary block.
+				// A block that starts with a slot number (perhaps disabled) is an entry list; any other is an ordinary block.
 				const bool bParsed = StartsEntries() ? ParseEntries(*BlockCall) : ParseBlock(BlockCall->Body);
 				if (!bParsed || !ExpectBlockTerminator())
 				{
@@ -1547,7 +1550,7 @@ namespace BangoParserPrivate
 			return true;
 		}
 
-		/** At a block command's '{': whether its block starts with `entry` or `default` (after any '/*'), so it's an entry list. */
+		/** At a block command's '{': whether its block starts with a slot number (after any '/*'), so it's an entry list. */
 		bool StartsEntries() const
 		{
 			int32 At = Pos + 1;
@@ -1555,14 +1558,18 @@ namespace BangoParserPrivate
 			{
 				++At;
 			}
-			return Tokens.IsValidIndex(At) && (Tokens[At].Kind == EBangoTokenKind::KwEntry || Tokens[At].Kind == EBangoTokenKind::KwDefault);
+			return Tokens.IsValidIndex(At) && Tokens[At].Kind == EBangoTokenKind::IntLiteral;
 		}
 
-		/** The lines of an entry list that aren't nodes (its entry lines, and between entries): no metadata there. */
+		/**
+		 * The lines of an entry list that aren't nodes (between entries, and its closing brace's): no metadata there.
+		 * An entry's line is its command's node, and may have it.
+		 */
 		bool CheckNoMetadataInEntries()
 		{
 			const int32 AfterLine = Pos > 0 ? Tokens[Pos - 1].Loc.Line : 0;
-			const int32 UpToLine = Check(EBangoTokenKind::EndOfFile) ? MAX_int32 : Cur().Loc.Line;
+			const bool bEntryNext = !Check(EBangoTokenKind::RBrace) && !Check(EBangoTokenKind::EndOfFile);
+			const int32 UpToLine = Check(EBangoTokenKind::EndOfFile) ? MAX_int32 : Cur().Loc.Line - (bEntryNext ? 1 : 0);
 			for (const int32 Line : Lex.MetadataLines)
 			{
 				if (Line > AfterLine && Line <= UpToLine && !NodeLines.Contains(Line))
@@ -1570,16 +1577,15 @@ namespace BangoParserPrivate
 					FBangoSourceLocation Loc;
 					Loc.Line = Line;
 					Loc.Column = 1;
-					return Fail(Loc, TEXT("Node metadata (//@) can't go on an entry line or between entries: they aren't graph nodes. Put it on the command's line or on statements inside the entries."));
+					return Fail(Loc, TEXT("Node metadata (//@) can't go between entries or on the line that closes them: they aren't graph nodes. Put it on the command's line, or on an entry's."));
 				}
 			}
 			return true;
 		}
 
 		/**
-		 * A block command's entry list: `{`, then `entry if (condition):` or `entry:`, each followed by a block, and
-		 * maybe `default:` and its block last, then `}`. Nothing else goes directly in it. A disabled part holds whole
-		 * entries.
+		 * A block command's entry list: `{`, then entry lines (ParseEntry), in increasing slot order, then `}`.
+		 * Nothing else goes directly in it. A disabled part holds whole entries.
 		 */
 		bool ParseEntries(FBangoBlockCallStmt& BlockCall)
 		{
@@ -1631,30 +1637,30 @@ namespace BangoParserPrivate
 					--DisabledDepth;
 					continue;
 				}
-				if (Tok.Kind != EBangoTokenKind::KwEntry && Tok.Kind != EBangoTokenKind::KwDefault)
+				if (Tok.Kind != EBangoTokenKind::IntLiteral)
 				{
-					return Fail(Tok.Loc, FString::Printf(TEXT("The block of '%s' holds entries only: 'entry if (condition):' or 'entry:', each with a block, but found %s. Put statements inside an entry."), *Name, *Bango::DescribeToken(Tok)));
+					return Fail(Tok.Loc, FString::Printf(TEXT("The block of '%s' holds entries only, one per line: a slot number, the entry's ID, and one command, like '01 ID:000056 guybrush Say(\"Hi.\");'. Found %s."), *Name, *Bango::DescribeToken(Tok)));
 				}
-				if (BlockCall.Entries.Num() > 0 && BlockCall.Entries.Last().bDefault)
-				{
-					return Fail(Tok.Loc, Tok.Kind == EBangoTokenKind::KwDefault
-						? FString::Printf(TEXT("The block of '%s' can only have one 'default:'."), *Name)
-						: FString::Printf(TEXT("'default:' must be the last entry of the block of '%s': it runs when none of the entries before it passed. Move this entry above it."), *Name));
-				}
-				if (!ParseEntry(BlockCall.Entries.AddDefaulted_GetRef()))
+				FBangoEntry& Entry = BlockCall.Entries.AddDefaulted_GetRef();
+				if (!ParseEntry(Entry, Name))
 				{
 					return false;
 				}
-				Match(EBangoTokenKind::Semicolon); // `};` after an entry's block, as after any block
-			}
-			// A default passes when no other entry does, so an `entry:` (which always passes) would leave it nothing.
-			const FBangoEntry* Default = BlockCall.Entries.Num() > 0 && BlockCall.Entries.Last().bDefault && !BlockCall.Entries.Last().bDisabled
-				? &BlockCall.Entries.Last() : nullptr;
-			for (const FBangoEntry& Entry : BlockCall.Entries)
-			{
-				if (Default && !Entry.bDefault && !Entry.bDisabled && !Entry.Condition)
+				if (BlockCall.Entries.Num() > 1)
 				{
-					return Fail(Default->Loc, FString::Printf(TEXT("'default:' runs only when no entry passed, but the 'entry:' on line %d always passes, so it never would. Give that entry a condition, or take out the default."), Entry.Loc.Line));
+					const FBangoEntry& Before = BlockCall.Entries[BlockCall.Entries.Num() - 2];
+					if (Entry.Slot < Before.Slot)
+					{
+						return Fail(Entry.Loc, FString::Printf(TEXT("Slot %d comes after slot %d. Write a block's entries in increasing slot order, with entries that share a slot together."), Entry.Slot, Before.Slot));
+					}
+					if (Before.bFallback && !Entry.bFallback)
+					{
+						return Fail(Entry.Loc, TEXT("A fallback entry goes in the block's last slot, with only other fallbacks: this entry comes after one. Move the fallbacks to the end."));
+					}
+					if (Entry.bFallback && !Before.bFallback && Before.Slot == Entry.Slot)
+					{
+						return Fail(Entry.Loc, FString::Printf(TEXT("A fallback entry goes in a slot of its own, the block's last, with only other fallbacks, but slot %d also has an ordinary entry (line %d). Give the fallbacks a higher slot number."), Entry.Slot, Before.Loc.Line));
+					}
 				}
 			}
 			Advance(); // '}'
@@ -1662,22 +1668,146 @@ namespace BangoParserPrivate
 			return true;
 		}
 
-		/** `entry if (condition):`, `entry:` or `default:`, then its block. */
-		bool ParseEntry(FBangoEntry& Entry)
+		/** Where the ';' that ends the line starting at token From is, or -1 if there's none on that line. */
+		int32 FindLineSemicolon(int32 From) const
 		{
-			const FBangoToken& Keyword = Advance();
-			Entry.Loc = Keyword.Loc;
-			Entry.bDisabled = DisabledDepth > 0;
-			Entry.bDefault = Keyword.Kind == EBangoTokenKind::KwDefault;
-			if (Entry.bDefault && Check(EBangoTokenKind::KwIf))
+			const int32 Line = Tokens[From].Loc.Line;
+			int32 Found = -1;
+			for (int32 At = From; Tokens.IsValidIndex(At) && Tokens[At].Loc.Line == Line && Tokens[At].Kind != EBangoTokenKind::EndOfFile; ++At)
 			{
-				return Fail(Cur().Loc, TEXT("'default:' has no condition: it passes when none of the other entries does. For an entry with a condition, write 'entry if (condition):'."));
+				if (Tokens[At].Kind == EBangoTokenKind::Semicolon)
+				{
+					Found = At;
+				}
 			}
-			if (!Entry.bDefault && Match(EBangoTokenKind::KwIf))
+			return Found;
+		}
+
+		/**
+		 * One entry line: `<slot> ID:<number> [target] Command(args) [-> label] [if (condition)] [<flag>] ...;`.
+		 * `ID` elsewhere on the line is its number, and the number is the command's first argument.
+		 */
+		bool ParseEntry(FBangoEntry& Entry, const FString& BlockName)
+		{
+			const FBangoToken& SlotTok = Advance();
+			const int32 Line = SlotTok.Loc.Line;
+			Entry.Loc = SlotTok.Loc;
+			Entry.Slot = static_cast<int32>(SlotTok.IntValue);
+			Entry.bDisabled = DisabledDepth > 0;
+
+			// ID:number
+			if (!(Check(EBangoTokenKind::Identifier) && Cur().Text == TEXT("ID")) || Ahead(1).Kind != EBangoTokenKind::Colon)
+			{
+				return Fail(Cur().Loc, FString::Printf(TEXT("Expected 'ID:' and the entry's ID after its slot number, but found %s. An entry is written like '01 ID:000056 guybrush Say(\"Hi.\");'."), *Bango::DescribeToken(Cur())));
+			}
+			Advance();
+			Advance();
+			const bool bNegative = Match(EBangoTokenKind::Minus);
+			if (!Check(EBangoTokenKind::IntLiteral))
+			{
+				return Fail(Cur().Loc, FString::Printf(TEXT("Expected the entry's ID (a whole number) after 'ID:', but found %s."), *Bango::DescribeToken(Cur())));
+			}
+			const FBangoToken& IdTok = Advance();
+			Entry.Id = static_cast<int32>(bNegative ? -IdTok.IntValue : IdTok.IntValue);
+			Entry.IdLoc = IdTok.Loc;
+			if (const int32* SeenLine = EntryIdLines.Find(Entry.Id))
+			{
+				return Fail(IdTok.Loc, FString::Printf(TEXT("The ID %d is already the ID of the entry on line %d. Every entry needs an ID of its own."), Entry.Id, *SeenLine));
+			}
+			EntryIdLines.Add(Entry.Id, Line);
+
+			// The rest of the line: `ID` is the number, and a flag's '<' and '>' aren't less-than and greater-than.
+			const int32 Semicolon = FindLineSemicolon(Pos);
+			for (int32 At = Pos; Tokens.IsValidIndex(At) && Tokens[At].Loc.Line == Line && Tokens[At].Kind != EBangoTokenKind::EndOfFile; ++At)
+			{
+				FBangoToken& Each = Tokens[At];
+				if (Each.Kind == EBangoTokenKind::Identifier && Each.Text == TEXT("ID"))
+				{
+					Each.Kind = EBangoTokenKind::IntLiteral;
+					Each.IntValue = Entry.Id;
+					Each.Text = FString::FromInt(Entry.Id);
+				}
+			}
+			for (int32 At = Semicolon; At > Pos; )
+			{
+				if (Tokens[At - 1].Kind == EBangoTokenKind::Greater && At - 2 > Pos && Tokens[At - 2].Kind == EBangoTokenKind::Identifier
+					&& At - 3 >= Pos && Tokens[At - 3].Kind == EBangoTokenKind::Less)
+				{
+					Tokens[At - 3].Kind = EBangoTokenKind::EntryFlagOpen;
+					Tokens[At - 1].Kind = EBangoTokenKind::EntryFlagClose;
+					At -= 3;
+				}
+				else if (Tokens[At - 1].Kind == EBangoTokenKind::Greater && At - 2 >= Pos && Tokens[At - 2].Kind == EBangoTokenKind::Less)
+				{
+					return Fail(Tokens[At - 2].Loc, TEXT("An empty '<>' isn't a flag. The flags are <once>, <showOnce> and <fallback>, one in each '<' '>'."));
+				}
+				else
+				{
+					break;
+				}
+			}
+
+			// The command. (None yet, as a new entry in the graph editor has: it doesn't compile.)
+			const int32 CommandTok = Pos;
+			if (Check(EBangoTokenKind::RBrace) || Check(EBangoTokenKind::EndOfFile))
+			{
+				return Fail(Cur().Loc, TEXT("An entry line ends with ';': '01 ID:000056 guybrush Say(\"Hi.\");'."));
+			}
+			const bool bNoCommand = Check(EBangoTokenKind::Semicolon) || Check(EBangoTokenKind::Arrow) || Check(EBangoTokenKind::KwIf) || Check(EBangoTokenKind::EntryFlagOpen);
+			FBangoStmtPtr Stmt = bNoCommand ? nullptr : ParseSimpleStatement(TEXT("entry"));
+			if (bNoCommand)
+			{
+				return ParseEntryRest(Entry, Line, nullptr, CommandTok, CommandTok);
+			}
+			if (!Stmt)
+			{
+				return false;
+			}
+			FBangoCallStmt* CallStmt = Stmt->As<FBangoCallStmt>();
+			FBangoCallExpr* CallExpr = CallStmt && CallStmt->Call ? CallStmt->Call->As<FBangoCallExpr>() : nullptr;
+			if (!CallExpr || CallExpr->bReflect)
+			{
+				return Fail(Tokens[CommandTok].Loc, FString::Printf(TEXT("An entry of '%s' is one command call and nothing else, like 'guybrush Say(\"Hi.\")'. Use '-> label' to go on to more."), *BlockName));
+			}
+			if (Check(EBangoTokenKind::LBrace))
+			{
+				return Fail(Cur().Loc, TEXT("An entry is one command and nothing else: it can't have a block. Use '-> label' to go on to more."));
+			}
+			Stmt->Loc = Tokens[CommandTok].Loc;
+			const int32 CommandEndTok = Pos;
+			Entry.CommandBegin = Tokens[CommandTok].Loc.Column;
+			Entry.CommandEnd = Tokens[CommandEndTok - 1].EndColumn;
+			// Its ID goes first.
+			TUniquePtr<FBangoLiteralExpr> IdArg = MakeUnique<FBangoLiteralExpr>();
+			IdArg->Loc = Entry.IdLoc;
+			IdArg->LiteralKind = EBangoLiteralKind::Int;
+			IdArg->IntValue = Entry.Id;
+			CallExpr->Args.Insert(MoveTemp(IdArg), 0);
+			CallExpr->bEntryId = true;
+			return ParseEntryRest(Entry, Line, MoveTemp(Stmt), CommandTok, CommandEndTok);
+		}
+
+		/** The rest of an entry line, after its command (Stmt, null if it has none yet): `-> label`, `if (condition)`, flags, ';'. */
+		bool ParseEntryRest(FBangoEntry& Entry, int32 Line, FBangoStmtPtr Stmt, int32 CommandTok, int32 CommandEndTok)
+		{
+
+			// -> label
+			if (Match(EBangoTokenKind::Arrow))
+			{
+				if (!Check(EBangoTokenKind::Identifier))
+				{
+					return Fail(Cur().Loc, FString::Printf(TEXT("Expected a label's name after '->', but found %s. '->' goes to a label: '-> say_hello'."), *Bango::DescribeToken(Cur())));
+				}
+				Entry.GotoLoc = Cur().Loc;
+				Entry.GotoLabel = Advance().Text;
+			}
+
+			// if (condition)
+			if (Match(EBangoTokenKind::KwIf))
 			{
 				if (!Check(EBangoTokenKind::LParen))
 				{
-					return Fail(Cur().Loc, FString::Printf(TEXT("Expected '(' after 'entry if', but found %s. An entry with a condition is written 'entry if (condition):'."), *Bango::DescribeToken(Cur())));
+					return Fail(Cur().Loc, FString::Printf(TEXT("Expected '(' after the entry's 'if', but found %s. An entry's condition is written 'if (condition)'."), *Bango::DescribeToken(Cur())));
 				}
 				Advance();
 				const int32 FirstTok = Pos;
@@ -1693,21 +1823,56 @@ namespace BangoParserPrivate
 					return false;
 				}
 			}
-			if (!Check(EBangoTokenKind::Colon))
+
+			// <flag> ...
+			while (Match(EBangoTokenKind::EntryFlagOpen))
 			{
-				return Fail(Cur().Loc, FString::Printf(TEXT("Expected ':' after %s, but found %s. An entry is written 'entry if (condition):', 'entry:' or 'default:', then its block."),
-					Entry.Condition ? TEXT("the entry's condition") : Entry.bDefault ? TEXT("'default'") : TEXT("'entry'"), *Bango::DescribeToken(Cur())));
+				const FBangoToken& FlagTok = Advance();
+				Advance(); // its '>'
+				bool* Flag = FlagTok.Text == TEXT("once") ? &Entry.bOnce
+					: FlagTok.Text == TEXT("showOnce") ? &Entry.bShowOnce
+					: FlagTok.Text == TEXT("fallback") ? &Entry.bFallback : nullptr;
+				if (!Flag)
+				{
+					return Fail(FlagTok.Loc, FString::Printf(TEXT("Unknown entry flag '%s'. The flags are once, showOnce and fallback."), *FlagTok.Text));
+				}
+				if (*Flag)
+				{
+					return Fail(FlagTok.Loc, FString::Printf(TEXT("The flag '%s' is on this entry twice."), *FlagTok.Text));
+				}
+				*Flag = true;
+				if (Entry.bOnce && Entry.bShowOnce)
+				{
+					return Fail(FlagTok.Loc, TEXT("showOnce already covers once: an entry offered only once can't be used twice. Keep one of them."));
+				}
+			}
+
+			if (!Check(EBangoTokenKind::Semicolon))
+			{
+				const TCHAR* Next = !Entry.GotoLabel.IsEmpty() || Entry.Condition || Entry.bOnce || Entry.bShowOnce || Entry.bFallback ? TEXT("") : TEXT("'->', 'if', ");
+				if (!Stmt && Entry.GotoLabel.IsEmpty() && !Entry.Condition && !Entry.bOnce && !Entry.bShowOnce && !Entry.bFallback)
+				{
+					return Fail(Cur().Loc, FString::Printf(TEXT("Expected the entry's command after its ID, but found %s. An entry is written like '01 ID:000056 guybrush Say(\"Hi.\");'."), *Bango::DescribeToken(Cur())));
+				}
+				return Fail(Cur().Loc, FString::Printf(TEXT("Expected %sa flag or ';' after the entry's command, but found %s. An entry line is: slot, ID, command, then '-> label', 'if (condition)' and flags like <once>, in that order, then ';'."),
+					Next, *Bango::DescribeToken(Cur())));
 			}
 			Advance();
-			if (!RequireOneLine(Keyword.Loc.Line, Previous().Loc) || !CheckNoMetadataInEntries())
+			if (!RequireOneLine(Line, Previous().Loc))
 			{
 				return false;
 			}
-			if (!Check(EBangoTokenKind::LBrace))
+			if (Stmt)
 			{
-				return Fail(Cur().Loc, FString::Printf(TEXT("Expected '{' after the entry's ':', but found %s. Each entry has a block: entry: { ... }"), *Bango::DescribeToken(Cur())));
+				// The line is the entry's command's node (its metadata, if any, is the command's).
+				if (!RegisterNode(*Stmt, Line))
+				{
+					return false;
+				}
+				SetTextSpan(*Stmt, CommandTok, CommandEndTok); // the command, to its ')'
+				Entry.Body.Add(MoveTemp(Stmt));
 			}
-			return ParseBlock(Entry.Body);
+			return true;
 		}
 
 		/** `switch (value)` `{` then `case v, ...:` / `default:` each followed by a block, then `}`. */

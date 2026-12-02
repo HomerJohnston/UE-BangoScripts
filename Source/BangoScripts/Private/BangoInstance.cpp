@@ -869,6 +869,7 @@ EBangoInstanceStatus FBangoInstance::Resume(const FBangoExecContext& Context)
 		return Status;
 	}
 	LastWorldContext = Context.WorldContext;
+	LastGlobals = Context.Globals;
 	// One scope for the whole run to its next pause, never one per instruction.
 	TRACE_CPUPROFILER_EVENT_SCOPE(Bango_InstanceResume);
 	if (!Context.Globals)
@@ -976,7 +977,7 @@ EBangoInstanceStatus FBangoInstance::Resume(const FBangoExecContext& Context)
 			{
 				return Status;
 			}
-			const bool bAfter = bPendingClose ? AfterBlockClose(PendingBlock, bPendingEarly, RunBlock, RunEntry, Command->Signature.Name)
+			const bool bAfter = bPendingClose ? AfterBlockClose(PendingBlock, bPendingEarly || IsPendingArrowClose(), RunBlock, RunEntry, Command->Signature.Name)
 				: PendingEntry >= 0 ? AfterEntryEnded(PendingBlock, RunEntry, Command->Signature.Name)
 				: AfterBlockCall(PendingBlock, bPendingOpens, bEndBlock, bSkipBlock, RunEntry, Command->Signature.Name);
 			if (!bAfter)
@@ -2239,7 +2240,7 @@ void FBangoInstance::FindPendingBlock(int32& OutBlock, bool& bOutOpens, bool& bO
 	{
 		OutBlock = Instruction.A;
 		bOutClosing = true;
-		bOutLeftEarly = Instruction.B != 0;
+		bOutLeftEarly = Instruction.B == 1; // 2: an entry's `->`, which closes as at its end
 	}
 	else if (Instruction.Op == EBangoOp::EntryEnd)
 	{
@@ -2339,26 +2340,8 @@ bool FBangoInstance::AfterBlockClose(int32 Block, bool bLeftEarly, int32 RunBloc
 	ClearBlockState(Block);
 	if (RunEntry >= 0)
 	{
-		// Its close picked its default (a bypass): it runs now, as a block RunBlock picked, and this one is done with.
-		const FBangoBlockInfo& Info = Code->Blocks[Block];
 		SetBlockPhase(Block, 0);
-		if (RunBlock >= 0)
-		{
-			return RuntimeFail(FString::Printf(TEXT("%s: the command asked to run both one of its blocks and an entry from its close: only one can run."), *CommandName));
-		}
-		if (bLeftEarly)
-		{
-			return RuntimeFail(FString::Printf(TEXT("%s: the command can't run its default when the script is leaving its block early."), *CommandName));
-		}
-		if (RunEntry != Info.DefaultEntry || !Info.EntryAt.IsValidIndex(RunEntry))
-		{
-			return RuntimeFail(Info.DefaultEntry < 0
-				? FString::Printf(TEXT("%s: the command can't run an entry from its close: its entries are over, and its block has no default to run as a bypass. (RunBlock runs one of the blocks written in its block.)"), *CommandName)
-				: FString::Printf(TEXT("%s: the command can't run entry %d from its close: its entries are over. Only its default (entry %d) can run from there, as a bypass. (RunBlock runs one of the blocks written in its block.)"), *CommandName, RunEntry, Info.DefaultEntry));
-		}
-		SetBlockPhase(Block, 2);
-		Frames.Last().IP = Info.EntryAt[RunEntry];
-		return true;
+		return RuntimeFail(FString::Printf(TEXT("%s: the command can't run entry %d from its close: its entries are over. Run entries from Start or EntryEnded (or their Poll)."), *CommandName, RunEntry));
 	}
 	if (RunBlock >= 0)
 	{
@@ -2389,7 +2372,7 @@ bool FBangoInstance::AfterBlockClose(int32 Block, bool bLeftEarly, int32 RunBloc
 	return true;
 }
 
-bool FBangoInstance::CloseBlock(int32 Block, bool bLeftEarly, const FBangoExecContext& Context)
+bool FBangoInstance::CloseBlock(int32 Block, bool bLeftEarly, const FBangoExecContext& Context, bool bArrow)
 {
 	const FBangoFunctionCode* Code = GetBlockCode();
 	if (!Code || !Code->Blocks.IsValidIndex(Block))
@@ -2410,7 +2393,7 @@ bool FBangoInstance::CloseBlock(int32 Block, bool bLeftEarly, const FBangoExecCo
 	}
 	if (!Command->Close)
 	{
-		return AfterBlockClose(Block, bLeftEarly, -1, -1, Command->Signature.Name); // nothing to do at its closing brace
+		return AfterBlockClose(Block, bLeftEarly || bArrow, -1, -1, Command->Signature.Name); // nothing to do at its closing brace
 	}
 
 	FCallScope CallScope(*this);
@@ -2441,7 +2424,8 @@ bool FBangoInstance::CloseBlock(int32 Block, bool bLeftEarly, const FBangoExecCo
 		SetBlockPhase(Block, 0); // it knows it failed: it isn't told it was abandoned as well
 		return RuntimeFail(FString::Printf(TEXT("%s: %s"), *Command->Signature.Name, Call.Error.IsEmpty() ? TEXT("the command failed at the end of its block.") : *Call.Error));
 	}
-	return AfterBlockClose(Block, bLeftEarly, Call.RunBlockNumber, Call.RunEntryNumber, Command->Signature.Name);
+	// (After an entry's `->`, the jump follows, as after leaving early: not on past a block that picked this one.)
+	return AfterBlockClose(Block, bLeftEarly || bArrow, Call.RunBlockNumber, Call.RunEntryNumber, Command->Signature.Name);
 }
 
 // ---- A block command's entries (FBangoCommandSignature::Entries) ----
@@ -2453,22 +2437,35 @@ void FBangoInstance::GetOpenEntries(TArray<FBangoOpenEntries>& OutBlocks) const
 	{
 		return;
 	}
-	for (const FBangoFrame& Frame : Frames)
+	// A block whose command is still opening it (waiting in its Start, as a prompt does) has its entries worked out too.
+	int32 OpeningBlock = -1;
+	if (Status == EBangoInstanceStatus::Waiting && Frames.Num() > 0)
 	{
+		bool bOpens = false;
+		bool bClosing = false;
+		bool bEarly = false;
+		FindPendingBlock(OpeningBlock, bOpens, bClosing, bEarly, nullptr);
+		OpeningBlock = bOpens ? OpeningBlock : -1;
+	}
+	for (int32 FrameIndex = 0; FrameIndex < Frames.Num(); ++FrameIndex)
+	{
+		const FBangoFrame& Frame = Frames[FrameIndex];
 		if (!Program->Functions.IsValidIndex(Frame.Function))
 		{
 			continue;
 		}
 		const FBangoFunctionCode& Code = Program->Functions[Frame.Function];
-		for (const FBangoBlockInfo& Info : Code.Blocks)
+		for (int32 BlockIndex = 0; BlockIndex < Code.Blocks.Num(); ++BlockIndex)
 		{
+			const FBangoBlockInfo& Info = Code.Blocks[BlockIndex];
 			if (Info.EntryCount < 0 || !Frame.Slots.IsValidIndex(Info.EntrySlot) || !Frame.Slots.IsValidIndex(Info.PhaseSlot))
 			{
 				continue;
 			}
 			const FBangoValue& Phase = Frame.Slots[Info.PhaseSlot];
 			const FBangoValue& Entries = Frame.Slots[Info.EntrySlot];
-			if (Phase.IsNil() || Phase.GetInt() != 1 || Entries.IsNil() || !Entries.GetType().IsArray() || Entries.ArrayCount() < Bango::EntryHeader)
+			const bool bOpening = FrameIndex == Frames.Num() - 1 && BlockIndex == OpeningBlock;
+			if ((!bOpening && (Phase.IsNil() || Phase.GetInt() != 1)) || Entries.IsNil() || !Entries.GetType().IsArray() || Entries.ArrayCount() < Bango::EntryHeader)
 			{
 				continue;
 			}
@@ -2480,9 +2477,11 @@ void FBangoInstance::GetOpenEntries(TArray<FBangoOpenEntries>& OutBlocks) const
 			for (int64 Index = Bango::EntryHeader; Index < Entries.ArrayCount(); ++Index)
 			{
 				const FBangoValue* Flags = Entries.GetElement(Index);
-				Block.Passed.Add(Flags && !Flags->IsNil() && (Flags->GetInt() & Bango::EntryPassed) != 0);
+				const int64 Bits = Flags && !Flags->IsNil() ? Flags->GetInt() : 0;
+				Block.Passed.Add((Bits & Bango::EntryPassed) != 0);
+				Block.Eligible.Add((Bits & Bango::EntryEligible) != 0);
+				Block.UsedUp.Add((Bits & Bango::EntryUsedUp) != 0);
 			}
-			Block.Default = Info.DefaultEntry;
 		}
 	}
 }
@@ -2549,24 +2548,123 @@ void FBangoInstance::FillCallEntries(FBangoCommandCall& Call, int32 Block) const
 	{
 		return;
 	}
-	Call.EntryCount = Code->Blocks[Block].EntryCount;
+	const FBangoBlockInfo& Info = Code->Blocks[Block];
+	Call.EntryCount = Info.EntryCount;
 	TArray<int64> Values;
 	ReadEntrySlot(Block, Values);
 	Call.EntryFlags.Init(0, Call.EntryCount);
 	for (int32 Entry = 0; Entry < Call.EntryCount; ++Entry)
 	{
-		Call.EntryFlags[Entry] = Values.IsValidIndex(Bango::EntryHeader + Entry) ? (uint8)(Values[Bango::EntryHeader + Entry] & 3) : 0;
-		if (Entry == Code->Blocks[Block].DefaultEntry)
+		// Bits 0-3 as in the entry slot (passed, has a condition, used up, eligible); 4-7 its once, showOnce, fallback, has a target.
+		const uint8 Static = Info.EntryStatic.IsValidIndex(Entry) ? Info.EntryStatic[Entry] : 0;
+		Call.EntryFlags[Entry] = (Values.IsValidIndex(Bango::EntryHeader + Entry) ? (uint8)(Values[Bango::EntryHeader + Entry] & 15) : 0) | (uint8)(Static << 4);
+	}
+	Call.EntrySlotIndex = Info.EntrySlotIndex;
+	Call.SlotNumbers = Info.SlotNumbers;
+	Call.EntryIds = Info.EntryIds;
+	Call.EntryArgFirst = Info.EntryArgFirst;
+	Call.EntryArgNum = Info.EntryArgNum;
+	Call.EntryArgValues = Info.EntryArgFirst.Num() > 0 ? Frames.Last().Slots.GetData() : nullptr;
+}
+
+void FBangoInstance::UpdateEntryEligibility(int32 Block, TArray<int64>& Values) const
+{
+	const FBangoFunctionCode* Code = GetBlockCode();
+	if (!Code || !Code->Blocks.IsValidIndex(Block) || Values.Num() < Bango::EntryHeader)
+	{
+		return;
+	}
+	const FBangoBlockInfo& Info = Code->Blocks[Block];
+	bool bAnyOrdinary = false;
+	for (int32 Pass = 0; Pass < 2; ++Pass)
+	{
+		// The ordinary entries first; then the fallbacks, eligible only when none of those is, and nothing has run.
+		for (int32 Entry = 0; Entry < Info.EntryStatic.Num() && Values.IsValidIndex(Bango::EntryHeader + Entry); ++Entry)
 		{
-			Call.EntryFlags[Entry] |= 4;
+			const bool bFallback = (Info.EntryStatic[Entry] & Bango::EntryFallback) != 0;
+			if (bFallback != (Pass == 1))
+			{
+				continue;
+			}
+			int64& Flags = Values[Bango::EntryHeader + Entry];
+			bool bEligible = (Flags & Bango::EntryPassed) != 0 && (Flags & Bango::EntryUsedUp) == 0;
+			if (bFallback)
+			{
+				bEligible &= !bAnyOrdinary && (Values[1] & Bango::EntryAnyRun) == 0;
+			}
+			else
+			{
+				bAnyOrdinary |= bEligible;
+			}
+			Flags = bEligible ? (Flags | Bango::EntryEligible) : (Flags & ~Bango::EntryEligible);
 		}
 	}
+}
+
+FString FBangoInstance::GetUsedUpKey(int32 EntryId) const
+{
+	// The owner (the component holding the script, or the actor), then the ID, which is unique across the project.
+	return FString::Printf(TEXT("%s%s|%d"), Bango::UsedUpEntryPrefix, Owner.Holder.IsEmpty() ? *Owner.BangoName : *Owner.Holder, EntryId);
+}
+
+void FBangoInstance::UseUpEntry(int32 Block, int32 Entry, int64 How)
+{
+	const FBangoFunctionCode* Code = GetBlockCode();
+	if (!LastGlobals || !Code || !Code->Blocks.IsValidIndex(Block) || !Code->Blocks[Block].EntryStatic.IsValidIndex(Entry))
+	{
+		return;
+	}
+	const FBangoBlockInfo& Info = Code->Blocks[Block];
+	const uint8 Static = Info.EntryStatic[Entry];
+	if ((Static & (Bango::EntryOnce | Bango::EntryShowOnce)) == 0 || ((Static & Bango::EntryShowOnce) == 0 && How != Bango::UsedUpRan))
+	{
+		return; // nothing to keep: only a <once> that ran, or a <showOnce> that ran or was shown, is used up
+	}
+	const FString Key = GetUsedUpKey(Info.EntryIds[Entry]);
+	LastGlobals->DeclarePersistentLocal(Key, FBangoType::Int());
+	if (FBangoValue* Value = LastGlobals->FindMutable(Key))
+	{
+		const int64 Old = Value->IsNil() ? 0 : Value->GetInt();
+		*Value = FBangoValue::MakeInt(Old | How);
+	}
+}
+
+void FBangoInstance::ReadUsedUpEntries(int32 Block, TArray<int64>& Values, const FBangoGlobalStore& Globals) const
+{
+	const FBangoFunctionCode* Code = GetBlockCode();
+	if (!Code || !Code->Blocks.IsValidIndex(Block))
+	{
+		return;
+	}
+	const FBangoBlockInfo& Info = Code->Blocks[Block];
+	for (int32 Entry = 0; Entry < Info.EntryStatic.Num() && Values.IsValidIndex(Bango::EntryHeader + Entry); ++Entry)
+	{
+		const uint8 Static = Info.EntryStatic[Entry];
+		if ((Static & (Bango::EntryOnce | Bango::EntryShowOnce)) == 0)
+		{
+			continue;
+		}
+		const FBangoValue* Value = Globals.Find(GetUsedUpKey(Info.EntryIds[Entry]));
+		const int64 Bits = Value && !Value->IsNil() && IsScalar(*Value, EBangoBaseType::Int) ? Value->GetInt() : 0;
+		const bool bUsedUp = (Static & Bango::EntryShowOnce) != 0 ? Bits != 0 : (Bits & Bango::UsedUpRan) != 0;
+		if (bUsedUp)
+		{
+			Values[Bango::EntryHeader + Entry] |= Bango::EntryUsedUp;
+		}
+	}
+}
+
+bool FBangoInstance::IsPendingArrowClose() const
+{
+	const FBangoFunctionCode* Code = GetBlockCode();
+	const int32 At = Code && Frames.Num() > 0 ? Frames.Last().IP - 1 : -1;
+	return Code && Code->Code.IsValidIndex(At) && Code->Code[At].Op == EBangoOp::CloseBlock && Code->Code[At].B == 2;
 }
 
 bool FBangoInstance::TakeEntryRequests(int32 Block, bool bOwnCall, FBangoCommandCall& Call, EBangoCommandResult Result, const FString& CommandName)
 {
 	const bool bAsked = Call.bRecheckEntries || Call.WatchEntriesRequest >= 0;
-	if (!bAsked && Call.RunEntryNumber < 0)
+	if (!bAsked && Call.RunEntryNumber < 0 && Call.ShownEntries.Num() == 0)
 	{
 		return true; // nearly every call
 	}
@@ -2582,8 +2680,17 @@ bool FBangoInstance::TakeEntryRequests(int32 Block, bool bOwnCall, FBangoCommand
 	const bool bHasEntries = Code && Code->Blocks.IsValidIndex(Block) && Code->Blocks[Block].EntryCount >= 0;
 	if (!bOwnCall || !bHasEntries)
 	{
-		return RuntimeFail(FString::Printf(TEXT("%s: only a block command with entries can run or check its entries (RunEntry, RecheckEntries, WatchEntries), from its own handlers."), *CommandName));
+		return RuntimeFail(FString::Printf(TEXT("%s: only a block command with entries can run, show or check its entries (RunEntry, EntryShown, RecheckEntries, WatchEntries), from its own handlers."), *CommandName));
 	}
+	for (const int32 Shown : Call.ShownEntries)
+	{
+		if (Shown < 0 || Shown >= Code->Blocks[Block].EntryCount)
+		{
+			return RuntimeFail(FString::Printf(TEXT("%s: the command showed entry %d, but its block has %d (numbered from 0)."), *CommandName, Shown, Code->Blocks[Block].EntryCount));
+		}
+		UseUpEntry(Block, Shown, Bango::UsedUpShown);
+	}
+	Call.ShownEntries.Reset();
 	if (bRecheck && Result != EBangoCommandResult::Pending)
 	{
 		return RuntimeFail(FString::Printf(TEXT("%s: RecheckEntries needs the handler to return Pending: the entries are checked again before its next Poll."), *CommandName));
@@ -2680,7 +2787,7 @@ bool FBangoInstance::RunEntryChecks(int32 Block, const FBangoExecContext& Contex
 	ReadEntrySlot(Block, After);
 	for (int32 Index = Bango::EntryHeader; Index < Before.Num() && Index < After.Num(); ++Index)
 	{
-		bOutChanged |= ((Before[Index] ^ After[Index]) & Bango::EntryPassed) != 0;
+		bOutChanged |= ((Before[Index] ^ After[Index]) & (Bango::EntryPassed | Bango::EntryEligible)) != 0;
 	}
 	return true;
 }
@@ -2702,8 +2809,10 @@ bool FBangoInstance::GoToEntry(int32 Block, int32 RunEntry, const FString& Comma
 	if (ReadEntrySlot(Block, Values))
 	{
 		Values[0] = RunEntry;
+		Values[1] |= Bango::EntryAnyRun;
 		WriteEntrySlot(Block, Values);
 	}
+	UseUpEntry(Block, RunEntry, Bango::UsedUpRan);
 	Frames.Last().IP = Info.EntryAt[RunEntry];
 	return true;
 }
@@ -3822,7 +3931,14 @@ bool FBangoInstance::Execute(const FBangoExecContext& Context)
 			break;
 
 		case EBangoOp::CloseBlock:
-			CloseBlock(I.A, I.B != 0, Context);
+			if (I.B == 2)
+			{
+				CloseBlock(I.A, false, Context, true); // an entry's `->`: as at its end, then the jump that follows
+			}
+			else
+			{
+				CloseBlock(I.A, I.B != 0, Context);
+			}
 			break;
 
 		case EBangoOp::EntryCheckBegin:
@@ -3848,7 +3964,8 @@ bool FBangoInstance::Execute(const FBangoExecContext& Context)
 				{
 					Values.Add(bHasCondition ? Bango::EntryHasCondition : Bango::EntryPassed);
 				}
-				// (A default's answer is worked out at EntryCheckEnd, from the others'.)
+				// What's used up is read once, now: using an entry up while the block is open counts from its next opening.
+				ReadUsedUpEntries(I.A, Values, *Context.Globals);
 				WriteEntrySlot(I.A, Values);
 			}
 			EntryGuard.bBegun = true;
@@ -3882,19 +3999,11 @@ bool FBangoInstance::Execute(const FBangoExecContext& Context)
 		{
 			const FEntryGuard Guard = EntryGuard;
 			EntryGuard = FEntryGuard();
-			// A default passes when none of the other entries did.
-			const FBangoFunctionCode* Code = GetBlockCode();
-			const int32 Default = Code && Code->Blocks.IsValidIndex(I.A) ? Code->Blocks[I.A].DefaultEntry : -1;
+			// Which entries are eligible, and so each slot's candidate, from what passed and what's used up.
 			TArray<int64> Values;
-			if (Default >= 0 && ReadEntrySlot(I.A, Values) && Values.IsValidIndex(Bango::EntryHeader + Default))
+			if (ReadEntrySlot(I.A, Values))
 			{
-				bool bAnyPassed = false;
-				for (int32 Index = Bango::EntryHeader; Index < Values.Num(); ++Index)
-				{
-					bAnyPassed |= Index != Bango::EntryHeader + Default && (Values[Index] & Bango::EntryPassed) != 0;
-				}
-				int64& Flags = Values[Bango::EntryHeader + Default];
-				Flags = bAnyPassed ? (Flags & ~Bango::EntryPassed) : (Flags | Bango::EntryPassed);
+				UpdateEntryEligibility(I.A, Values);
 				WriteEntrySlot(I.A, Values);
 			}
 			if (Guard.bRecheck)
@@ -3909,6 +4018,44 @@ bool FBangoInstance::Execute(const FBangoExecContext& Context)
 		case EBangoOp::EntryEnd:
 			EndEntry(I.A, I.B, Context);
 			break;
+
+		case EBangoOp::EntryArgs:
+		case EBangoOp::EntryArgsPush:
+		{
+			// An entry's worked-out target and arguments: stored when the block opens, given to its command when it runs.
+			const FBangoFunctionCode* Code = GetBlockCode();
+			const FBangoBlockInfo* Info = Code && Code->Blocks.IsValidIndex(I.A) ? &Code->Blocks[I.A] : nullptr;
+			if (!Info || !Info->EntryArgFirst.IsValidIndex(I.B) || Info->EntryArgFirst[I.B] < 0)
+			{
+				return RuntimeFail(TEXT("Internal error: an entry's arguments aren't stored."));
+			}
+			const int32 First = Info->EntryArgFirst[I.B];
+			const int32 Num = Info->EntryArgNum[I.B];
+			TArray<FBangoValue>& Slots = Frames.Last().Slots;
+			if (!Slots.IsValidIndex(First + Num - 1))
+			{
+				return RuntimeFail(TEXT("Internal error: bad slots for an entry's arguments."));
+			}
+			if (I.Op == EBangoOp::EntryArgs)
+			{
+				for (int32 Index = Num - 1; Index >= 0; --Index)
+				{
+					Slots[First + Index] = PopValue();
+				}
+				if (Status == EBangoInstanceStatus::Failed)
+				{
+					return false;
+				}
+			}
+			else
+			{
+				for (int32 Index = 0; Index < Num; ++Index)
+				{
+					Stack.Add(Slots[First + Index]);
+				}
+			}
+			break;
+		}
 
 		case EBangoOp::CallReflected:
 			CallReflected(I.A, I.B, I.C != 0, Context);

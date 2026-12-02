@@ -114,6 +114,8 @@ namespace BangoCompilerPrivate
 		TArray<int32> SlotsInScope;
 		/** The block commands' blocks the goto is in, innermost first. */
 		TArray<FGotoClose> Closes;
+		/** An entry's `-> label`: its block (FBangoFunctionCode::Blocks), which closes as at its end, not early. Else -1. */
+		int32 NormalCloseBlock = -1;
 	};
 
 	/** A block command's block being compiled (`@john Speech(0, 1) { ... }`). */
@@ -362,6 +364,16 @@ namespace BangoCompilerPrivate
 		const FBangoBlockCallStmt* EntriesToCheck = nullptr;
 		/** Set by CompileBlockCall for the call that opens its block (FBangoFunctionCode::Blocks), and taken by CompileCall; otherwise -1. */
 		int32 OpeningBlock = -1;
+		/** While an entry's command is compiled: its block (FBangoFunctionCode::Blocks), its number, and the block command's name. */
+		int32 EntryCallBlock = -1;
+		int32 EntryCallNumber = -1;
+		FString EntryCallBlockName;
+		/**
+		 * For the next CompileCall, an entry's command in a block that reads its entries' arguments (ReadsEntryArgs):
+		 * Store works them out and stores them (when the block opens); Push calls the command with the stored ones.
+		 */
+		enum class EEntryArgs : uint8 { None, Store, Push };
+		EEntryArgs EntryArgsMode = EEntryArgs::None;
 		TBangoNameMap<FLabel> Labels;
 		/** Labels in disabled statements, by name, with their lines: a goto to one gets its own error. */
 		TBangoNameMap<int32> DisabledLabels;
@@ -1562,7 +1574,7 @@ namespace BangoCompilerPrivate
 						FBangoInstruction& Instruction = Fn->Code[Close.Instruction];
 						Instruction.Op = EBangoOp::CloseBlock;
 						Instruction.A = Close.Index;
-						Instruction.B = 1;
+						Instruction.B = Close.Index == Goto.NormalCloseBlock ? 2 : 1; // 2: an entry's `->`, closing as at its end
 					}
 				}
 				PatchJump(Goto.Instruction, Label->Address);
@@ -2355,7 +2367,26 @@ namespace BangoCompilerPrivate
 				Info.EntryCount = 0;
 				for (const FBangoEntry& Entry : BlockCall.Entries)
 				{
-					Info.EntryCount += Entry.bDisabled ? 0 : 1;
+					if (Entry.bDisabled)
+					{
+						continue;
+					}
+					++Info.EntryCount;
+					if (Info.SlotNumbers.Num() == 0 || Info.SlotNumbers.Last() != Entry.Slot)
+					{
+						Info.SlotNumbers.Add(Entry.Slot);
+					}
+					Info.EntrySlotIndex.Add(Info.SlotNumbers.Num() - 1);
+					Info.EntryIds.Add(Entry.Id);
+					const FBangoCallStmt* EntryCall = Entry.Body.Num() > 0 ? Entry.Body[0]->As<FBangoCallStmt>() : nullptr;
+					const FBangoCallExpr* EntryCallExpr = EntryCall && EntryCall->Call ? EntryCall->Call->As<FBangoCallExpr>() : nullptr;
+					Info.EntryStatic.Add((Entry.bOnce ? Bango::EntryOnce : 0) | (Entry.bShowOnce ? Bango::EntryShowOnce : 0) | (Entry.bFallback ? Bango::EntryFallback : 0)
+						| (EntryCallExpr && EntryCallExpr->Target ? Bango::EntryHasTarget : 0));
+					if (Signature->bReadsEntryArgs)
+					{
+						Info.EntryArgFirst.Add(-1);
+						Info.EntryArgNum.Add(0);
+					}
 				}
 				Info.EntrySlot = AllocSlot(FBangoType::ArrayOf(EBangoBaseType::Int), TEXT("(block entries)"));
 			}
@@ -2408,8 +2439,15 @@ namespace BangoCompilerPrivate
 				{
 					if (Stmt->Kind != EBangoStmtKind::Reroute)
 					{
-						return Fail(Stmt->Loc, FString::Printf(TEXT("The block of '%s' holds entries only: 'entry if (condition):' or 'entry:', each with a block. Put statements inside an entry."), *Signature.Name));
+						return Fail(Stmt->Loc, FString::Printf(TEXT("The block of '%s' holds entries only, one per line: a slot number, the entry's ID, and one command, like '01 ID:000056 guybrush Say(\"Hi.\");'."), *Signature.Name));
 					}
+				}
+			}
+			for (const FBangoEntry& Entry : BlockCall.Entries)
+			{
+				if (!Entry.bDisabled && Entry.Body.Num() == 0)
+				{
+					return Fail(Entry.Loc, FString::Printf(TEXT("Entry %d has no command yet. An entry is one command, like '01 ID:000056 guybrush Say(\"Hi.\");'."), Entry.Id));
 				}
 			}
 			const TArray<FString>& HeldNames = Signature.EntriesHoldCommands;
@@ -2428,43 +2466,20 @@ namespace BangoCompilerPrivate
 				}
 				return Joined;
 			};
-			// Each entry holds calls of those commands only: one or none, or with bMany any number (disabled
-			// statements and reroutes don't count). A default that may hold anything is a bypass.
+			// Each entry's command is one of those.
 			for (const FBangoEntry& Entry : BlockCall.Entries)
 			{
-				if (Entry.bDisabled || (Entry.bDefault && Signature.bDefaultHoldsAnything))
+				if (Entry.bDisabled || Entry.Body.Num() == 0)
 				{
 					continue;
 				}
-				int32 Count = 0;
-				for (const FBangoStmtPtr& Stmt : Entry.Body)
+				const FBangoCallStmt* CallStmt = Entry.Body[0]->As<FBangoCallStmt>();
+				const FBangoCallExpr* Held = CallStmt && CallStmt->Call ? CallStmt->Call->As<FBangoCallExpr>() : nullptr;
+				const bool bIsHeld = Held && HeldNames.ContainsByPredicate([Held](const FString& Each) { return Held->Name.Equals(Each, ESearchCase::CaseSensitive); });
+				if (!bIsHeld)
 				{
-					if (Stmt->bDisabled || Stmt->Kind == EBangoStmtKind::Reroute)
-					{
-						continue;
-					}
-					const FBangoExpr* CallExpr = nullptr;
-					if (const FBangoCallStmt* CallStmt = Stmt->As<FBangoCallStmt>())
-					{
-						CallExpr = CallStmt->Call.Get();
-					}
-					else if (const FBangoBlockCallStmt* Inner = Stmt->As<FBangoBlockCallStmt>())
-					{
-						CallExpr = Inner->Call.Get();
-					}
-					const FBangoCallExpr* Held = CallExpr ? CallExpr->As<FBangoCallExpr>() : nullptr;
-					const bool bIsHeld = Held && !Held->bReflect && HeldNames.ContainsByPredicate([Held](const FString& Each) { return Held->Name.Equals(Each, ESearchCase::CaseSensitive); });
-					if (!bIsHeld && Signature.bEntriesHoldMany)
-					{
-						return Fail(Stmt->Loc, FString::Printf(TEXT("A %s's entries hold only %s calls: put conditions on the entry ('entry if (...):'), and anything else before or after the %s."),
-							*Signature.Name, *JoinNames(TEXT("and")), *Signature.Name));
-					}
-					if (!bIsHeld || (!Signature.bEntriesHoldMany && ++Count > 1))
-					{
-						const FString OneOf = JoinNames(TEXT("or"));
-						return Fail(Stmt->Loc, FString::Printf(TEXT("A %s's entries each hold one %s and nothing else, since every entry's %s is run to gather them, whether its condition passed or not. Put anything else inside the %s's block, or before the %s."),
-							*Signature.Name, *OneOf, *OneOf, *OneOf, *Signature.Name));
-					}
+					return Fail(Held ? Held->NameLoc : Entry.Loc, FString::Printf(TEXT("An entry of '%s' is a %s call, but this is %s."),
+						*Signature.Name, *JoinNames(TEXT("or")), Held ? *FString::Printf(TEXT("'%s'"), *Held->Name) : TEXT("something else")));
 				}
 			}
 			return true;
@@ -2487,10 +2502,6 @@ namespace BangoCompilerPrivate
 					continue;
 				}
 				Fn->Blocks[Block].EntryConditions.Add(Entry.Condition.IsValid());
-				if (Entry.bDefault)
-				{
-					Fn->Blocks[Block].DefaultEntry = Number; // worked out at EntryCheckEnd, from the others
-				}
 				if (Entry.Condition)
 				{
 					CurrentLoc = Entry.Loc;
@@ -2509,7 +2520,64 @@ namespace BangoCompilerPrivate
 			CurrentLoc = BlockCall.Loc;
 			Emit(EBangoOp::EntryCheckEnd, Block);
 			Fn->Blocks[Block].CheckEnd = Here();
+
+			// A command that reads its entries' arguments: each entry's are worked out and stored now, once (a re-check
+			// runs only the conditions, up to CheckEnd).
+			const FBangoCallExpr* BlockCallExpr = BlockCall.Call ? BlockCall.Call->As<FBangoCallExpr>() : nullptr;
+			const FBangoCommandSignature* Signature = BlockCallExpr ? Commands.FindCommand(BlockCallExpr->Name) : nullptr;
+			if (Signature && Signature->bReadsEntryArgs)
+			{
+				Number = 0;
+				for (const FBangoEntry& Entry : BlockCall.Entries)
+				{
+					if (Entry.bDisabled)
+					{
+						continue;
+					}
+					if (!CompileEntryCall(Entry, Block, Number, Signature->Name, EEntryArgs::Store))
+					{
+						return false;
+					}
+					++Number;
+				}
+			}
 			return true;
+		}
+
+		/** An entry's command, as one of its block's entries (EntryCallBlock), in the way Mode says. */
+		bool CompileEntryCall(const FBangoEntry& Entry, int32 Block, int32 Number, const FString& BlockName, EEntryArgs Mode)
+		{
+			const FBangoCallStmt* CallStmt = Entry.Body.Num() > 0 ? Entry.Body[0]->As<FBangoCallStmt>() : nullptr;
+			const FBangoCallExpr* CallExpr = CallStmt && CallStmt->Call ? CallStmt->Call->As<FBangoCallExpr>() : nullptr;
+			if (!CallExpr)
+			{
+				return Fail(Entry.Loc, TEXT("An entry is one command call."));
+			}
+			const int32 OldBlock = EntryCallBlock;
+			const int32 OldNumber = EntryCallNumber;
+			const FString OldName = EntryCallBlockName;
+			EntryCallBlock = Block;
+			EntryCallNumber = Number;
+			EntryCallBlockName = BlockName;
+			bool bOk;
+			if (Mode == EEntryArgs::Store)
+			{
+				CurrentStmt = CallStmt;
+				CurrentLoc = CallStmt->Loc;
+				EntryArgsMode = Mode;
+				FExprType Unused;
+				bOk = CompileCall(*CallExpr, false, Unused);
+			}
+			else
+			{
+				EntryArgsMode = Mode;
+				bOk = CompileBlock(Entry.Body); // the call statement, with its node for the debugger
+			}
+			EntryArgsMode = EEntryArgs::None;
+			EntryCallBlock = OldBlock;
+			EntryCallNumber = OldNumber;
+			EntryCallBlockName = OldName;
+			return bOk;
 		}
 
 		/**
@@ -2532,12 +2600,25 @@ namespace BangoCompilerPrivate
 				const int32 Number = Fn->Blocks[Block].EntryAt.Num();
 				Fn->Blocks[Block].EntryAt.Add(Here());
 				CommandBlockIds.Add(BlockParents.Num()); // the block CompileBlock is about to open
-				if (!CompileBlock(Entry.Body))
+				const FBangoCallExpr* BlockCallExpr = BlockCall.Call ? BlockCall.Call->As<FBangoCallExpr>() : nullptr;
+				const FString BlockName = BlockCallExpr ? BlockCallExpr->Name : FString();
+				const FBangoCommandSignature* Signature = Commands.FindCommand(BlockName);
+				if (!CompileEntryCall(Entry, Block, Number, BlockName, Signature && Signature->bReadsEntryArgs ? EEntryArgs::Push : EEntryArgs::None))
 				{
 					return false;
 				}
 				CurrentStmt = &BlockCall;
 				CurrentLoc = Entry.Loc;
+				if (!Entry.GotoLabel.IsEmpty())
+				{
+					// `-> label`: the block closes as at its end (not early), then the jump.
+					CurrentLoc = Entry.GotoLoc;
+					if (!CompileGotoNamed(Entry.GotoLabel, Entry.GotoLoc, &BlockCall, Block))
+					{
+						return false;
+					}
+					CurrentLoc = Entry.Loc;
+				}
 				Emit(EBangoOp::EntryEnd, Block, Number);
 			}
 			PopScope();
@@ -3120,7 +3201,14 @@ namespace BangoCompilerPrivate
 			{
 				return Fail(Goto.NameLoc, TEXT("This goto doesn't say which label to jump to. Fill it in."));
 			}
+			return CompileGotoNamed(Goto.Name, Goto.Loc, &Goto, -1);
+		}
+
+		/** A jump to a label, resolved at the end (ResolveGotos). NormalCloseBlock: see FGotoFixup. */
+		bool CompileGotoNamed(const FString& Name, const FBangoSourceLocation& Loc, const FBangoStmt* Stmt, int32 NormalCloseBlock)
+		{
 			FGotoFixup Fixup;
+			Fixup.NormalCloseBlock = NormalCloseBlock;
 			// Which of the block commands' blocks it leaves isn't known until its label is: room for each one's close.
 			for (int32 i = OpenBlocks.Num() - 1; i >= GetOpenBlockBase(); --i)
 			{
@@ -3131,10 +3219,10 @@ namespace BangoCompilerPrivate
 				Fixup.Closes.Add(Close);
 			}
 			Fixup.Instruction = Emit(EBangoOp::Jump);
-			Fixup.Name = Goto.Name;
+			Fixup.Name = Name;
 			Fixup.BlockId = Scopes.Last().BlockId;
-			Fixup.Loc = Goto.Loc;
-			Fixup.Stmt = &Goto;
+			Fixup.Loc = Loc;
+			Fixup.Stmt = Stmt;
 			Fixup.SlotsInScope = GetSlotsInScope();
 			Gotos.Add(Fixup);
 			return true;
@@ -4283,6 +4371,9 @@ namespace BangoCompilerPrivate
 			// The call that opens a block command's block (CompileBlockCall): this one, not a call among its arguments.
 			const int32 Opening = OpeningBlock;
 			OpeningBlock = -1;
+			// An entry's command, storing or using its stored arguments: this one, likewise.
+			const EEntryArgs ArgsMode = EntryArgsMode;
+			EntryArgsMode = EEntryArgs::None;
 			if (Call.bReflect)
 			{
 				return CompileReflectedCall(Call, bValueNeeded, OutType);
@@ -4339,13 +4430,36 @@ namespace BangoCompilerPrivate
 			{
 				return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' needs a target: %s"), *Call.Name, *Signature->ToString()));
 			}
+			if (Call.bEntryId && !bInferring)
+			{
+				if (Signature->bBlock)
+				{
+					return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' takes a block, so it can't be an entry's command: an entry is one command and nothing else."), *Call.Name));
+				}
+				if (Signature->Params.Num() == 0 || Signature->Params[0].Type != FBangoType::Int())
+				{
+					return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' can't be an entry's command: an entry's command takes the entry's ID as its first parameter, an int, and '%s' doesn't. %s"),
+						*Call.Name, *Call.Name, *Signature->ToString()));
+				}
+			}
+			if (!Signature->EntryOnlyOf.IsEmpty() && !bInferring
+				&& !(Call.bEntryId && Signature->EntryOnlyOf.ContainsByPredicate([this](const FString& Each) { return Each.Equals(EntryCallBlockName, ESearchCase::CaseSensitive); })))
+			{
+				FString Blocks;
+				for (int32 Index = 0; Index < Signature->EntryOnlyOf.Num(); ++Index)
+				{
+					Blocks += Index == 0 ? TEXT("") : Index + 1 == Signature->EntryOnlyOf.Num() ? TEXT(" or ") : TEXT(", ");
+					Blocks += Signature->EntryOnlyOf[Index];
+				}
+				return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' is only for an entry of %s, like '01 ID:000056 guybrush %s(...);' in its block."), *Call.Name, *Blocks, *Call.Name));
+			}
 			// A command with a block, and the commands that belong to a block.
 			if (Signature->bBlock && Opening < 0 && !bInferring)
 			{
 				return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' takes a block of statements: write '%s(...)' with a '{ ... }' block after it, not a ';'."), *Call.Name, *Call.Name));
 			}
 			int32 CallBlock = Opening;
-			if (!Signature->InsideOf.IsEmpty() && !bInferring)
+			if (!Signature->InsideOf.IsEmpty() && !bInferring && ArgsMode != EEntryArgs::Store)
 			{
 				const bool bDirectlyInside = OpenBlocks.Num() > GetOpenBlockBase() && OpenBlocks.Last().Name == Signature->InsideOf;
 				if (!bDirectlyInside && Signature->bInsideOptional)
@@ -4383,7 +4497,20 @@ namespace BangoCompilerPrivate
 			const int32 Required = Signature->GetNumRequiredParams();
 			if (Call.Args.Num() < Required || (!Signature->bVariadic && Call.Args.Num() > Signature->Params.Num()))
 			{
+				if (Call.bEntryId)
+				{
+					return Fail(Call.NameLoc, FString::Printf(TEXT("Wrong number of arguments for '%s' (%d given, after the entry's ID, which it gets first): %s"), *Call.Name, Call.Args.Num() - 1, *Signature->ToString()));
+				}
 				return Fail(Call.NameLoc, FString::Printf(TEXT("Wrong number of arguments for '%s' (%d given): %s"), *Call.Name, Call.Args.Num(), *Signature->ToString()));
+			}
+			if (ArgsMode == EEntryArgs::Push)
+			{
+				// Its target and arguments were worked out and checked when the block opened (Store, below).
+				CurrentLoc = Call.Loc;
+				Emit(EBangoOp::EntryArgsPush, EntryCallBlock, EntryCallNumber);
+				const int32 PushFlags = Signature->bPure ? Bango::CallIsPure : 0;
+				Emit(EBangoOp::CallCommand, AddName(Call.Name), Call.Args.Num(), (Call.Target ? Bango::CallHasTarget : 0) | PushFlags | ((CallBlock + 1) << Bango::CallBlockShift));
+				return FinishCall(Call, Signature->bReturnsValue, Signature->ReturnType, bValueNeeded, OutType);
 			}
 			if (!CheckPlaceholders(Call, *Signature))
 			{
@@ -4488,6 +4615,35 @@ namespace BangoCompilerPrivate
 				}
 			}
 
+			if (ArgsMode == EEntryArgs::Store)
+			{
+				// Stored when the block opens, for the block command to read (ReadsEntryArgs), and for the entry's own call.
+				if (Signature->TypeParams.Num() > 0 || Call.Args.Num() > Signature->Params.Num())
+				{
+					return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' can't be an entry's command here: its block reads its entries' arguments, so they must each have a type of their own, and '%s' takes values of any type."),
+						*Call.Name, *Call.Name));
+				}
+				FBangoBlockInfo& Info = Fn->Blocks[EntryCallBlock];
+				const int32 OldLoopNode = LoopNodeForSlots;
+				LoopNodeForSlots = -2;
+				int32 First = -1;
+				if (Call.Target)
+				{
+					First = AllocSlot(Signature->TargetType, TEXT("(entry target)"));
+				}
+				for (int32 Index = 0; Index < Call.Args.Num(); ++Index)
+				{
+					const int32 Slot = AllocSlot(Signature->Params[Index].Type, FString::Printf(TEXT("(entry argument %d)"), Index));
+					First = First < 0 ? Slot : First;
+				}
+				LoopNodeForSlots = OldLoopNode;
+				Info.EntryArgFirst[EntryCallNumber] = First;
+				Info.EntryArgNum[EntryCallNumber] = Call.Args.Num() + (Call.Target ? 1 : 0);
+				CurrentLoc = Call.Loc;
+				Emit(EBangoOp::EntryArgs, EntryCallBlock, EntryCallNumber);
+				OutType = FExprType::MakeVoid();
+				return true;
+			}
 			if (Opening >= 0 && EntriesToCheck && !bInferring)
 			{
 				// A block with entries: their conditions are worked out after the arguments, before the call.

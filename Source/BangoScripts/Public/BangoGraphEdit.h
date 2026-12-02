@@ -209,6 +209,8 @@ struct BANGOSCRIPTS_API FBangoEntryHold
 {
 	/** The commands an entry holds calls of (FBangoCommandSignature::EntriesHoldCommands). */
 	TArray<FString> Commands;
+	/** An entry may hold a call of any command (a command with entries that doesn't say which: Commands is empty). */
+	bool bAnyCommand = false;
 	/** Any number of their calls (bEntriesHoldMany); else one, or none. */
 	bool bMany = false;
 	/** The default holds anything (bDefaultHoldsAnything): it's never drawn in its row. */
@@ -278,4 +280,11 @@ namespace Bango
 	 */
 	BANGOSCRIPTS_API bool ValidateEntryStatement(const FString& Statement, const FBangoEntryHold& Hold, FBangoGraphNode& OutNode, FString& OutError,
 		const IBangoCommandLookup* Commands = nullptr);
+
+	/**
+	 * The entry IDs written in a script's text (`01 ID:000056 ...`, disabled or in a disconnected chain too), with the
+	 * line each is on (from 1), in order. Read from the text alone, so it works on a script that doesn't compile: for
+	 * finding IDs used across the project (the next free one, and repeats).
+	 */
+	BANGOSCRIPTS_API void FindEntryIds(const FString& Text, TArray<int32>& OutIds, TArray<int32>* OutLines = nullptr);
 }

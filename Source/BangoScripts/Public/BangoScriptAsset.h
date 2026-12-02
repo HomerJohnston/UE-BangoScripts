@@ -41,4 +41,32 @@ public:
 	UPROPERTY(AssetRegistrySearchable)
 	FString SourceFileHash;
 #endif
+
+#if WITH_EDITOR
+	/** The asset registry tag with the entry IDs in its text (EntryIdsTag: "56,123457,..."), for finding them across the project unloaded. */
+	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
+	static const FName EntryIdsTag;
+#endif
 };
+
+#if WITH_EDITOR
+/** Where an entry ID is used (Bango::CollectProjectEntryIds). */
+struct FBangoEntryIdUse
+{
+	int32 Id = 0;
+	/** The script's name (its asset path, as UBangoScriptAsset::GetScriptName). */
+	FString Script;
+	/** Its line, from 1; 0 if it was read from the asset's tag (an asset that isn't loaded). */
+	int32 Line = 0;
+};
+
+namespace Bango
+{
+	/**
+	 * Every entry ID in the project's Bango Script assets (spec section 7, Commands with entries: IDs are meant to be
+	 * unique across the project): a loaded asset's from its text as it is; any other's from its asset registry tag,
+	 * as of its last save. Inline scripts aren't included.
+	 */
+	BANGOSCRIPTS_API void CollectProjectEntryIds(TArray<FBangoEntryIdUse>& OutUses);
+}
+#endif

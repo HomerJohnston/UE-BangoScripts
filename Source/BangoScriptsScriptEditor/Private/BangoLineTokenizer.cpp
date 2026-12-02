@@ -28,7 +28,7 @@ namespace BangoLineTokenizerPrivate
 		return false;
 	}
 
-	static const TCHAR* const FlowKeywords[]   = { TEXT("if"), TEXT("else"), TEXT("while"), TEXT("for"), TEXT("forEach"), TEXT("in"), TEXT("sequence"), TEXT("next"), TEXT("entry"), TEXT("spawn"), TEXT("waitUntil"), TEXT("switch"), TEXT("case"), TEXT("default") };
+	static const TCHAR* const FlowKeywords[]   = { TEXT("if"), TEXT("else"), TEXT("while"), TEXT("for"), TEXT("forEach"), TEXT("in"), TEXT("sequence"), TEXT("next"), TEXT("spawn"), TEXT("waitUntil"), TEXT("switch"), TEXT("case"), TEXT("default") };
 	static const TCHAR* const JumpKeywords[]   = { TEXT("return"), TEXT("break"), TEXT("continue") };
 	static const TCHAR* const LabelKeywords[]  = { TEXT("label"), TEXT("goto") };
 	static const TCHAR* const DeclKeywords[]   = { TEXT("global"), TEXT("scriptVar"), TEXT("persistent"), TEXT("function") };
@@ -39,6 +39,7 @@ namespace BangoLineTokenizerPrivate
 	static const TCHAR* const PlayerWord[]     = { TEXT("player"), TEXT("self") }; // the first local player's pawn, and the script's owner: entities, coloured like @john
 	static const TCHAR* const OtherKeywords[]  = { TEXT("isNil"), TEXT("call") }; // keywords that aren't flow control: coloured like it
 	static const TCHAR* const VectorParts[]    = { TEXT("x"), TEXT("y"), TEXT("z") };
+	static const TCHAR* const EntryFlags[]     = { TEXT("once"), TEXT("showOnce"), TEXT("fallback") }; // an entry line's <once> ... (spec section 7)
 
 	// Localized-text macros and the role of each string argument, by position. The notes are last and may be left
 	// out, so the roles by position are the same either way.
@@ -290,6 +291,7 @@ namespace BangoLineTokenizerPrivate
 			else if (IsOneOf(Line, Start, WordLen, NilWord))        { Kind = EBangoSyntaxKind::Nil; }
 			else if (IsOneOf(Line, Start, WordLen, PlayerWord))     { Kind = EBangoSyntaxKind::Entity; }
 			else if (IsOneOf(Line, Start, WordLen, OtherKeywords))  { Kind = EBangoSyntaxKind::Keyword; }
+			else if (WordLen == 2 && Line[Start] == TEXT('I') && Line[Start + 1] == TEXT('D') && IsFollowedByColon()) { Kind = EBangoSyntaxKind::Keyword; } // an entry's `ID:`
 			else if (IsFollowedByOpenParen())                       { Kind = EBangoSyntaxKind::Call; }
 			// A name is the graph's local, parameter or loop variable if it has one, and otherwise a global. One line
 			// can't tell, so it's a global here; FBangoScriptNames, which reads the whole file, tells them apart.
@@ -307,6 +309,16 @@ namespace BangoLineTokenizerPrivate
 				--I;
 			}
 			return I >= 0 && Line[I] == TEXT(')');
+		}
+
+		bool IsFollowedByColon() const
+		{
+			int32 I = Pos;
+			while (I < Len && IsSpace(Line[I]))
+			{
+				++I;
+			}
+			return At(I) == TEXT(':');
 		}
 
 		bool IsFollowedByOpenParen() const
@@ -500,6 +512,39 @@ namespace BangoLineTokenizerPrivate
 		{
 			const TCHAR C = Line[Pos];
 			const TCHAR N = At(Pos + 1);
+
+			// An entry line's `-> label` (a keyword, then the label's name) and its flags, `<once>`, as one keyword each.
+			if (C == TEXT('-') && N == TEXT('>'))
+			{
+				Emit(EBangoSyntaxKind::LabelKeyword, Pos, 2);
+				Pos += 2;
+				bExpectLabelName = true;
+				return;
+			}
+			if (C == TEXT('<'))
+			{
+				int32 I = Pos + 1;
+				while (I < Len && IsSpace(Line[I]))
+				{
+					++I;
+				}
+				const int32 WordStart = I;
+				while (I < Len && IsIdentChar(Line[I]))
+				{
+					++I;
+				}
+				const int32 WordLen = I - WordStart;
+				while (I < Len && IsSpace(Line[I]))
+				{
+					++I;
+				}
+				if (WordLen > 0 && At(I) == TEXT('>') && IsOneOf(Line, WordStart, WordLen, EntryFlags))
+				{
+					Emit(EBangoSyntaxKind::Keyword, Pos, I + 1 - Pos);
+					Pos = I + 1;
+					return;
+				}
+			}
 
 			// Track the arguments of a localized-text macro.
 			if (C == TEXT('('))

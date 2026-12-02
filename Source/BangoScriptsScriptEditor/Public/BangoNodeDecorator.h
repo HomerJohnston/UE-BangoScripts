@@ -5,6 +5,7 @@
 
 class SWidget;
 class UEdGraphNode;
+struct FBangoCommandSignature;
 struct FBangoNodeLayout;
 
 /**
@@ -119,6 +120,23 @@ struct FBangoNodeDecoratorContext
 	TArray<FString> EntryConditions;
 	/** Whether each entry is disabled. */
 	TArray<bool> EntryDisabled;
+	/**
+	 * Each entry's slot number, ID (`ID:number`), `-> label` (empty for none) and flags (Bango::GraphEntryOnce,
+	 * GraphEntryShowOnce and GraphEntryFallback, in BangoGraph.h). One per entry.
+	 */
+	TArray<int32> EntrySlots;
+	TArray<int32> EntryIds;
+	TArray<FString> EntryGotos;
+	TArray<uint8> EntryFlags;
+	/**
+	 * Sets entry Entry's slot number (the entries' slots must still go up, a fallback's last), its `->` label (empty
+	 * for none; a name), or turns one of its flags on or off (turning <once> or <showOnce> on turns the other off; a
+	 * fallback must be in the last slot, with only fallbacks), each one undoable change, and draws the node again.
+	 * False, with why, if it's refused.
+	 */
+	TFunction<bool(int32 Entry, int32 Slot, FString& OutError)> SetEntrySlot;
+	TFunction<bool(int32 Entry, const FString& Label, FString& OutError)> SetEntryGoto;
+	TFunction<bool(int32 Entry, uint8 Flag, bool bOn, FString& OutError)> SetEntryFlag;
 	/** The `default:` entry (the last; its condition is empty), which passes when none of the others does, or -1. */
 	int32 DefaultEntry = -1;
 	/**
@@ -317,4 +335,9 @@ namespace Bango
 	BANGOSCRIPTSSCRIPTEDITOR_API void UnregisterNodeDecorator(const FString& CommandName);
 	/** CommandName's decorator, or null. */
 	BANGOSCRIPTSSCRIPTEDITOR_API TSharedPtr<IBangoNodeDecorator> FindNodeDecorator(const FString& CommandName);
+	/**
+	 * CommandName's decorator; or, for a command with entries (Signature) that has none, BangoScripts' own, which draws
+	 * its slot entries' rows (spec section 7, Commands with entries). Null for any other command without one.
+	 */
+	BANGOSCRIPTSSCRIPTEDITOR_API TSharedPtr<IBangoNodeDecorator> FindNodeDecoratorFor(const FString& CommandName, const FBangoCommandSignature* Signature);
 }

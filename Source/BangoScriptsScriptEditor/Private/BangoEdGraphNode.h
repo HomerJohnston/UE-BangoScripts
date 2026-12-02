@@ -174,9 +174,29 @@ public:
 	UPROPERTY()
 	TArray<bool> EntryDisabled;
 
-	/** With bEntries: the last entry is `default:` (no condition), which passes when none of the others does. */
+	/** Unused since slot entries (spec v0.156): the language has no `default:` entry. Always false; goes in stage 2. */
 	UPROPERTY()
 	bool bEntryDefault = false;
+
+	/**
+	 * With bEntries: each entry's slot number, ID (`ID:number`), `-> label` (empty for none) and flags
+	 * (Bango::GraphEntryOnce, ...). One per entry. A slot stays with its row's place when rows move.
+	 */
+	UPROPERTY()
+	TArray<int32> EntrySlots;
+	UPROPERTY()
+	TArray<int32> EntryIds;
+	UPROPERTY()
+	TArray<FString> EntryGotos;
+	UPROPERTY()
+	TArray<uint8> EntryFlags;
+	/** An entry's command drawn as a node (FBangoGraphNode::bEntryCommand): laid out without the ID its entry line gives it. */
+	UPROPERTY()
+	bool bEntryCommand = false;
+	/** Makes EntrySlots, EntryIds, EntryGotos and EntryFlags one per entry: an added one gets the next slot after the one before it and a new ID. */
+	void SyncEntryData();
+	/** An entry ID no entry of this graph's nodes has (the next after the highest). */
+	int32 MakeNewEntryId() const;
 
 	/**
 	 * With bEntries: one per entry. An entry drawn in its row has its statements here (they aren't nodes), its own
@@ -354,6 +374,12 @@ public:
 	void RemoveSwitchCase(int32 Case);
 	/** Sets a case's values (see Bango::ValidateCaseValues; empty is allowed while it's being filled in) as an undoable edit. */
 	bool SetCaseValues(int32 Case, const FString& Values, FString& OutError);
+	/** Slot entries (FBangoNodeDecoratorContext::SetEntrySlot, SetEntryGoto, SetEntryFlag): each one undoable change; false, with why, if refused. */
+	bool SetEntrySlot(int32 Entry, int32 Slot, FString& OutError);
+	bool SetEntryGoto(int32 Entry, const FString& Label, FString& OutError);
+	bool SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString& OutError);
+	/** Whether entries with these slots and flags are in a right order: slots going up, fallbacks last in a slot of their own. */
+	static bool CheckEntryOrder(const TArray<int32>& Slots, const TArray<uint8>& Flags, FString& OutError);
 	/** The case (or entry) an output pin is for, or INDEX_NONE (Default, Then, the input, or neither kind of node). */
 	int32 GetCaseOfPin(const UEdGraphPin* Pin) const;
 

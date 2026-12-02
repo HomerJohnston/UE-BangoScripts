@@ -218,12 +218,17 @@ namespace BangoDumpPrivate
 			const FBangoBlockCallStmt& S = *Stmt.As<FBangoBlockCallStmt>();
 			if (S.bEntries)
 			{
-				// (block call (entries (entry cond (...)) (entry (...)) (disabled entry ...) (default (...))))
+				// (block call (entries (entry 1 #56 (...) -> label if cond <once>) (disabled entry ...)))
 				FString Entries;
 				for (const FBangoEntry& Entry : S.Entries)
 				{
-					Entries += FString::Printf(TEXT(" (%s%s%s %s)"), Entry.bDisabled ? TEXT("disabled ") : TEXT(""), Entry.bDefault ? TEXT("default") : TEXT("entry"),
-						Entry.Condition ? *(TEXT(" ") + Bango::DumpExpr(*Entry.Condition)) : TEXT(""), *DumpBlock(Entry.Body));
+					FString Flags;
+					Flags += Entry.bOnce ? TEXT(" <once>") : TEXT("");
+					Flags += Entry.bShowOnce ? TEXT(" <showOnce>") : TEXT("");
+					Flags += Entry.bFallback ? TEXT(" <fallback>") : TEXT("");
+					Entries += FString::Printf(TEXT(" (%sentry %d #%d %s%s%s%s)"), Entry.bDisabled ? TEXT("disabled ") : TEXT(""), Entry.Slot, Entry.Id, *DumpBlock(Entry.Body),
+						Entry.GotoLabel.IsEmpty() ? TEXT("") : *(TEXT(" -> ") + Entry.GotoLabel),
+						Entry.Condition ? *(TEXT(" if ") + Bango::DumpExpr(*Entry.Condition)) : TEXT(""), *Flags);
 				}
 				return FString::Printf(TEXT("(block %s (entries%s))"), *Bango::DumpExpr(*S.Call), *Entries);
 			}

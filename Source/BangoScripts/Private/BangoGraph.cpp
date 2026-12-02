@@ -14,6 +14,18 @@ bool FBangoGraphNode::operator==(const FBangoGraphNode& Other) const
 		&& Text.Equals(Other.Text, ESearchCase::CaseSensitive) && Comment.Equals(Other.Comment, ESearchCase::CaseSensitive) && Next == Other.Next
 		&& Branches == Other.Branches && bDisabled == Other.bDisabled && CaseValues.Num() == Other.CaseValues.Num()
 		&& bEntries == Other.bEntries && EntryDisabled == Other.EntryDisabled && bEntryDefault == Other.bEntryDefault
+		&& EntrySlots == Other.EntrySlots && EntryIds == Other.EntryIds && EntryFlags == Other.EntryFlags
+		&& EntryGotos.Num() == Other.EntryGotos.Num() && [&]()
+		{
+			for (int32 i = 0; i < EntryGotos.Num(); ++i)
+			{
+				if (!EntryGotos[i].Equals(Other.EntryGotos[i], ESearchCase::CaseSensitive))
+				{
+					return false;
+				}
+			}
+			return true;
+		}()
 		&& [&]()
 		{
 			for (int32 i = 0; i < CaseValues.Num(); ++i)
@@ -342,10 +354,6 @@ namespace Bango
 		}
 		if (Node.Kind == EBangoGraphNodeKind::BlockCall && Node.bEntries)
 		{
-			if (Node.bEntryDefault && Branch == Node.Branches.Num() - 1)
-			{
-				return TEXT("Default");
-			}
 			return FString(TEXT("Entry ")) + FString::FromInt(Branch);
 		}
 		return GetGraphNodeBranchName(Node.Kind, Branch);
@@ -956,20 +964,40 @@ namespace BangoGraphPrivate
 					TArray<int32> Outputs;
 					TArray<FString> Conditions;
 					TArray<bool> Disabled;
+					TArray<int32> Slots;
+					TArray<int32> Ids;
+					TArray<FString> Gotos;
+					TArray<uint8> Flags;
 					for (const FBangoEntry& Entry : BlockCall->Entries)
 					{
 						const int32 LineIndex = Entry.Loc.Line - 1;
 						Conditions.Add(Entry.Condition && Lines.IsValidIndex(LineIndex) && Entry.ConditionEnd > Entry.ConditionBegin
 							? Lines[LineIndex].Mid(Entry.ConditionBegin - 1, Entry.ConditionEnd - Entry.ConditionBegin) : FString());
 						Disabled.Add(Entry.bDisabled);
+						Slots.Add(Entry.Slot);
+						Ids.Add(Entry.Id);
+						Gotos.Add(Entry.GotoLabel);
+						Flags.Add((Entry.bOnce ? Bango::GraphEntryOnce : 0) | (Entry.bShowOnce ? Bango::GraphEntryShowOnce : 0) | (Entry.bFallback ? Bango::GraphEntryFallback : 0));
 						Outputs.Add(BuildChain(Graph, Entry.Body, 0, Targets));
+					}
+					// Each entry's command (its output's node) is laid out without the ID its entry line gives it.
+					for (const int32 Output : Outputs)
+					{
+						if (GraphAt(Graph).Nodes.IsValidIndex(Output))
+						{
+							GraphAt(Graph).Nodes[Output].bEntryCommand = true;
+						}
 					}
 					FBangoGraphNode& Node = GraphAt(Graph).Nodes[Index];
 					Node.bEntries = true;
 					Node.Branches = MoveTemp(Outputs);
 					Node.CaseValues = MoveTemp(Conditions);
 					Node.EntryDisabled = MoveTemp(Disabled);
-					Node.bEntryDefault = BlockCall->Entries.Num() > 0 && BlockCall->Entries.Last().bDefault;
+					Node.bEntryDefault = false;
+					Node.EntrySlots = MoveTemp(Slots);
+					Node.EntryIds = MoveTemp(Ids);
+					Node.EntryGotos = MoveTemp(Gotos);
+					Node.EntryFlags = MoveTemp(Flags);
 				}
 				else
 				{

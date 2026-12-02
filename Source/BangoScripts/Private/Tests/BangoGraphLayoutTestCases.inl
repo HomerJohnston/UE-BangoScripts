@@ -752,4 +752,48 @@ static void BangoRunGraphLayoutScenarios(TArray<FString>& OutFailures)
 			}
 		}
 	}
+
+	// An entry's command (spec section 7, Commands with entries): its ID is on the entry line, so its layout leaves the
+	// first parameter out, and field i is argument i as written. Its own command's node, unwired, has the ID field.
+	{
+		FBangoCommandTable EntryCommands;
+		FString AddError;
+		EntryCommands.Add(FBangoCommandSignature::Make(TEXT("Talk")).Block().Entries(), AddError);
+		EntryCommands.Add(FBangoCommandSignature::Make(TEXT("Say")).Target(FBangoType::String()).Param(TEXT("ID"), FBangoType::Int())
+			.Param(TEXT("Line"), FBangoType::String()).Optional().Param(TEXT("Mood"), FBangoType::String()), AddError);
+		FBangoGraphDocument EntryDoc;
+		FBangoCompileError EntryError;
+		if (!Bango::BuildGraph(TEXT("Talk()\n{\n\t01 ID:000101 \"santa\" Say(\"Ho!\", \"Happy\");\n}\n"), TEXT("entries.bango"), EntryDoc, EntryError))
+		{
+			OutFailures.Add(FString(TEXT("entry command layout: builds: ")) + EntryError.ToString());
+			return;
+		}
+		const FBangoNodeLayoutContext EntryContext = Bango::MakeNodeLayoutContext(EntryDoc, &EntryCommands);
+		const FBangoGraphNode* Command = EntryDoc.Main.Nodes.FindByPredicate([](const FBangoGraphNode& Each) { return Each.bEntryCommand; });
+		if (!Command)
+		{
+			OutFailures.Add(TEXT("entry command layout: the entry's command is marked"));
+			return;
+		}
+		const FBangoNodeLayout Layout = Bango::GetNodeLayout(*Command, false, EntryContext);
+		const bool bRight = Layout.Error.IsEmpty() && Layout.Fields.Num() == 3 && Layout.Fields[1].Label == TEXT("Line") && Layout.Fields[1].Text == TEXT("\"Ho!\"")
+			&& Layout.Fields[2].Label == TEXT("Mood") && Layout.Fields[2].Text == TEXT("\"Happy\"");
+		if (!bRight)
+		{
+			OutFailures.Add(FString(TEXT("entry command layout: without the ID: ")) + BangoDescribeLayout(Layout) + TEXT(" ") + Layout.Error);
+		}
+		FBangoGraphNode Edited = *Command;
+		FString EditError;
+		if (!Bango::SetNodeField(Edited, false, EntryContext, 2, TEXT("\"Sad\""), EditError) || Edited.Text != TEXT("\"santa\" Say(\"Ho!\", \"Sad\")"))
+		{
+			OutFailures.Add(FString::Printf(TEXT("entry command layout: setting the Mood field: %s (%s)"), *Edited.Text, *EditError));
+		}
+		FBangoGraphNode Plain = *Command;
+		Plain.bEntryCommand = false;
+		const FBangoNodeLayout PlainLayout = Bango::GetNodeLayout(Plain, false, EntryContext);
+		if (PlainLayout.Fields.Num() != 4 || PlainLayout.Fields[1].Label != TEXT("ID"))
+		{
+			OutFailures.Add(FString(TEXT("entry command layout: not an entry's, with the ID: ")) + BangoDescribeLayout(PlainLayout));
+		}
+	}
 }

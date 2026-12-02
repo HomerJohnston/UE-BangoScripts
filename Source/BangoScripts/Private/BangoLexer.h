@@ -17,7 +17,7 @@ enum class EBangoTokenKind : uint8
 	EntityLiteral,
 
 	// Keywords
-	KwIf, KwElse, KwWhile, KwFor, KwForEach, KwIn, KwSequence, KwNext, KwEntry, KwSpawn, KwWaitUntil, KwSwitch, KwCase, KwDefault,
+	KwIf, KwElse, KwWhile, KwFor, KwForEach, KwIn, KwSequence, KwNext, KwSpawn, KwWaitUntil, KwSwitch, KwCase, KwDefault,
 	KwBreak, KwContinue, KwReturn, KwLabel, KwGoto,
 	KwFunction, KwGlobal, KwScriptVar, KwPersistent, KwTrue, KwFalse, KwNil,
 	KwBool, KwInt, KwDouble, KwString, KwEntity, KwText, KwVector2, KwVector3, KwVoid,
@@ -35,6 +35,13 @@ enum class EBangoTokenKind : uint8
 	LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semicolon, Comma, Colon,
 	/** `.` before a vector part: `_pos.x` */
 	Dot,
+	/** `->` on an entry line: where the script goes after the entry (`-> say_hello`). */
+	Arrow,
+	/**
+	 * An entry line's flag, `<once>`: its '<' and '>'. The lexer makes Less and Greater; the parser changes those
+	 * that end an entry line (ParseEntry), so they aren't read as less-than and greater-than.
+	 */
+	EntryFlagOpen, EntryFlagClose,
 
 	// Operators
 	Plus, Minus, Star, Slash, Percent, Bang,

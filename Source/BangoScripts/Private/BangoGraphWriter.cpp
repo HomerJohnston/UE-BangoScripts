@@ -289,13 +289,23 @@ namespace BangoGraphWriterPrivate
 				}
 				if (Node.Kind == EBangoGraphNodeKind::BlockCall && Node.bEntries)
 				{
-					if (Node.Branches.Num() != Node.CaseValues.Num() || Node.EntryDisabled.Num() != Node.CaseValues.Num())
+					const int32 NumEntries = Node.CaseValues.Num();
+					if (Node.Branches.Num() != NumEntries || Node.EntryDisabled.Num() != NumEntries || Node.EntrySlots.Num() != NumEntries
+						|| Node.EntryIds.Num() != NumEntries || Node.EntryGotos.Num() != NumEntries || Node.EntryFlags.Num() != NumEntries)
 					{
-						return Fail(FString::Printf(TEXT("In %s, %s has %d outputs for %d entries: one per entry."), *GraphName, *NodeName(Node), Node.Branches.Num(), Node.CaseValues.Num()));
+						return Fail(FString::Printf(TEXT("In %s, %s has %d outputs for %d entries: one per entry, with a slot, an ID, a jump and flags each."), *GraphName, *NodeName(Node), Node.Branches.Num(), NumEntries));
 					}
-					if (Node.bEntryDefault && (Node.CaseValues.Num() == 0 || !Node.CaseValues.Last().TrimStartAndEnd().IsEmpty()))
+					for (int32 Entry = 0; Entry < NumEntries; ++Entry)
 					{
-						return Fail(FString::Printf(TEXT("In %s, %s has a default entry with a condition: the default (the last entry) has none."), *GraphName, *NodeName(Node)));
+						const int32 Command = Node.Branches[Entry];
+						if (Command != INDEX_NONE && (!Graph.Nodes.IsValidIndex(Command) || Graph.Nodes[Command].Kind != EBangoGraphNodeKind::Call || Graph.Nodes[Command].Next != INDEX_NONE))
+						{
+							return Fail(FString::Printf(TEXT("In %s, entry %d of %s isn't one command: an entry's output is wired to a single command node, and nothing after it."), *GraphName, Entry, *NodeName(Node)));
+						}
+						if (HasLineBreak(Node.EntryGotos[Entry]))
+						{
+							return Fail(FString::Printf(TEXT("In %s, an entry's '->' label of %s has a line break."), *GraphName, *NodeName(Node)));
+						}
 					}
 					for (const FString& Condition : Node.CaseValues)
 					{
@@ -675,23 +685,39 @@ namespace BangoGraphWriterPrivate
 					Deeper(EntryIndent, EntryDetached);
 					for (int32 Branch = 0; Branch < Node.Branches.Num(); ++Branch)
 					{
+						// `01 ID:000056 guybrush Say("Hi.") -> label if (condition) <once>;`: its command is its output's node,
+						// on the entry's line (an entry line has no metadata of its own).
 						const bool bEntryDisabled = Node.EntryDisabled.IsValidIndex(Branch) && Node.EntryDisabled[Branch];
-						if (bEntryDisabled)
-						{
-							AddCode(EntryIndent, EntryDetached, TEXT("/*"), nullptr);
-						}
 						const FString Condition = Node.CaseValues.IsValidIndex(Branch) ? Node.CaseValues[Branch].TrimStartAndEnd() : FString();
-						const bool bDefault = Node.bEntryDefault && Branch == Node.Branches.Num() - 1;
-						AddCode(EntryIndent, EntryDetached, bDefault ? FString(TEXT("default:")) : Condition.IsEmpty() ? FString(TEXT("entry:")) : FString(TEXT("entry if (")) + Condition + TEXT("):"), nullptr);
-						if (!WriteBlock(Graph, Node.Branches[Branch], EntryIndent, EntryDetached, Depth + 1))
+						// (An entry with no command yet is written without one: it doesn't compile, but reads.)
+						const int32 CommandIndex = Node.Branches[Branch];
+						static const FBangoGraphNode NoCommand;
+						const FBangoGraphNode& Command = CommandIndex != INDEX_NONE ? Graph.Nodes[CommandIndex] : NoCommand;
+						if (CommandIndex != INDEX_NONE)
 						{
-							return false;
+							Written[CommandIndex] = true;
 						}
-						AddCode(EntryIndent, EntryDetached, TEXT("}"), nullptr);
+						FString CommandText = Command.Text.TrimStartAndEnd();
+						if (CommandText.EndsWith(TEXT(";")))
+						{
+							CommandText.LeftChopInline(1);
+						}
+						const uint8 Flags = Node.EntryFlags[Branch];
+						const FString Goto = Node.EntryGotos[Branch].TrimStartAndEnd();
+						FString Line = FString::Printf(TEXT("%02d ID:%06d"), Node.EntrySlots[Branch], Node.EntryIds[Branch]);
+						Line += CommandText.IsEmpty() ? FString() : TEXT(" ") + CommandText;
+						Line += Goto.IsEmpty() ? FString() : TEXT(" -> ") + Goto;
+						Line += Condition.IsEmpty() ? FString() : TEXT(" if (") + Condition + TEXT(")");
+						Line += (Flags & Bango::GraphEntryOnce) ? TEXT(" <once>") : TEXT("");
+						Line += (Flags & Bango::GraphEntryShowOnce) ? TEXT(" <showOnce>") : TEXT("");
+						Line += (Flags & Bango::GraphEntryFallback) ? TEXT(" <fallback>") : TEXT("");
+						Line += TEXT(";");
 						if (bEntryDisabled)
 						{
-							AddCode(EntryIndent, EntryDetached, TEXT("*/"), nullptr);
+							Line = TEXT("/* ") + Line + TEXT(" */");
 						}
+						AddComment(Command.Comment, EntryIndent, EntryDetached);
+						AddCode(EntryIndent, EntryDetached, Line, CommandIndex != INDEX_NONE ? &Command : nullptr); // the line is the command's node
 					}
 					AddCode(Indent, Detached, TEXT("}"), nullptr);
 					return true;

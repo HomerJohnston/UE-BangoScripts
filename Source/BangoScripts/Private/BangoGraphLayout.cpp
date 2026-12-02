@@ -399,7 +399,20 @@ namespace BangoGraphLayoutPrivate
 		}
 
 		FCallee Callee;
-		if (!FindCallee(Call->Name, Context, Callee))
+		const bool bFound = FindCallee(Call->Name, Context, Callee);
+		if (bFound && Node.bEntryCommand && Callee.ParamNames.Num() > 0)
+		{
+			// An entry's command: the entry line gives its ID, the first parameter, so the text starts at the second.
+			Callee.ParamNames.RemoveAt(0);
+			Callee.ParamHints.RemoveAt(0);
+			if (Callee.ParamDescriptions.Num() > 0)
+			{
+				Callee.ParamDescriptions.RemoveAt(0);
+			}
+			Callee.NumRequired = FMath::Max(Callee.NumRequired - 1, 0);
+			Callee.PlaceholderParam = Callee.PlaceholderParam > 0 ? Callee.PlaceholderParam - 1 : INDEX_NONE;
+		}
+		if (!bFound)
 		{
 			Out.Style = EBangoNodeStyle::Generic;
 			Out.Title = Call->Name;

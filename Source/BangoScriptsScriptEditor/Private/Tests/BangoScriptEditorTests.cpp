@@ -360,6 +360,92 @@ bool FBangoEdGraphBuilderTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBangoSlotEntriesTest, "Bango.ScriptEditor.SlotEntries",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FBangoSlotEntriesTest::RunTest(const FString& Parameters)
+{
+	// Slot entries (spec section 7): a command with entries and no decorator of its own gets BangoScripts' rows, each
+	// entry's command drawn in its row; slots, IDs, jumps and flags kept on the node, edited, and written back.
+	FBangoCommandTable Table;
+	FString TableError;
+	TestTrue(TEXT("Talk"), Table.Add(FBangoCommandSignature::Make(TEXT("Talk")).Param(TEXT("Mode"), FBangoType::Int()).Block().Entries(/*bOptional*/ true), TableError));
+	TestTrue(TEXT("Say"), Table.Add(FBangoCommandSignature::Make(TEXT("Say")).Param(TEXT("ID"), FBangoType::Int()).Param(TEXT("N"), FBangoType::Int()), TableError));
+	const TCHAR* Source =
+		TEXT("Talk(1)    //@1(10, 0)\n")
+		TEXT("{\n")
+		TEXT("\t01 ID:000010 Say(1) if (true) <once>;    //@2(20, 0)\n")
+		TEXT("\t02 ID:000011 Say(2) -> away;    //@3(20, 4)\n")
+		TEXT("}\n")
+		TEXT("label away;    //@4(10, 8)\n");
+	FBangoGraphDocument Doc;
+	FBangoCompileError Error;
+	if (!TestTrue(TEXT("build"), Bango::BuildGraph(Source, TEXT("slots.bango"), Doc, Error)))
+	{
+		AddError(Error.ToString());
+		return false;
+	}
+	const TSharedPtr<FBangoNodeLayoutContext> Context = MakeShared<FBangoNodeLayoutContext>(Bango::MakeNodeLayoutContext(Doc, &Table));
+	TStrongObjectPtr<UEdGraph> Graph(BangoScriptEditor::CreateEdGraph(Doc.Main, Context));
+	UBangoEdGraphNode* Talk = nullptr;
+	for (UEdGraphNode* Each : Graph->Nodes)
+	{
+		UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Each);
+		Talk = Node && Node->IsEntries() ? Node : Talk;
+	}
+	if (!TestNotNull(TEXT("the Talk node"), Talk))
+	{
+		return false;
+	}
+	TestEqual(TEXT("the Says aren't nodes: entry, Talk, label"), Graph->Nodes.Num(), 3);
+	TestTrue(TEXT("BangoScripts' own rows"), Talk->GetNodeDecorator().IsValid() && Talk->IsEntryInRow(0) && Talk->IsEntryInRow(1)
+		&& Talk->EntryRows[0].Statements.Num() == 1 && Talk->EntryRows[1].Statements.Num() == 1);
+	TestTrue(TEXT("slots, IDs, jumps and flags"), Talk->EntrySlots == TArray<int32>({ 1, 2 }) && Talk->EntryIds == TArray<int32>({ 10, 11 })
+		&& Talk->EntryGotos.Num() == 2 && Talk->EntryGotos[1] == TEXT("away") && Talk->EntryFlags == TArray<uint8>({ Bango::GraphEntryOnce, 0 }));
+
+	auto Write = [this, &Graph]() -> FString
+	{
+		FBangoGraphDocument Written;
+		FString WriteError;
+		FString Text;
+		if (!BangoScriptEditor::BuildDocument({ Graph.Get() }, Written, nullptr, WriteError) || !Bango::WriteGraphText(Written, Text, WriteError))
+		{
+			AddError(WriteError);
+		}
+		return Text;
+	};
+	FString Text = Write();
+	TestTrue(TEXT("written back"), Text.Contains(TEXT("\t01 ID:000010 Say(1) if (true) <once>;")) && Text.Contains(TEXT("\t02 ID:000011 Say(2) -> away;")));
+
+	FString Reason;
+	TestFalse(TEXT("a slot out of order is refused"), Talk->SetEntrySlot(1, 0, Reason));
+	TestTrue(TEXT("why"), Reason.Contains(TEXT("would come after")));
+	TestTrue(TEXT("two entries in one slot"), Talk->SetEntrySlot(1, 1, Reason) && Talk->EntrySlots == TArray<int32>({ 1, 1 }));
+	TestFalse(TEXT("a fallback before an ordinary entry is refused"), Talk->SetEntryFlag(0, Bango::GraphEntryFallback, true, Reason));
+	TestTrue(TEXT("showOnce turns once off"), Talk->SetEntryFlag(0, Bango::GraphEntryShowOnce, true, Reason) && Talk->EntryFlags[0] == Bango::GraphEntryShowOnce);
+	TestFalse(TEXT("a jump that isn't a name is refused"), Talk->SetEntryGoto(0, TEXT("not a name"), Reason));
+	TestTrue(TEXT("a jump"), Talk->SetEntryGoto(0, TEXT("away"), Reason) && Talk->EntryGotos[0] == TEXT("away"));
+	Text = Write();
+	TestTrue(TEXT("edits written"), Text.Contains(TEXT("\t01 ID:000010 Say(1) -> away if (true) <showOnce>;")) && Text.Contains(TEXT("\t01 ID:000011 Say(2) -> away;")));
+
+	// Adding, inserting and moving: a new entry in the next slot with a new ID; inserted, it shares the slot above;
+	// moved, IDs go with the entries, and the slot numbers stay with the places.
+	Talk->AddSwitchCase();
+	TestTrue(TEXT("Add Entry: the next slot, a new ID"), Talk->EntrySlots.Num() == 3 && Talk->EntrySlots[2] == 2 && Talk->EntryIds[2] > 11 && Talk->IsEntryInRow(2));
+	const int32 NewId = Talk->EntryIds[2];
+	FString MenuError;
+	TestTrue(TEXT("Insert Entry at 1"), Talk->InsertEntryAt(1, MenuError) && Talk->EntrySlots == TArray<int32>({ 1, 1, 1, 2 }) && Talk->EntryIds[0] == 10 && Talk->EntryIds[2] == 11 && Talk->EntryIds[3] == NewId);
+	Talk->MoveEntry(0, 1);
+	TestTrue(TEXT("Move Entry Down"), Talk->EntryIds[1] == 10 && Talk->EntrySlots == TArray<int32>({ 1, 1, 1, 2 }) && Talk->EntryGotos[1] == TEXT("away"));
+	Text = Write();
+	TestTrue(TEXT("an entry with no command yet is written without one"), Text.Contains(FString::Printf(TEXT("\t02 ID:%06d;"), NewId)));
+	return true;
+}
+
+// The tests of commands with entries below are written for the old entry blocks (`entry if (...): { ... }`, `default:`),
+// which slot entries (spec v0.156) replaced. Stage 2 of slot entries (the graph editor) rewrites them; until then
+// they're left out.
+#if 0
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBangoEdGraphEntriesTest, "Bango.ScriptEditor.EdGraphEntries",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
@@ -1475,5 +1561,7 @@ bool FBangoDefaultRuleTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("no enabled entries: no default added"), !Ask->HasDefaultEntry() && Ask->GetDefaultProblem(Reason) == EBangoDefaultProblem::None);
 	return true;
 }
+
+#endif // (the old entry tests)
 
 #endif

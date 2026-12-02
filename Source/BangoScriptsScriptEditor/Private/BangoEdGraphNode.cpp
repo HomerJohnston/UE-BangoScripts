@@ -8,6 +8,7 @@
 #include "ToolMenuSection.h"
 #include "EdGraph/EdGraphPin.h"
 #include "BangoGraphEdit.h"
+#include "BangoScriptAsset.h"
 #include "EdGraph/EdGraph.h"
 #include "Logging/TokenizedMessage.h"
 #include "ScopedTransaction.h"
@@ -155,7 +156,7 @@ bool UBangoEdGraphNode::AddsDefaultItself() const
 {
 	const FBangoCommandSignature* Signature = GetKind() == EBangoGraphNodeKind::BlockCall && LayoutContext.IsValid() && LayoutContext->Commands
 		? LayoutContext->Commands->FindCommand(Layout.CallName) : nullptr;
-	return IsEntries() && Signature && Signature->bEntries && Signature->bDefaultWhenAllConditional;
+	return false; // (no `default:` since slot entries, spec v0.156)
 }
 
 EBangoDefaultProblem UBangoEdGraphNode::GetDefaultProblem(FString& OutReason) const
@@ -249,6 +250,61 @@ void UBangoEdGraphNode::AddDefaultEntry()
 	}
 }
 
+void UBangoEdGraphNode::SyncEntryData()
+{
+	const int32 Count = CaseValues.Num();
+	if (!IsEntries())
+	{
+		EntrySlots.Reset();
+		EntryIds.Reset();
+		EntryGotos.Reset();
+		EntryFlags.Reset();
+		return;
+	}
+	EntrySlots.SetNum(FMath::Min(EntrySlots.Num(), Count));
+	EntryIds.SetNum(FMath::Min(EntryIds.Num(), Count));
+	while (EntrySlots.Num() < Count)
+	{
+		EntrySlots.Add(EntrySlots.Num() > 0 ? EntrySlots.Last() + 1 : 1);
+	}
+	while (EntryIds.Num() < Count)
+	{
+		EntryIds.Add(MakeNewEntryId());
+	}
+	EntryGotos.SetNum(Count);
+	EntryFlags.SetNum(Count);
+}
+
+int32 UBangoEdGraphNode::MakeNewEntryId() const
+{
+	int32 Highest = 0;
+	if (const UEdGraph* Graph = GetGraph())
+	{
+		for (const UEdGraphNode* Each : Graph->Nodes)
+		{
+			if (const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Each))
+			{
+				for (const int32 Id : Node->EntryIds)
+				{
+					Highest = FMath::Max(Highest, Id);
+				}
+			}
+		}
+	}
+	for (const int32 Id : EntryIds)
+	{
+		Highest = FMath::Max(Highest, Id);
+	}
+	// IDs are meant to be unique across the project: past every Bango Script asset's too.
+	TArray<FBangoEntryIdUse> Uses;
+	Bango::CollectProjectEntryIds(Uses);
+	for (const FBangoEntryIdUse& Use : Uses)
+	{
+		Highest = FMath::Max(Highest, Use.Id);
+	}
+	return Highest + 1;
+}
+
 void UBangoEdGraphNode::AddCaseRow()
 {
 	const int32 Case = CaseValues.Num();
@@ -257,6 +313,7 @@ void UBangoEdGraphNode::AddCaseRow()
 	{
 		EntryDisabled.SetNum(Case);
 		EntryDisabled.Add(false);
+		SyncEntryData();
 		EntryRows.SetNum(Case);
 		FBangoEdEntryRow& Row = EntryRows.AddDefaulted_GetRef();
 		Row.bInRow = WouldDrawEntryInRow(Case);
@@ -323,6 +380,14 @@ void UBangoEdGraphNode::RemoveSwitchCase(int32 Case)
 	{
 		EntryDisabled.RemoveAt(Case);
 	}
+	if (EntryIds.IsValidIndex(Case))
+	{
+		EntrySlots.RemoveAt(Case);
+		EntryIds.RemoveAt(Case);
+		EntryGotos.RemoveAt(Case);
+		EntryFlags.RemoveAt(Case);
+	}
+	SyncEntryData();
 	for (int32 i = 0; i < Links.Num(); ++i)
 	{
 		if (UEdGraphPin* Pin = FindPin(GetBranchPinName(i), EGPD_Output))
@@ -365,6 +430,133 @@ bool UBangoEdGraphNode::SetCaseValues(int32 Case, const FString& Values, FString
 	Modify();
 	CaseValues[Case] = Trimmed;
 	UpdateLayout();
+	return true;
+}
+
+bool UBangoEdGraphNode::CheckEntryOrder(const TArray<int32>& Slots, const TArray<uint8>& Flags, FString& OutError)
+{
+	// As the parser's rules (spec section 7, Commands with entries).
+	for (int32 Entry = 1; Entry < Slots.Num(); ++Entry)
+	{
+		const bool bFallback = Flags.IsValidIndex(Entry) && (Flags[Entry] & Bango::GraphEntryFallback) != 0;
+		const bool bBeforeFallback = Flags.IsValidIndex(Entry - 1) && (Flags[Entry - 1] & Bango::GraphEntryFallback) != 0;
+		if (Slots[Entry] < Slots[Entry - 1])
+		{
+			OutError = FString::Printf(TEXT("Slot %d would come after slot %d: the entries' slots go up, with entries that share a slot together."), Slots[Entry], Slots[Entry - 1]);
+			return false;
+		}
+		if (bBeforeFallback && !bFallback)
+		{
+			OutError = TEXT("A fallback goes in the last slot, with only other fallbacks: move it to the end first.");
+			return false;
+		}
+		if (bFallback && !bBeforeFallback && Slots[Entry] == Slots[Entry - 1])
+		{
+			OutError = FString::Printf(TEXT("A fallback goes in a slot of its own, the last, but slot %d has an ordinary entry too. Give it a higher slot number first."), Slots[Entry]);
+			return false;
+		}
+	}
+	return true;
+}
+
+bool UBangoEdGraphNode::SetEntrySlot(int32 Entry, int32 Slot, FString& OutError)
+{
+	SyncEntryData();
+	if (!IsEntries() || !EntrySlots.IsValidIndex(Entry))
+	{
+		OutError = TEXT("The node has no such entry.");
+		return false;
+	}
+	if (EntrySlots[Entry] == Slot)
+	{
+		return true;
+	}
+	TArray<int32> Slots = EntrySlots;
+	Slots[Entry] = Slot;
+	if (!CheckEntryOrder(Slots, EntryFlags, OutError))
+	{
+		return false;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SetEntrySlot", "Set Entry Slot"));
+	Modify();
+	EntrySlots = MoveTemp(Slots);
+	UpdateLayout();
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
+	return true;
+}
+
+bool UBangoEdGraphNode::SetEntryGoto(int32 Entry, const FString& Label, FString& OutError)
+{
+	SyncEntryData();
+	if (!IsEntries() || !EntryGotos.IsValidIndex(Entry))
+	{
+		OutError = TEXT("The node has no such entry.");
+		return false;
+	}
+	const FString Trimmed = Label.TrimStartAndEnd();
+	bool bName = !Trimmed.IsEmpty() && (FChar::IsAlpha(Trimmed[0]) || Trimmed[0] == TEXT('_'));
+	for (const TCHAR Char : Trimmed)
+	{
+		bName &= FChar::IsAlnum(Char) || Char == TEXT('_');
+	}
+	if (!Trimmed.IsEmpty() && (!bName || Bango::IsReservedWord(Trimmed)))
+	{
+		OutError = FString::Printf(TEXT("'%s' isn't a label's name: '->' goes to a label, like '-> say_hello'."), *Trimmed);
+		return false;
+	}
+	if (Trimmed.Equals(EntryGotos[Entry], ESearchCase::CaseSensitive))
+	{
+		return true;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SetEntryGoto", "Set Entry Jump"));
+	Modify();
+	EntryGotos[Entry] = Trimmed;
+	UpdateLayout();
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
+	return true;
+}
+
+bool UBangoEdGraphNode::SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString& OutError)
+{
+	SyncEntryData();
+	if (!IsEntries() || !EntryFlags.IsValidIndex(Entry))
+	{
+		OutError = TEXT("The node has no such entry.");
+		return false;
+	}
+	TArray<uint8> Flags = EntryFlags;
+	uint8& Bits = Flags[Entry];
+	Bits = bOn ? (Bits | Flag) : (Bits & ~Flag);
+	if (bOn && Flag == Bango::GraphEntryOnce)
+	{
+		Bits &= ~Bango::GraphEntryShowOnce; // showOnce already covers once: one or the other
+	}
+	if (bOn && Flag == Bango::GraphEntryShowOnce)
+	{
+		Bits &= ~Bango::GraphEntryOnce;
+	}
+	if (Flags[Entry] == EntryFlags[Entry])
+	{
+		return true;
+	}
+	if (!CheckEntryOrder(EntrySlots, Flags, OutError))
+	{
+		return false;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SetEntryFlag", "Set Entry Flag"));
+	Modify();
+	EntryFlags = MoveTemp(Flags);
+	UpdateLayout();
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
 	return true;
 }
 
@@ -439,6 +631,11 @@ void UBangoEdGraphNode::SwapEntryRows(int32 Entry, int32 Other)
 	EntryDisabled.Swap(Entry, Other);
 	EntryRows.SetNum(CaseValues.Num());
 	EntryRows.Swap(Entry, Other);
+	// The entries' IDs, jumps and flags go with them; the slot numbers stay with the places, so their order stays right.
+	SyncEntryData();
+	EntryIds.Swap(Entry, Other);
+	EntryGotos.Swap(Entry, Other);
+	EntryFlags.Swap(Entry, Other);
 }
 
 void UBangoEdGraphNode::SetEntryDisabled(int32 Entry, bool bDisabled)
@@ -477,6 +674,9 @@ void UBangoEdGraphNode::UseEntries()
 	bEntryDefault = false;
 	CaseValues = { FString() };
 	EntryDisabled = { false };
+	EntrySlots.Reset();
+	EntryIds.Reset();
+	SyncEntryData();
 	EntryRows.SetNum(1); // its nodes stay nodes, wired from the entry's output
 	EntryRows[0] = FBangoEdEntryRow();
 	UpdateLayout();
@@ -499,6 +699,7 @@ void UBangoEdGraphNode::UsePlainBlock()
 	CaseValues.Reset();
 	EntryDisabled.Reset();
 	EntryRows.Reset();
+	SyncEntryData();
 	UpdateLayout();
 	if (UEdGraph* Graph = GetGraph())
 	{
@@ -608,6 +809,7 @@ void UBangoEdGraphNode::UpdateLayout()
 	Source.Kind = GetKind();
 	Source.Text = Text;
 	Source.NodeID = IsEntry() ? 0 : NodeID; // the layout context's variable types are kept by NodeID
+	Source.bEntryCommand = bEntryCommand;
 	Layout = LayoutContext.IsValid() ? Bango::GetNodeLayout(Source, bInFunctionGraph, *LayoutContext, bShowExpression) : Bango::GetNodeLayout(Source, bInFunctionGraph, FBangoNodeLayoutContext(), bShowExpression);
 	ErrorField = INDEX_NONE;
 	ErrorCase = INDEX_NONE;
@@ -620,6 +822,7 @@ void UBangoEdGraphNode::UpdateLayout()
 			StatementSource.Kind = Statement.GetKind();
 			StatementSource.Text = Statement.Text;
 			StatementSource.NodeID = Statement.NodeID;
+			StatementSource.bEntryCommand = true; // an entry's command: its ID is on the entry line, not in its text
 			Statement.Layout = Bango::GetNodeLayout(StatementSource, bInFunctionGraph, LayoutContext.IsValid() ? *LayoutContext : FBangoNodeLayoutContext(), false);
 			Statement.ErrorMessage = Statement.Layout.Error;
 		}
@@ -650,6 +853,7 @@ bool UBangoEdGraphNode::SetFieldValue(int32 FieldIndex, const FString& Value, FS
 	Edited.Kind = GetKind();
 	Edited.Text = Text;
 	Edited.NodeID = IsEntry() ? 0 : NodeID;
+	Edited.bEntryCommand = bEntryCommand;
 	const FBangoNodeLayoutContext NoContext;
 	if (!Bango::SetNodeField(Edited, bInFunctionGraph, LayoutContext.IsValid() ? *LayoutContext : NoContext, FieldIndex, Value, OutError, bShowExpression))
 	{
@@ -1033,11 +1237,11 @@ bool UBangoEdGraphNode::GetEntryHold(FBangoEntryHold& OutHold) const
 {
 	const FBangoCommandSignature* Signature = GetKind() == EBangoGraphNodeKind::BlockCall && LayoutContext.IsValid() && LayoutContext->Commands
 		? LayoutContext->Commands->FindCommand(Layout.CallName) : nullptr;
-	if (!Signature || !Signature->bEntries || Signature->EntriesHoldCommands.IsEmpty())
+	if (!Signature || !Signature->bEntries)
 	{
 		return false;
 	}
-	OutHold = FBangoEntryHold::FromSignature(*Signature);
+	OutHold = FBangoEntryHold::FromSignature(*Signature); // (any command, for one that doesn't say)
 	return true;
 }
 
@@ -1398,8 +1602,14 @@ bool UBangoEdGraphNode::MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, 
 	Modify();
 	ToNode->Modify();
 
-	// What goes: the entry's row, and the wires on its pin and on its statements' pins.
+	// What goes: the entry's row, its ID, jump and flags, and the wires on its pin and on its statements' pins.
 	const FString Condition = CaseValues[Entry];
+	SyncEntryData();
+	const int32 MovedId = EntryIds[Entry];
+	const FString MovedGoto = EntryGotos[Entry];
+	const uint8 MovedFlags = EntryFlags[Entry];
+	ToNode->SyncEntryData();
+	const TArray<int32> ToOldSlots = ToNode->EntrySlots;
 	FBangoEdEntryRow Row = EntryRows.IsValidIndex(Entry) ? EntryRows[Entry] : FBangoEdEntryRow();
 	const TArray<UEdGraphPin*> EntryLinks = TakeLinks(GetBranchPin(Entry));
 	TArray<TArray<UEdGraphPin*>> StatementLinks;
@@ -1431,6 +1641,12 @@ bool UBangoEdGraphNode::MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, 
 	ToNode->CaseValues[At] = Condition;
 	ToNode->EntryDisabled.SetNum(ToNode->CaseValues.Num());
 	ToNode->EntryDisabled[At] = bDisabled;
+	ToNode->SyncEntryData();
+	ToNode->EntryIds[At] = MovedId;
+	ToNode->EntryGotos[At] = MovedGoto;
+	ToNode->EntryFlags[At] = MovedFlags;
+	ToNode->EntrySlots = ToOldSlots; // the others keep theirs; it shares the slot of the one above it (or below, first)
+	ToNode->EntrySlots.Insert(At > 0 ? ToOldSlots[At - 1] : ToOldSlots.Num() > 0 ? ToOldSlots[0] : 1, At);
 	for (int32 Index = 0; Index < Row.Statements.Num(); ++Index)
 	{
 		if (Row.Statements[Index].HasBlock())
@@ -1625,6 +1841,8 @@ bool UBangoEdGraphNode::InsertEntryAt(int32 Entry, FString& OutError)
 	const FScopedTransaction Transaction(LOCTEXT("InsertEntryAt", "Insert Entry"));
 	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	Modify();
+	SyncEntryData();
+	const TArray<int32> OldSlots = EntrySlots;
 	AddCaseRow();
 	int32 At = CaseValues.Num() - 1;
 	if (HasDefaultEntry() && At > 0)
@@ -1636,6 +1854,9 @@ bool UBangoEdGraphNode::InsertEntryAt(int32 Entry, FString& OutError)
 	{
 		SwapEntryRows(At - 1, At);
 	}
+	// The others keep their slots; the new one shares the slot of the one above it (or below, first).
+	EntrySlots = OldSlots;
+	EntrySlots.Insert(At > 0 ? OldSlots[At - 1] : OldSlots.Num() > 0 ? OldSlots[0] : 1, At);
 	EntryRows[At].bInRow = WouldDrawEntryInRow(At);
 	UpdateLayout();
 	if (UEdGraph* Graph = GetGraph())
@@ -1796,6 +2017,7 @@ bool UBangoEdGraphNode::SetStatementFieldValue(int32 Entry, int32 Index, int32 F
 	Edited.Kind = Statement.GetKind();
 	Edited.Text = Statement.Text;
 	Edited.NodeID = Statement.NodeID;
+	Edited.bEntryCommand = true; // an entry's command (see UpdateLayout)
 	const FBangoNodeLayoutContext NoContext;
 	if (!Bango::SetNodeField(Edited, bInFunctionGraph, LayoutContext.IsValid() ? *LayoutContext : NoContext, FieldIndex, Value, OutError))
 	{
@@ -1857,7 +2079,13 @@ bool UBangoEdGraphNode::SetEntryStatementText(int32 Entry, int32 Index, const FS
 TSharedPtr<IBangoNodeDecorator> UBangoEdGraphNode::GetNodeDecorator() const
 {
 	const bool bCallsCommand = Layout.Style == EBangoNodeStyle::Command || GetKind() == EBangoGraphNodeKind::BlockCall;
-	return bCallsCommand && !IsEntry() ? Bango::FindNodeDecorator(Layout.CallName) : nullptr;
+	if (!bCallsCommand || IsEntry())
+	{
+		return nullptr;
+	}
+	// A command with entries is drawn with BangoScripts' own rows unless it has a decorator of its own.
+	const FBangoCommandSignature* Signature = LayoutContext.IsValid() && LayoutContext->Commands ? LayoutContext->Commands->FindCommand(Layout.CallName) : nullptr;
+	return Bango::FindNodeDecoratorFor(Layout.CallName, Signature);
 }
 
 FName UBangoEdGraphNode::GetDecoratorPinName(const UEdGraphPin* Pin) const
@@ -1976,6 +2204,29 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 				Graph->NotifyNodeChanged(Node); // drawn again, from the new text
 			}
 			return true;
+		};
+		{
+			UBangoEdGraphNode* MutableNode = const_cast<UBangoEdGraphNode*>(this);
+			MutableNode->SyncEntryData();
+		}
+		Context.EntrySlots = EntrySlots;
+		Context.EntryIds = EntryIds;
+		Context.EntryGotos = EntryGotos;
+		Context.EntryFlags = EntryFlags;
+		Context.SetEntrySlot = [WeakNode](int32 Entry, int32 Slot, FString& OutError)
+		{
+			UBangoEdGraphNode* Node = WeakNode.Get();
+			return Node ? Node->SetEntrySlot(Entry, Slot, OutError) : false;
+		};
+		Context.SetEntryGoto = [WeakNode](int32 Entry, const FString& Label, FString& OutError)
+		{
+			UBangoEdGraphNode* Node = WeakNode.Get();
+			return Node ? Node->SetEntryGoto(Entry, Label, OutError) : false;
+		};
+		Context.SetEntryFlag = [WeakNode](int32 Entry, uint8 Flag, bool bOn, FString& OutError)
+		{
+			UBangoEdGraphNode* Node = WeakNode.Get();
+			return Node ? Node->SetEntryFlag(Entry, Flag, bOn, OutError) : false;
 		};
 		Context.bHasEntryDebug = bHasEntryDebug;
 		Context.DebugEntryPassed = DebugEntryPassed;

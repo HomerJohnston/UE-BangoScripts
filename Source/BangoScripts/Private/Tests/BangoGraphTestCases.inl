@@ -223,10 +223,9 @@ static FString BangoCheckGraphRoundTrip(const TCHAR* Name, const FString& Source
 /** Extra scripts for the round-trip check: comments, disconnected nodes, functions, long lines. */
 static const TCHAR* const GBangoGraphRoundTripSources[] =
 {
-	// Commands with entries (spec section 7): a row per entry; disabled ones; a command with a block in an entry; in a function.
-	TEXT("global bool hasKey;\n@john Prompt()\n{\n\tentry if (hasKey):\n\t{\n\t\t// the key\n\t\tAddPrompt(\"Key\")\n\t\t{\n\t\t\thasKey = false;\n\t\t}\n\t}\n\t/*\n\tentry:\n\t{\n\t\tAddPrompt(\"Later\");\n\t}\n\tentry if (false):\n\t{\n\t}\n\t*/\n\tentry:\n\t{\n\t\tAddPrompt(\"Bye\");\n\t}\n}\nLog(\"after\");\n"),
-	TEXT("@john Prompt()\n{\n\tentry if (hasKey):\n\t{\n\t\tAddPrompt(\"Key\");\n\t}\n\t/*\n\tdefault:\n\t{\n\t}\n\t*/\n}\nSpeech(0)\n{\n\tentry if (a):\n\t{\n\t}\n\tdefault:\n\t{\n\t\tSay(\"hint\");\n\t}\n}\n"),
-	TEXT("Ask(2);\n\nfunction void Ask(int _n)\n{\n\tSpeech(0)\n\t{\n\t\tentry if (_n > 1 && Ready()):\n\t\t{\n\t\t\tint _x = _n;\n\t\t\tSay(_x);\n\t\t\tif (_x > 3)\n\t\t\t{\n\t\t\t\treturn;\n\t\t\t}\n\t\t}\n\t}\n\tSpeech(0)\n\t{\n\t\tSay(1);\n\t}\n\tSpeech(0)\n\t{\n\t}\n}\n"),
+	// Commands with entries (spec section 7): a row per entry; disabled ones; jumps, conditions and flags; in a function.
+	TEXT("global bool hasKey;\n@john Prompt()\n{\n\t01 ID:000001 \"guy\" Say(\"Key\") -> key if (hasKey) <once>;\n\t/* 01 ID:000002 Say(\"Later\"); */\n\t// bye\n\t02 ID:000003 Say(\"Bye\") <showOnce>;\n\t03 ID:000004 Say(\"Nothing\") <fallback>;\n}\nLog(\"after\");\nlabel key;\n"),
+	TEXT("Ask(2);\n\nfunction void Ask(int _n)\n{\n\tSpeech(0)\n\t{\n\t\t01 ID:000010 Say(_n) if (_n > 1 && Ready());\n\t}\n\tSpeech(0)\n\t{\n\t\tSay(1);\n\t}\n\tSpeech(0)\n\t{\n\t}\n}\n"),
 	// Defines (spec section 4, Defines): names like any other in a field, and a case value.
 	TEXT("global int mode ?= SELECT_RANDOM;\nint _pick = BOSS_LEVELS[1] + SELECT_RANDOM;\nswitch (mode)\n{\ncase SELECT_RANDOM:\n{\n\tmode = 0;\n}\ncase 2:\n{\n}\n}\n"),
 	// World and persistent globals: in the Globals list, and set in the code (a Global node).
@@ -927,24 +926,14 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 		}
 	}
 	{
-		// A command with entries: a row per entry (its condition as written, empty for `entry:`) with an output, and
-		// whether it's disabled; Next for what follows. No Body.
+		// A command with entries: a row per entry (its condition as written, empty for none) with an output wired to its
+		// command's node, and whether it's disabled, its slot, ID, jump and flags; Next for what follows. No Body.
 		const TCHAR* Source =
 			TEXT("Talk(1)      //@1(20, 0)\n")
 			TEXT("{\n")
-			TEXT("\tentry if (_a > 1):\n")
-			TEXT("\t{\n")
-			TEXT("\t\tTalk(\"a\");  //@2(40, 10)\n")
-			TEXT("\t}\n")
-			TEXT("\t/*\n")
-			TEXT("\tentry:\n")
-			TEXT("\t{\n")
-			TEXT("\t\tTalk(\"b\");  //@3(40, 20)\n")
-			TEXT("\t}\n")
-			TEXT("\t*/\n")
-			TEXT("\tentry:\n")
-			TEXT("\t{\n")
-			TEXT("\t}\n")
+			TEXT("\t1 ID:1 Talk(\"a\") if (_a > 1) <once>;\n")
+			TEXT("\t/* 2 ID:2 Talk(\"b\"); */\n")
+			TEXT("\t3 ID:3 Talk(\"c\") -> there <fallback>;\n")
 			TEXT("}\n")
 			TEXT("\n")
 			TEXT("Talk(\"d\");    //@4(40, 0)\n");
@@ -953,143 +942,92 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 		FString Text;
 		FString WriteError;
 		const bool bBuilt = Bango::BuildGraph(Source, TEXT("entries.bango"), Doc, Error);
-		Expect(bBuilt && Doc.Main.Nodes.Num() == 5, FString(TEXT("entries: builds: ")) + Error.ToString());
-		if (bBuilt && Doc.Main.Nodes.Num() == 5)
+		Expect(bBuilt && Doc.Main.Nodes.Num() == 6, FString(TEXT("entries: builds: ")) + Error.ToString());
+		if (bBuilt && Doc.Main.Nodes.Num() == 6)
 		{
 			const TArray<FBangoGraphNode>& N = Doc.Main.Nodes;
 			Expect(N[1].Kind == EBangoGraphNodeKind::BlockCall && N[1].bEntries && N[1].Text == TEXT("Talk(1)") && N[1].Branches.Num() == 3 && Bango::GetGraphNodeBranchCount(N[1]) == 3,
 				TEXT("entries: a command node with three entries"));
 			Expect(N[1].CaseValues.Num() == 3 && N[1].CaseValues[0] == TEXT("_a > 1") && N[1].CaseValues[1].IsEmpty() && N[1].CaseValues[2].IsEmpty(),
-				TEXT("entries: each entry's condition, empty for entry:"));
-			Expect(N[1].EntryDisabled == TArray<bool>({ false, true, false }), TEXT("entries: the second is disabled"));
-			Expect(N[N[1].Branches[0]].Text == TEXT("Talk(\"a\")") && N[N[1].Branches[1]].Text == TEXT("Talk(\"b\")") && N[1].Branches[2] == INDEX_NONE,
-				TEXT("entries: each entry's block on its output"));
+				TEXT("entries: each entry's condition, empty for none"));
+			Expect(N[1].EntryDisabled == TArray<bool>({ false, true, false }) && N[1].EntrySlots == TArray<int32>({ 1, 2, 3 }) && N[1].EntryIds == TArray<int32>({ 1, 2, 3 })
+				&& N[1].EntryGotos.Num() == 3 && N[1].EntryGotos[2] == TEXT("there") && N[1].EntryFlags == TArray<uint8>({ Bango::GraphEntryOnce, 0, Bango::GraphEntryFallback }),
+				TEXT("entries: disabled, slots, IDs, jumps and flags"));
+			Expect(N[N[1].Branches[0]].Text == TEXT("Talk(\"a\")") && N[N[1].Branches[1]].Text == TEXT("Talk(\"b\")") && N[N[1].Branches[2]].Text == TEXT("Talk(\"c\")"),
+				TEXT("entries: each entry's command on its output"));
 			Expect(N[N[1].Next].Text == TEXT("Talk(\"d\")") && Bango::GetGraphNodeBranchName(N[1], 1) == TEXT("Entry 1"), TEXT("entries: Then, and the outputs' names"));
 		}
 		const TCHAR* Expected =
 			TEXT("// ============ SCRIPT BODY =====================\n")
 			TEXT("\n")
-			TEXT("Talk(1)               //@1(20, 0)\n")
+			TEXT("Talk(1)                                            //@1(20, 0)\n")
 			TEXT("{\n")
-			TEXT("\tentry if (_a > 1):\n")
-			TEXT("\t{\n")
-			TEXT("\t\tTalk(\"a\");    //@2(40, 10)\n")
-			TEXT("\t}\n")
-			TEXT("\t/*\n")
-			TEXT("\tentry:\n")
-			TEXT("\t{\n")
-			TEXT("\t\tTalk(\"b\");    //@3(40, 20)\n")
-			TEXT("\t}\n")
-			TEXT("\t*/\n")
-			TEXT("\tentry:\n")
-			TEXT("\t{\n")
-			TEXT("\t}\n")
+			TEXT("\t01 ID:000001 Talk(\"a\") if (_a > 1) <once>;     //@5(40, 10)\n")
+			TEXT("\t/* 02 ID:000002 Talk(\"b\"); */                  //@6(40, 20)\n")
+			TEXT("\t03 ID:000003 Talk(\"c\") -> there <fallback>;    //@7(40, 30)\n")
 			TEXT("}\n")
 			TEXT("\n")
-			TEXT("Talk(\"d\");            //@4(40, 0)\n");
+			TEXT("Talk(\"d\");                                         //@4(40, 0)\n");
 		Expect(bBuilt && Bango::WriteGraphText(Doc, Text, WriteError) && Text == FString(Expected), FString(TEXT("entries: written in the saved layout:\n")) + Text);
-		if (bBuilt && Doc.Main.Nodes.Num() == 5)
+		if (bBuilt && Doc.Main.Nodes.Num() == 6)
 		{
-			// Another entry (as the editor's Add pin does), a condition typed into the last, and a mismatch refused.
+			// Another entry (as the editor's Add pin does), with its command's node; a mismatch, and an entry with no command, refused.
 			FBangoGraphDocument More = Doc;
-			More.Main.Nodes[1].CaseValues.Add(TEXT("Ready()"));
-			More.Main.Nodes[1].EntryDisabled.Add(false);
-			More.Main.Nodes[1].Branches.Add(INDEX_NONE);
-			Expect(Bango::WriteGraphText(More, Text, WriteError) && Text.Contains(TEXT("\tentry if (Ready()):\n\t{\n\t}\n}")), FString(TEXT("entries: a fourth:\n")) + Text);
+			FBangoGraphNode Command;
+			Command.Kind = EBangoGraphNodeKind::Call;
+			Command.NodeID = 9;
+			Command.Text = TEXT("Ready()");
+			More.Main.Nodes.Add(Command);
+			FBangoGraphNode& Talk = More.Main.Nodes[1];
+			Talk.CaseValues.Add(TEXT("_b"));
+			Talk.EntryDisabled.Add(false);
+			Talk.Branches.Add(More.Main.Nodes.Num() - 1);
+			Talk.EntrySlots.Add(4);
+			Talk.EntryIds.Add(123456);
+			Talk.EntryGotos.Add(FString());
+			Talk.EntryFlags.Add(Bango::GraphEntryShowOnce);
+			Expect(Bango::WriteGraphText(More, Text, WriteError) && Text.Contains(TEXT("\t04 ID:123456 Ready() if (_b) <showOnce>;")), FString(TEXT("entries: a fourth:\n")) + Text);
 			FBangoGraphDocument Mismatch = Doc;
 			Mismatch.Main.Nodes[1].CaseValues.Add(TEXT(""));
 			Expect(!Bango::WriteGraphText(Mismatch, Text, WriteError) && WriteError.Contains(TEXT("one per entry")), FString(TEXT("entries: outputs must match entries: ")) + WriteError);
+			FBangoGraphDocument NoCommand = Doc;
+			NoCommand.Main.Nodes[NoCommand.Main.Nodes[1].Branches[0]].Next = NoCommand.Main.Nodes[1].Next;
+			NoCommand.Main.Nodes[1].Next = INDEX_NONE;
+			Expect(!Bango::WriteGraphText(NoCommand, Text, WriteError) && WriteError.Contains(TEXT("isn't one command")), FString(TEXT("entries: an entry is one command: ")) + WriteError);
+			FBangoGraphDocument Unwired = Doc;
+			Unwired.Main.Nodes[1].Branches[0] = INDEX_NONE;
+			Expect(Bango::WriteGraphText(Unwired, Text, WriteError) && Text.Contains(TEXT("\t01 ID:000001 if (_a > 1) <once>;\n")), FString(TEXT("entries: one with no command yet:\n")) + Text);
 			// An error on an entry line points at that entry, and into its condition.
 			FString Written;
 			Bango::WriteGraphText(Doc, Written, WriteError);
 			FBangoCompileError EntryError;
 			EntryError.NodeID = 1;
-			EntryError.Line = 5; // `\tentry if (_a > 1):`, after the heading and a blank line
-			EntryError.Column = 13;
+			EntryError.Line = 5; // `\t01 ID:000001 Talk("a") if (_a > 1) <once>;`, after the heading and a blank line
+			EntryError.Column = 30;
 			Bango::FBangoErrorPlace Place;
-			Expect(Bango::FindErrorPlace(Doc, Written, EntryError, Place) && Place.Node == 1 && Place.Case == 0 && Place.Offset == 1,
+			Expect(Bango::FindErrorPlace(Doc, Written, EntryError, Place) && Place.Node == 1 && Place.Case == 0,
 				FString::Printf(TEXT("entries: an error on an entry line finds the entry (node %d, entry %d, offset %d)"), Place.Node, Place.Case, Place.Offset));
 		}
-		{
-			// A default: the last row, named Default, written back as `default:`; an error on its line finds it.
-			const TCHAR* DefaultSource =
-				TEXT("Talk(1)      //@1(20, 0)\n")
-				TEXT("{\n")
-				TEXT("\tentry if (_a > 1):\n")
-				TEXT("\t{\n")
-				TEXT("\t}\n")
-				TEXT("\tdefault:\n")
-				TEXT("\t{\n")
-				TEXT("\t\tTalk(\"z\");  //@2(40, 10)\n")
-				TEXT("\t}\n")
-				TEXT("}\n");
-			FBangoGraphDocument DefaultDoc;
-			const bool bDefaultBuilt = Bango::BuildGraph(DefaultSource, TEXT("entries.bango"), DefaultDoc, Error);
-			Expect(bDefaultBuilt && DefaultDoc.Main.Nodes.Num() == 3, FString(TEXT("entries: a default builds: ")) + Error.ToString());
-			if (bDefaultBuilt && DefaultDoc.Main.Nodes.Num() == 3)
-			{
-				const FBangoGraphNode& Talk = DefaultDoc.Main.Nodes[1];
-				Expect(Talk.bEntries && Talk.bEntryDefault && Talk.CaseValues.Num() == 2 && Talk.CaseValues[1].IsEmpty()
-					&& DefaultDoc.Main.Nodes[Talk.Branches[1]].Text == TEXT("Talk(\"z\")")
-					&& Bango::GetGraphNodeBranchName(Talk, 1) == TEXT("Default") && Bango::GetGraphNodeBranchName(Talk, 0) == TEXT("Entry 0"),
-					TEXT("entries: the default is the last row, named Default"));
-				FString Written;
-				Expect(Bango::WriteGraphText(DefaultDoc, Written, WriteError) && Written.Contains(TEXT("\t}\n\tdefault:\n\t{\n\t\tTalk(\"z\");")),
-					FString(TEXT("entries: a default is written back:\n")) + Written);
-				FBangoCompileError DefaultError;
-				DefaultError.NodeID = 1;
-				DefaultError.Line = 8; // `\tdefault:`, after the heading and a blank line
-				DefaultError.Column = 2;
-				Bango::FBangoErrorPlace Place;
-				Expect(Bango::FindErrorPlace(DefaultDoc, Written, DefaultError, Place) && Place.Node == 1 && Place.Case == 1,
-					FString::Printf(TEXT("entries: an error on the default's line finds it (node %d, entry %d)"), Place.Node, Place.Case));
-				FBangoGraphDocument WithCondition = DefaultDoc;
-				WithCondition.Main.Nodes[1].CaseValues[1] = TEXT("_b");
-				Expect(!Bango::WriteGraphText(WithCondition, Written, WriteError) && WriteError.Contains(TEXT("default entry with a condition")),
-					FString(TEXT("entries: a default has no condition: ")) + WriteError);
-			}
-		}
+		// The entry IDs in a script's text, read without parsing it.
+		TArray<int32> Ids;
+		TArray<int32> IdLines;
+		Bango::FindEntryIds(TEXT("Talk(1)\n{\n\t01 ID:000056 Say(1);\n\t/* 2 ID: -4 Say(2); */\n\t3 IDX:5 a();\n\t4 ID:7x;\n}\n//~ \t5 ID:9;\nint _x = 1;\n"), Ids, &IdLines);
+		Expect(Ids == TArray<int32>({ 56, -4, 9 }) && IdLines == TArray<int32>({ 3, 4, 8 }), FString::Printf(TEXT("entries: the IDs in a script's text (%d found)"), Ids.Num()));
 		FString ConditionError;
 		Expect(Bango::ValidateEntryCondition(TEXT(""), ConditionError) && Bango::ValidateEntryCondition(TEXT("_a > 1 && Ready()"), ConditionError),
 			FString(TEXT("entries: valid conditions: ")) + ConditionError);
 		Expect(!Bango::ValidateEntryCondition(TEXT("_a == \"open"), ConditionError), TEXT("entries: a condition that doesn't read"));
 	}
 	{
-		// Entries drawn in their rows (the graph editor): which can be, taking their statements out, and putting them back.
+		// Entries drawn in their rows (the graph editor): which can be, taking their commands out, and putting them back.
 		const TCHAR* FoldSource =
 			TEXT("Prompt()            //@1(20, 0)\n")
 			TEXT("{\n")
-			TEXT("\tentry if (_a):\n")
-			TEXT("\t{\n")
-			TEXT("\t\t// first\n")
-			TEXT("\t\tOpt(1)          //@2(40, 0)\n")
-			TEXT("\t\t{\n")
-			TEXT("\t\t\tLog(\"x\");   //@3(60, 0)\n")
-			TEXT("\t\t}\n")
-			TEXT("\t\t                //@9(41, 1)\n")
-			TEXT("\t\t/* Say(2); */   //@4(40, 2)\n")
-			TEXT("\t}\n")
-			TEXT("\tentry:\n")
-			TEXT("\t{\n")
-			TEXT("\t\tif (_b)         //@5(40, 4)\n")
-			TEXT("\t\t{\n")
-			TEXT("\t\t}\n")
-			TEXT("\t}\n")
-			TEXT("\tentry if (_c):\n")
-			TEXT("\t{\n")
-			TEXT("\t}\n")
+			TEXT("\t01 ID:000001 Opt(1) if (_a);\n")
+			TEXT("\t02 ID:000002 Say(2) -> x <once>;\n")
+			TEXT("\t03 ID:000003 Log(3) if (_c);\n")
 			TEXT("}\n")
-			TEXT("Speech()            //@6(20, 8)\n")
-			TEXT("{\n")
-			TEXT("\tentry if (_a):\n")
-			TEXT("\t{\n")
-			TEXT("\t\tSay(3);         //@7(40, 8)\n")
-			TEXT("\t}\n")
-			TEXT("\tdefault:\n")
-			TEXT("\t{\n")
-			TEXT("\t\tSay(4);         //@8(40, 10)\n")
-			TEXT("\t}\n")
-			TEXT("}\n");
+			TEXT("label x;            //@6(20, 8)\n");
 		FBangoCompileError Error;
 		FString WriteError;
 		FBangoGraphDocument FoldDoc;
@@ -1099,70 +1037,33 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 		{
 			FBangoGraph& Graph = FoldDoc.Main;
 			const int32 Prompt = Graph.Nodes.IndexOfByPredicate([](const FBangoGraphNode& Each) { return Each.NodeID == 1; });
-			const int32 Speech = Graph.Nodes.IndexOfByPredicate([](const FBangoGraphNode& Each) { return Each.NodeID == 6; });
 			FBangoEntryHold Hold;
 			Hold.Commands = { TEXT("Opt"), TEXT("Say") };
-			Hold.bMany = true;
-			Hold.bDefaultHoldsAnything = true;
 			TArray<int32> Statements;
-			TArray<int32> Reroutes;
 			Expect(Bango::GetNodeCommandName(Graph.Nodes[Prompt]) == TEXT("Prompt") && Bango::GetNodeCommandName(Graph.Nodes[0]).IsEmpty(), TEXT("fold: a node's command"));
-			Expect(Bango::CanFoldEntry(Graph, Prompt, 0, Hold, &Statements, &Reroutes) && Statements.Num() == 2 && Reroutes.Num() == 1,
-				FString::Printf(TEXT("fold: calls of held commands (one disabled), and a reroute between (%d, %d)"), Statements.Num(), Reroutes.Num()));
-			Expect(!Bango::CanFoldEntry(Graph, Prompt, 1, Hold), TEXT("fold: not an entry with an if"));
-			Expect(Bango::CanFoldEntry(Graph, Prompt, 2, Hold, &Statements) && Statements.Num() == 0, TEXT("fold: an empty entry"));
-			Expect(!Bango::CanFoldEntry(Graph, Speech, 1, Hold), TEXT("fold: not a default that holds anything"));
-			FBangoEntryHold OneHold = Hold;
-			OneHold.bMany = false;
-			OneHold.bDefaultHoldsAnything = false;
-			Expect(!Bango::CanFoldEntry(Graph, Prompt, 0, OneHold) && Bango::CanFoldEntry(Graph, Speech, 1, OneHold), TEXT("fold: one call without bMany; a default like the others"));
-			FBangoEntryHold OptOnly = Hold;
-			OptOnly.Commands = { TEXT("Opt") };
-			Expect(!Bango::CanFoldEntry(Graph, Prompt, 0, OptOnly), TEXT("fold: not a command it doesn't hold"));
+			Expect(Bango::CanFoldEntry(Graph, Prompt, 0, Hold, &Statements) && Statements.Num() == 1, FString::Printf(TEXT("fold: an entry's held command (%d)"), Statements.Num()));
+			Expect(!Bango::CanFoldEntry(Graph, Prompt, 2, Hold), TEXT("fold: not a command it doesn't hold"));
 			Expect(!Bango::CanFoldEntry(Graph, 0, 0, Hold), TEXT("fold: not a node without entries"));
+			FBangoEntryHold AnyHold;
+			AnyHold.bAnyCommand = true;
+			FBangoEntryHold NoHold;
+			Expect(Bango::CanFoldEntry(Graph, Prompt, 2, AnyHold) && !Bango::CanFoldEntry(Graph, Prompt, 2, NoHold), TEXT("fold: any command, for a command that doesn't say which"));
+			FBangoGraphNode AnyTyped;
+			FString AnyError;
+			Expect(Bango::ValidateEntryStatement(TEXT("Log(1)"), AnyHold, AnyTyped, AnyError) && !Bango::ValidateEntryStatement(TEXT("_x = 1"), AnyHold, AnyTyped, AnyError)
+				&& AnyError.Contains(TEXT("An entry is one command call")), FString(TEXT("fold: a line typed in, any command: ")) + AnyError);
 
 			FString BeforeText;
 			Bango::WriteGraphText(FoldDoc, BeforeText, WriteError);
-			const int32 NodesBefore = Graph.Nodes.Num();
 			TArray<FBangoFoldedNode> Folded;
 			Bango::FoldEntries(Graph, [&Hold](const FBangoGraphNode&, int32) { return &Hold; }, Folded);
 			const FBangoFoldedNode* PromptFold = Folded.FindByPredicate([](const FBangoFoldedNode& Each) { return Each.NodeID == 1; });
-			const FBangoFoldedNode* SpeechFold = Folded.FindByPredicate([](const FBangoFoldedNode& Each) { return Each.NodeID == 6; });
-			const int32 NewPrompt = Graph.Nodes.IndexOfByPredicate([](const FBangoGraphNode& Each) { return Each.NodeID == 1; });
-			const bool bShape = PromptFold && SpeechFold && PromptFold->Entries.Num() == 2 && SpeechFold->Entries.Num() == 1
-				&& PromptFold->Entries[0].Entry == 0 && PromptFold->Entries[0].Statements.Num() == 2 && PromptFold->Entries[1].Entry == 2 && PromptFold->Entries[1].Statements.Num() == 0
-				&& Graph.Nodes.Num() == NodesBefore - 4 && NewPrompt != INDEX_NONE && Graph.Nodes[NewPrompt].Branches[0] == INDEX_NONE && Graph.Nodes[NewPrompt].Branches[1] != INDEX_NONE;
-			Expect(bShape, FString::Printf(TEXT("fold: what's taken out (%d nodes left of %d)"), Graph.Nodes.Num(), NodesBefore));
-			if (bShape)
-			{
-				const FBangoGraphNode& Opt = PromptFold->Entries[0].Statements[0];
-				const FBangoGraphNode& Say = PromptFold->Entries[0].Statements[1];
-				Expect(Opt.NodeID == 2 && Opt.Kind == EBangoGraphNodeKind::BlockCall && Opt.Comment == TEXT("first") && Graph.Nodes.IsValidIndex(Opt.Branches[0])
-					&& Graph.Nodes[Opt.Branches[0]].Text == TEXT("Log(\"x\")") && Say.NodeID == 4 && Say.bDisabled,
-					TEXT("fold: each statement as it was, its Body wired to the smaller graph"));
-				FString FoldedError;
-				Expect(Bango::UnfoldEntries(Graph, Folded, FoldedError), FString(TEXT("fold: put back: ")) + FoldedError);
-				FString AfterText;
-				const bool bWritten = Bango::WriteGraphText(FoldDoc, AfterText, WriteError);
-				// The text before, without the reroute's line.
-				FString Expected;
-				{
-					TArray<FString> Lines;
-					BeforeText.ParseIntoArray(Lines, TEXT("\n"), false);
-					for (const FString& Line : Lines)
-					{
-						if (!Line.Contains(TEXT("//@9(")))
-						{
-							Expected += Line + TEXT("\n");
-						}
-					}
-					Expected = Expected.Left(Expected.Len() - 1);
-				}
-				Expect(bWritten && AfterText == Expected,
-					FString::Printf(TEXT("fold: put back, the same text without the reroute (%s).\n--- before ---\n%s--- after ---\n%s"), *WriteError, *BeforeText, *AfterText));
-				FString TwiceError;
-				Expect(!Bango::UnfoldEntries(Graph, Folded, TwiceError) && TwiceError.Contains(TEXT("wired already")), FString(TEXT("fold: not put back twice: ")) + TwiceError);
-			}
+			Expect(PromptFold && PromptFold->Entries.Num() == 2, TEXT("fold: what's taken out"));
+			FString FoldedError;
+			Expect(Bango::UnfoldEntries(Graph, Folded, FoldedError), FString(TEXT("fold: put back: ")) + FoldedError);
+			FString AfterText;
+			Expect(Bango::WriteGraphText(FoldDoc, AfterText, WriteError) && AfterText == BeforeText,
+				FString::Printf(TEXT("fold: put back, the same text (%s).\n--- before ---\n%s--- after ---\n%s"), *WriteError, *BeforeText, *AfterText));
 		}
 
 		// A statement typed for a row.

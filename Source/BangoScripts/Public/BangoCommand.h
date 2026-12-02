@@ -166,20 +166,18 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	/** With InsideOf: the command may also be called anywhere else, where it belongs to no block. See Inside. */
 	bool bInsideOptional = false;
 	/**
-	 * With bBlock: the block is a list of entries (`entry if (condition): { ... }`, `entry: { ... }`) and nothing
-	 * else, and the command chooses which of them run. See Entries.
+	 * With bBlock: the block is a list of entries, one command each (`01 ID:000056 guybrush Say("Hi.");`), and
+	 * nothing else, and the command chooses which of them run. See Entries.
 	 */
 	bool bEntries = false;
-	/** With bEntries: the block may also be an ordinary block (one that doesn't start with `entry`). See Entries. */
+	/** With bEntries: the block may also be an ordinary block (one that doesn't start with a slot number). See Entries. */
 	bool bEntriesOptional = false;
-	/** With bEntries: the commands an entry holds calls of, and nothing else. Empty: anything. See EntriesHold. */
+	/** With bEntries: the commands an entry may be. Empty: any command that takes its ID first. See EntriesHold. */
 	TArray<FString> EntriesHoldCommands;
-	/** With EntriesHoldCommands: an entry holds any number of their calls; without it, one, or none. */
-	bool bEntriesHoldMany = false;
-	/** With EntriesHoldCommands: the `default:` holds anything (it's a bypass, not one more entry). See DefaultHoldsAnything. */
-	bool bDefaultHoldsAnything = false;
-	/** With bEntries: the graph editor keeps a default exactly when every enabled entry has a condition. See DefaultWhenAllConditional. */
-	bool bDefaultWhenAllConditional = false;
+	/** With bEntries: every entry's target and arguments are worked out when the block opens. See ReadsEntryArgs. */
+	bool bReadsEntryArgs = false;
+	/** The command is only for entries, of these block commands: anywhere else it's a compile error. See OnlyInEntriesOf. */
+	TArray<FString> EntryOnlyOf;
 	/** What's wrong with how the signature was built (a type parameter that doesn't exist, ...): FBangoCommandTable::Add fails with it. */
 	FString BuildError;
 	/**
@@ -296,35 +294,30 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	 */
 	FBangoCommandSignature& Inside(const FString& BlockCommand, bool bOptional = false);
 	/**
-	 * With Block: the block is a list of entries, `entry if (condition): { ... }` and `entry: { ... }`, and nothing
-	 * else. Every entry's condition is worked out when the block opens, after the arguments, and the command chooses
-	 * which entries run (FBangoCommandCall::RunEntry), and in what order. At the end of each entry, its EntryEnded
-	 * handler is called. A condition must answer at once; one that reads a global that isn't set up yet doesn't pass.
+	 * With Block: the block is a list of entries, one per line, and nothing else:
+	 * `<slot> ID:<number> [target] Command(args) [-> label] [if (condition)] [<once>|<showOnce>|<fallback>];`.
+	 * Every entry's condition is worked out when the block opens, after the arguments; each slot's candidate is its
+	 * first eligible entry; and the command chooses which entries run (FBangoCommandCall::RunEntry), and in what
+	 * order. At the end of each entry without a `->`, its EntryEnded handler is called. A condition must answer at
+	 * once; one that reads a global that isn't set up yet doesn't pass.
 	 *
-	 * With bOptional, the block may also be an ordinary block: one whose first thing isn't `entry`.
+	 * With bOptional, the block may also be an ordinary block: one whose first thing isn't a slot number.
 	 */
 	FBangoCommandSignature& Entries(bool bOptional = false);
 	/**
-	 * With Entries: each entry holds one call of the command named (with its own block, if it takes one), or nothing,
-	 * and nothing else. For a command that runs every entry, passed or not, to gather them (a prompt's options), so
-	 * that nothing else in an entry runs when its condition is false.
+	 * With Entries: the commands an entry may be. Each takes an int, the entry's ID, as its first parameter, and no
+	 * block (FBangoCommandTable::Add checks both).
 	 */
 	FBangoCommandSignature& EntriesHold(const FString& CommandName);
+	FBangoCommandSignature& EntriesHold(const TArray<FString>& CommandNames);
 	/**
-	 * With Entries: each entry holds calls of the commands named and nothing else (comments, disabled statements and
-	 * reroutes aside): with bMany any number of them, in any order and mix; without, one, or none. Each call's own
-	 * block, if it takes one, is ordinary code.
+	 * With Entries: every enabled entry's target and arguments are worked out when the block opens, after the
+	 * conditions, whether it passed or not, so the command can read them (FBangoCommandCall::GetEntryArgs), a
+	 * prompt's options say. When the entry runs, its command gets those same values; they aren't worked out again.
 	 */
-	FBangoCommandSignature& EntriesHold(const TArray<FString>& CommandNames, bool bMany);
-	/** With EntriesHold: the `default:` entry holds ordinary statements, as a bypass (a goto, ending a conversation). */
-	FBangoCommandSignature& DefaultHoldsAnything();
-	/**
-	 * With Entries: in the graph editor, the `default:` is there exactly when every enabled entry has a condition: added
-	 * (empty) by any edit that leaves them all with one, removed (if it holds nothing) by any that leaves an `entry:`,
-	 * which always passes; a default that can't run, or one that's missing, is marked, with a warning. The language
-	 * doesn't change: a script as written still compiles as before.
-	 */
-	FBangoCommandSignature& DefaultWhenAllConditional();
+	FBangoCommandSignature& ReadsEntryArgs();
+	/** The command is only for entries of the block commands named (a line said in a speech or a prompt): anywhere else it's a compile error. */
+	FBangoCommandSignature& OnlyInEntriesOf(const TArray<FString>& BlockCommands);
 	FBangoCommandSignature& InCategory(const FString& InCategory);
 	FBangoCommandSignature& Describe(const FString& InDescription);
 };
@@ -444,18 +437,58 @@ struct FBangoCommandCall
 
 	/** The number of entries (not counting disabled ones), or -1 if the block isn't an entry list. Set by the VM. */
 	int32 EntryCount = -1;
-	/** Per entry: bit 0, its condition passed; bit 1, it has one (not `entry:`). Set by the VM. */
+	/** Per entry, Bango::EntryCall... bits: passed, has a condition, used up, eligible, its flags. Set by the VM. */
 	TArray<uint8> EntryFlags;
+	/** Per entry: its slot (an index into SlotNumbers). Set by the VM. */
+	TArray<int32> EntrySlotIndex;
+	/** Per slot, in order: its number as written. Set by the VM. */
+	TArray<int32> SlotNumbers;
+	/** Per entry: its ID. Set by the VM. */
+	TArray<int32> EntryIds;
+	/** With ReadsEntryArgs: each entry's worked-out values, from EntryArgValues[EntryArgFirst[i]], EntryArgNum[i] of them (its target first, if it has one). Set by the VM. */
+	const FBangoValue* EntryArgValues = nullptr;
+	TArray<int32> EntryArgFirst;
+	TArray<int32> EntryArgNum;
+	/** Set by EntryShown. */
+	TArray<int32> ShownEntries;
+
 	/** True if the block is an entry list (a command with optional entries may have an ordinary block). */
 	bool HasEntries() const { return EntryCount >= 0; }
 	/** How many entries there are, not counting disabled ones (0 if the block isn't an entry list). */
 	int32 GetEntryCount() const { return FMath::Max(EntryCount, 0); }
-	/** True if entry Index's condition passed when it was last worked out (always, for `entry:`; for `default:`, when no other entry did). */
-	bool EntryPassed(int32 Index) const { return EntryFlags.IsValidIndex(Index) && (EntryFlags[Index] & 1) != 0; }
-	/** False for `entry:`, which has no condition. */
-	bool EntryHasCondition(int32 Index) const { return EntryFlags.IsValidIndex(Index) && (EntryFlags[Index] & 2) != 0; }
-	/** The `default:` entry, the last if there's one: it passes (EntryPassed) when none of the others does. */
-	bool EntryIsDefault(int32 Index) const { return EntryFlags.IsValidIndex(Index) && (EntryFlags[Index] & 4) != 0; }
+	/** True if entry Index's condition passed when it was last worked out (always, for one without a condition). */
+	bool EntryPassed(int32 Index) const { return HasEntryFlag(Index, 1); }
+	/** False for an entry without a condition. */
+	bool EntryHasCondition(int32 Index) const { return HasEntryFlag(Index, 2); }
+	/** True if the entry was used up (<once> run, <showOnce> shown) before this block opened. */
+	bool IsEntryUsedUp(int32 Index) const { return HasEntryFlag(Index, 4); }
+	/**
+	 * True if the entry may be chosen now: its condition passed and it isn't used up (and, for a fallback, no other
+	 * entry is eligible and none has run since the block opened).
+	 */
+	bool IsEntryEligible(int32 Index) const { return HasEntryFlag(Index, 8); }
+	bool IsEntryOnce(int32 Index) const { return HasEntryFlag(Index, 16); }
+	bool IsEntryShowOnce(int32 Index) const { return HasEntryFlag(Index, 32); }
+	bool IsEntryFallback(int32 Index) const { return HasEntryFlag(Index, 64); }
+	/** The entry's slot (an index, 0 to GetSlotCount() - 1, in the order written), or -1. */
+	int32 GetEntrySlot(int32 Index) const { return EntrySlotIndex.IsValidIndex(Index) ? EntrySlotIndex[Index] : INDEX_NONE; }
+	/** The entry's ID (`ID:number`), or 0. */
+	int32 GetEntryId(int32 Index) const { return EntryIds.IsValidIndex(Index) ? EntryIds[Index] : 0; }
+	/** How many slots the entries are in (not counting slots whose entries are all disabled). */
+	int32 GetSlotCount() const { return SlotNumbers.Num(); }
+	/** Slot Slot's number as written (1, 2, 5...), or 0. */
+	int32 GetSlotNumber(int32 Slot) const { return SlotNumbers.IsValidIndex(Slot) ? SlotNumbers[Slot] : 0; }
+	/** True for the fallback slot (every entry in it is a fallback). */
+	BANGOSCRIPTS_API bool IsFallbackSlot(int32 Slot) const;
+	/** Slot Slot's candidate now: its first eligible entry, or -1 if the slot is empty. */
+	BANGOSCRIPTS_API int32 GetSlotCandidate(int32 Slot) const;
+	/** With ReadsEntryArgs: the entry's worked-out target (null if its command takes none). */
+	BANGOSCRIPTS_API const FBangoValue* GetEntryTarget(int32 Index) const;
+	/** With ReadsEntryArgs: the entry's worked-out arguments (its ID first), as its command will get them. Empty otherwise. */
+	BANGOSCRIPTS_API TArray<FBangoValue> GetEntryArgs(int32 Index) const;
+	/** Uses up a <showOnce> entry: the command has shown it. Takes effect the next time the block opens. */
+	void EntryShown(int32 Index) { ShownEntries.AddUnique(Index); }
+	bool HasEntryFlag(int32 Index, uint8 Bit) const { return EntryFlags.IsValidIndex(Index) && (EntryFlags[Index] & Bit) != 0; }
 	/** In Poll: a re-check (RecheckEntries) or the watch (WatchEntries) has changed an entry's answer since the last call. */
 	bool bEntriesChanged = false;
 	/** EntryEnded, and Poll after an EntryEnded that returned Pending: the entry that has just ended. -1 otherwise. */
@@ -466,7 +499,9 @@ struct FBangoCommandCall
 	int32 RunEntryNumber = -1;
 	/**
 	 * From Start or EntryEnded (or Poll while waiting on either), when it returns Done: the script runs that entry's
-	 * block, passed or not, and at its end EntryEnded is called. Without it, the script goes on to the block's close.
+	 * command, eligible or not, and uses up a <once> or <showOnce> entry (taking effect the next time the block
+	 * opens). Then, if it has a `-> label`, the block closes (Close, as at its closing brace) and the script goes to
+	 * the label; otherwise EntryEnded is called. Without RunEntry, the script goes on to the block's close.
 	 */
 	void RunEntry(int32 Index) { RunEntryNumber = Index; }
 	/** Set by RecheckEntries. */
@@ -531,6 +566,13 @@ struct FBangoCommandCall
 		bBlockAbandoned = false;
 		EntryCount = -1;
 		EntryFlags.Reset();
+		EntrySlotIndex.Reset();
+		SlotNumbers.Reset();
+		EntryIds.Reset();
+		EntryArgValues = nullptr;
+		EntryArgFirst.Reset();
+		EntryArgNum.Reset();
+		ShownEntries.Reset();
 		bEntriesChanged = false;
 		EntryNumber = -1;
 		bEntryEnding = false;

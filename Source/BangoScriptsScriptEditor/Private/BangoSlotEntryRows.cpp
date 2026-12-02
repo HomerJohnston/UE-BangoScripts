@@ -1,0 +1,354 @@
+#include "BangoSlotEntryRows.h"
+
+#include "BangoCommand.h"
+#include "BangoGraph.h"
+#include "SBangoEntryDragRow.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Styling/AppStyle.h"
+#include "Styling/CoreStyle.h"
+#include "Widgets/Input/SButton.h"
+#include "Widgets/Input/SCheckBox.h"
+#include "Widgets/Input/SEditableText.h"
+#include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
+#include "Widgets/Notifications/SNotificationList.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/SNullWidget.h"
+#include "Widgets/Text/STextBlock.h"
+
+#define LOCTEXT_NAMESPACE "BangoSlotEntryRows"
+
+namespace BangoSlotEntryRowsPrivate
+{
+	/** A refused edit: why, as a notification (the row is drawn again as it was). */
+	static void Notify(const FString& Error)
+	{
+		if (Error.IsEmpty())
+		{
+			return;
+		}
+		FNotificationInfo Info(FText::FromString(Error));
+		Info.ExpireDuration = 6.0f;
+		Info.bUseSuccessFailIcons = true;
+		if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+		{
+			Item->SetCompletionState(SNotificationItem::CS_Fail);
+		}
+	}
+
+	/** Whether Text is a whole number (a slot's): digits, maybe a '-' first. */
+	static bool IsWholeNumber(const FString& Text)
+	{
+		if (Text.IsEmpty())
+		{
+			return false;
+		}
+		for (int32 Index = 0; Index < Text.Len(); ++Index)
+		{
+			if (!FChar::IsDigit(Text[Index]) && !(Index == 0 && Text[Index] == TEXT('-') && Text.Len() > 1))
+			{
+				return false;
+			}
+		}
+		return Text.Len() <= 10;
+	}
+
+	static FSlateFontInfo SmallFont()
+	{
+		return FCoreStyle::GetDefaultFontStyle("Regular", 8);
+	}
+
+	/** A flag's toggle: on or off, as one undoable change each. */
+	static TSharedRef<SWidget> MakeFlagToggle(const FBangoNodeDecoratorContext& Context, int32 Entry, uint8 Flag, const FText& Label, const FText& ToolTip)
+	{
+		const bool bOn = Context.EntryFlags.IsValidIndex(Entry) && (Context.EntryFlags[Entry] & Flag) != 0;
+		const TFunction<bool(int32, uint8, bool, FString&)> SetFlag = Context.SetEntryFlag;
+		return SNew(SBox)
+			.Padding(FMargin(1.0f, 0.0f))
+			[
+				SNew(SCheckBox)
+				.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
+				.IsChecked(bOn ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
+				.ToolTipText(ToolTip)
+				.OnCheckStateChanged_Lambda([SetFlag, Entry, Flag](ECheckBoxState State)
+				{
+					FString Error;
+					if (SetFlag && !SetFlag(Entry, Flag, State == ECheckBoxState::Checked, Error))
+					{
+						Notify(Error);
+					}
+				})
+				[
+					SNew(STextBlock)
+					.Text(Label)
+					.Font(SmallFont())
+				]
+			];
+	}
+}
+
+TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorContext& Context)
+{
+	using namespace BangoSlotEntryRowsPrivate;
+	if (!Context.bEntries)
+	{
+		return nullptr;
+	}
+	const TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
+	const int32 Count = Context.EntryConditions.Num();
+	for (int32 Entry = 0; Entry < Count; ++Entry)
+	{
+		const int32 Slot = Context.EntrySlots.IsValidIndex(Entry) ? Context.EntrySlots[Entry] : 0;
+		const int32 Id = Context.EntryIds.IsValidIndex(Entry) ? Context.EntryIds[Entry] : 0;
+		const FString Goto = Context.EntryGotos.IsValidIndex(Entry) ? Context.EntryGotos[Entry] : FString();
+		const bool bInRow = Context.EntryDrawsStatements.IsValidIndex(Entry) && Context.EntryDrawsStatements[Entry];
+		const TArray<TSharedPtr<FBangoNodeDecoratorContext>>* Statements = Context.EntryStatements.IsValidIndex(Entry) ? &Context.EntryStatements[Entry] : nullptr;
+		const TSharedPtr<FBangoNodeDecoratorContext> Command = bInRow && Statements && Statements->Num() > 0 ? (*Statements)[0] : nullptr;
+		const bool bDisabled = Context.EntryDisabled.IsValidIndex(Entry) && Context.EntryDisabled[Entry];
+		const bool bDimmed = Context.bHasEntryDebug && !(Context.DebugEntryPassed.IsValidIndex(Entry) && Context.DebugEntryPassed[Entry]);
+		const bool bRunning = Context.bHasEntryDebug && Context.DebugRunningEntry == Entry;
+
+		// Its slot: a whole number; the slots go up (the node checks).
+		const TFunction<bool(int32, int32, FString&)> SetSlot = Context.SetEntrySlot;
+		const TSharedRef<SWidget> SlotBox = SNew(SBox)
+			.MinDesiredWidth(24.0f)
+			[
+				SNew(SEditableTextBox)
+				.Text(FText::FromString(FString::Printf(TEXT("%02d"), Slot)))
+				.Font(SmallFont())
+				.ToolTipText(LOCTEXT("SlotTip", "Its slot. Each slot offers its first entry whose condition passes and that isn't used up; the entries' slots go up."))
+				.OnTextCommitted_Lambda([SetSlot, Entry, Slot](const FText& Text, ETextCommit::Type)
+				{
+					const FString Typed = Text.ToString().TrimStartAndEnd();
+					if (!IsWholeNumber(Typed))
+					{
+						Notify(TEXT("A slot is a whole number, like 1 or 02."));
+						return;
+					}
+					FString Error;
+					const int32 NewSlot = FCString::Atoi(*Typed);
+					if (NewSlot != Slot && SetSlot && !SetSlot(Entry, NewSlot, Error))
+					{
+						Notify(Error);
+					}
+				})
+			];
+
+		// Its ID: faint, and selectable to copy.
+		const TSharedRef<SWidget> IdText = SNew(SBox)
+			.VAlign(VAlign_Center)
+			.Padding(FMargin(4.0f, 0.0f))
+			[
+				SNew(SEditableText)
+				.Text(FText::FromString(FString::Printf(TEXT("ID:%06d"), Id)))
+				.IsReadOnly(true)
+				.Font(SmallFont())
+				.ColorAndOpacity(FSlateColor(FLinearColor(1.0f, 1.0f, 1.0f, 0.45f)))
+				.ToolTipText(LOCTEXT("IdTip", "Its ID, unique across the project: what <once> and <showOnce> are kept by, and its command's first argument."))
+			];
+
+		// Its command, as written: typing a new one replaces it; emptying the box takes it out.
+		TSharedRef<SWidget> CommandWidget = SNullWidget::NullWidget;
+		if (bInRow)
+		{
+			const FString CommandText = Command.IsValid() ? Command->NodeText : FString();
+			const FString CommandError = Command.IsValid() ? Command->ErrorMessage : FString();
+			const TFunction<bool(const FString&, FString&)> SetText = Command.IsValid() ? Command->SetNodeText : TFunction<bool(const FString&, FString&)>();
+			const TFunction<bool(int32, int32, const FString&, FString&)> Insert = Context.InsertEntryStatement;
+			const TFunction<bool(int32, int32, FString&)> Remove = Context.RemoveEntryStatement;
+			CommandWidget = SNew(SEditableTextBox)
+				.Text(FText::FromString(CommandText))
+				.HintText(LOCTEXT("CommandHint", "Its command, like guybrush Say(\"Hi.\")"))
+				.Font(SmallFont())
+				.ToolTipText(CommandError.IsEmpty()
+					? LOCTEXT("CommandTip", "Its command, one call, as written in the script. It gets the entry's ID first: don't write it here.")
+					: FText::FromString(CommandError))
+				.ForegroundColor(CommandError.IsEmpty() ? FSlateColor::UseForeground() : FSlateColor(FLinearColor(1.0f, 0.35f, 0.35f)))
+				.OnTextCommitted_Lambda([SetText, Insert, Remove, Entry, CommandText](const FText& Text, ETextCommit::Type)
+				{
+					FString Typed = Text.ToString().TrimStartAndEnd();
+					Typed.RemoveFromEnd(TEXT(";"));
+					Typed.TrimEndInline();
+					if (Typed.Equals(CommandText, ESearchCase::CaseSensitive))
+					{
+						return;
+					}
+					FString Error;
+					bool bDone = true;
+					if (Typed.IsEmpty())
+					{
+						bDone = !Remove || Remove(Entry, 0, Error);
+					}
+					else if (SetText)
+					{
+						bDone = SetText(Typed, Error);
+					}
+					else if (Insert)
+					{
+						bDone = Insert(Entry, 0, Typed, Error);
+					}
+					if (!bDone)
+					{
+						Notify(Error);
+					}
+				});
+		}
+		else
+		{
+			CommandWidget = SNew(STextBlock)
+				.Text(LOCTEXT("AsNodes", "(nodes, wired to its pin: an entry is one command)"))
+				.Font(SmallFont())
+				.ColorAndOpacity(FSlateColor(FLinearColor(1.0f, 0.6f, 0.3f)));
+		}
+
+		// Its jump: a label's name, or nothing.
+		const TFunction<bool(int32, const FString&, FString&)> SetGoto = Context.SetEntryGoto;
+		const TSharedRef<SWidget> GotoBox = SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(FMargin(6.0f, 0.0f, 3.0f, 0.0f))
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("Arrow", "->"))
+				.Font(SmallFont())
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			[
+				SNew(SBox)
+				.MinDesiredWidth(80.0f)
+				[
+					SNew(SEditableTextBox)
+					.Text(FText::FromString(Goto))
+					.HintText(LOCTEXT("GotoHint", "label"))
+					.Font(SmallFont())
+					.ToolTipText(LOCTEXT("GotoTip", "Where the script goes after it: the block closes, then it goes to this label. Empty: the command decides what's next."))
+					.OnTextCommitted_Lambda([SetGoto, Entry, Goto](const FText& Text, ETextCommit::Type)
+					{
+						const FString Typed = Text.ToString().TrimStartAndEnd();
+						FString Error;
+						if (!Typed.Equals(Goto, ESearchCase::CaseSensitive) && SetGoto && !SetGoto(Entry, Typed, Error))
+						{
+							Notify(Error);
+						}
+					})
+				]
+			];
+
+		const TSharedRef<SWidget> Flags = SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+			[
+				MakeFlagToggle(Context, Entry, Bango::GraphEntryOnce, LOCTEXT("Once", "once"), LOCTEXT("OnceTip", "<once>: used up when it runs (from the block's next opening)."))
+			]
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				MakeFlagToggle(Context, Entry, Bango::GraphEntryShowOnce, LOCTEXT("ShowOnce", "show once"), LOCTEXT("ShowOnceTip", "<showOnce>: used up when it's shown (or runs)."))
+			]
+			+ SHorizontalBox::Slot().AutoWidth()
+			[
+				MakeFlagToggle(Context, Entry, Bango::GraphEntryFallback, LOCTEXT("Fallback", "fallback"), LOCTEXT("FallbackTip", "<fallback>: only when no other entry can be offered. Fallbacks go in the last slot."))
+			];
+
+		// The entry's pin: placed here only when its command is drawn as nodes (else it's hidden: nothing's wired to it).
+		const TSharedRef<SWidget> Pin = !bInRow && Context.MakePinWidget ? Context.MakePinWidget(Bango::NodePins::Entry(Entry)) : SNullWidget::NullWidget;
+
+		const TSharedRef<SWidget> Header = SNew(SBorder)
+			.BorderImage(bRunning ? FAppStyle::GetBrush("Graph.Node.Body") : FAppStyle::GetNoBrush())
+			.BorderBackgroundColor(bRunning ? FLinearColor(1.0f, 0.8f, 0.2f, 0.6f) : FLinearColor::Transparent)
+			.ColorAndOpacity(FLinearColor(1.0f, 1.0f, 1.0f, bDimmed || bDisabled ? 0.45f : 1.0f))
+			.Padding(FMargin(Bango::NodePins::EdgeInset, 2.0f, 0.0f, 2.0f))
+			[
+				SNew(SVerticalBox)
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot().AutoWidth()[ SlotBox ]
+					+ SHorizontalBox::Slot().AutoWidth()[ IdText ]
+					+ SHorizontalBox::Slot().FillWidth(1.0f).VAlign(VAlign_Center)[ CommandWidget ]
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[ Pin ]
+				]
+				+ SVerticalBox::Slot()
+				.AutoHeight()
+				.Padding(FMargin(28.0f, 2.0f, Bango::NodePins::EdgeInset, 0.0f))
+				[
+					SNew(SHorizontalBox)
+					+ SHorizontalBox::Slot()
+					.AutoWidth()
+					.VAlign(VAlign_Center)
+					.Padding(FMargin(0.0f, 0.0f, 3.0f, 0.0f))
+					[
+						SNew(STextBlock)
+						.Text(LOCTEXT("If", "if"))
+						.Font(SmallFont())
+					]
+					+ SHorizontalBox::Slot()
+					.FillWidth(1.0f)
+					[
+						Context.MakeEntryConditionWidget ? Context.MakeEntryConditionWidget(Entry) : SNullWidget::NullWidget
+					]
+					+ SHorizontalBox::Slot().AutoWidth()[ GotoBox ]
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[ Flags ]
+				]
+			];
+
+		Rows->AddSlot()
+			.AutoHeight()
+			[
+				SNew(SBangoEntryDragRow)
+				.Kind(EBangoEntryDragKind::Entry)
+				.GraphNode(Context.GraphNode)
+				.Entry(Entry)
+				.Header(Header)
+				.bShowsInsert(false)
+				.DragLabel(FText::Format(LOCTEXT("DragEntry", "Move entry {0}"), FText::AsNumber(Id)))
+				[
+					SNullWidget::NullWidget
+				]
+			];
+	}
+
+	// Add Entry: a new one in the next slot, with a new ID.
+	const TFunction<void()> AddEntry = Context.AddEntry;
+	Rows->AddSlot()
+		.AutoHeight()
+		.HAlign(HAlign_Left)
+		.Padding(FMargin(Bango::NodePins::EdgeInset, 4.0f, 0.0f, 0.0f))
+		[
+			SNew(SButton)
+			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+			.ToolTipText(LOCTEXT("AddEntryTip", "Add an entry in the next slot, with a new ID"))
+			.OnClicked_Lambda([AddEntry]()
+			{
+				if (AddEntry)
+				{
+					AddEntry();
+				}
+				return FReply::Handled();
+			})
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("AddEntry", "+ Add Entry"))
+				.Font(SmallFont())
+			]
+		];
+	return Rows;
+}
+
+TSharedPtr<IBangoNodeDecorator> Bango::FindNodeDecoratorFor(const FString& CommandName, const FBangoCommandSignature* Signature)
+{
+	if (TSharedPtr<IBangoNodeDecorator> Found = FindNodeDecorator(CommandName))
+	{
+		return Found;
+	}
+	if (Signature && Signature->bEntries)
+	{
+		static const TSharedRef<IBangoNodeDecorator> SlotEntryRows = MakeShared<FBangoSlotEntryRows>();
+		return SlotEntryRows;
+	}
+	return nullptr;
+}
+
+#undef LOCTEXT_NAMESPACE

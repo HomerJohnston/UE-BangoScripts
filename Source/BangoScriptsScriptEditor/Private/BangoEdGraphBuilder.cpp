@@ -38,8 +38,7 @@ namespace BangoScriptEditor
 		{
 			const FString Name = Bango::GetNodeCommandName(Node);
 			const FBangoCommandSignature* Signature = Name.IsEmpty() ? nullptr : Commands->FindCommand(Name);
-			const TSharedPtr<IBangoNodeDecorator> Decorator = Signature && Signature->bEntries && !Signature->EntriesHoldCommands.IsEmpty()
-				? Bango::FindNodeDecorator(Name) : nullptr;
+			const TSharedPtr<IBangoNodeDecorator> Decorator = Signature && Signature->bEntries ? Bango::FindNodeDecoratorFor(Name, Signature) : nullptr;
 			if (!Decorator.IsValid())
 			{
 				return nullptr;
@@ -84,6 +83,7 @@ namespace BangoScriptEditor
 			Node->KindValue = (uint8)Source.Kind;
 			Node->NodeID = Source.NodeID;
 			Node->Text = Source.Text;
+			Node->bEntryCommand = Source.bEntryCommand;
 			if (Source.Kind == EBangoGraphNodeKind::Sequence)
 			{
 				Node->SequenceOutputs = FMath::Max(Source.Branches.Num(), 1);
@@ -98,7 +98,12 @@ namespace BangoScriptEditor
 				Node->CaseValues = Source.CaseValues;
 				Node->EntryDisabled = Source.EntryDisabled;
 				Node->EntryDisabled.SetNum(Node->CaseValues.Num());
-				Node->bEntryDefault = Source.bEntryDefault && Node->CaseValues.Num() > 0;
+				Node->bEntryDefault = false;
+				Node->EntrySlots = Source.EntrySlots;
+				Node->EntryIds = Source.EntryIds;
+				Node->EntryGotos = Source.EntryGotos;
+				Node->EntryFlags = Source.EntryFlags;
+				Node->SyncEntryData();
 				Node->EntryRows.SetNum(Node->CaseValues.Num());
 				if (const FBangoFoldedNode* FoldedNode = Folded.FindByPredicate([&Source](const FBangoFoldedNode& Each) { return Each.NodeID == Source.NodeID; }))
 				{
@@ -368,7 +373,24 @@ namespace BangoScriptEditor
 					Out.bEntries = true;
 					Out.EntryDisabled = Node->EntryDisabled;
 					Out.EntryDisabled.SetNum(Node->CaseValues.Num());
-					Out.bEntryDefault = Node->HasDefaultEntry();
+					Out.bEntryDefault = false;
+					const int32 Count = Node->CaseValues.Num();
+					Out.EntrySlots = Node->EntrySlots;
+					Out.EntryIds = Node->EntryIds;
+					Out.EntryGotos = Node->EntryGotos;
+					Out.EntryFlags = Node->EntryFlags;
+					Out.EntrySlots.SetNum(FMath::Min(Out.EntrySlots.Num(), Count));
+					Out.EntryIds.SetNum(FMath::Min(Out.EntryIds.Num(), Count));
+					while (Out.EntrySlots.Num() < Count)
+					{
+						Out.EntrySlots.Add(Out.EntrySlots.Num() > 0 ? Out.EntrySlots.Last() + 1 : 1);
+					}
+					while (Out.EntryIds.Num() < Count)
+					{
+						Out.EntryIds.Add(Node->MakeNewEntryId() + Out.EntryIds.Num());
+					}
+					Out.EntryGotos.SetNum(Count);
+					Out.EntryFlags.SetNum(Count);
 				}
 				for (int32 Branch = 0; Branch < Node->GetBranchCount(); ++Branch)
 				{

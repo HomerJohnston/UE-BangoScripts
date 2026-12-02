@@ -99,6 +99,8 @@ namespace BangoProgramPrivate
 			return FString::Printf(TEXT("block %d entry %d -> %d"), I.A, I.B, I.C);
 		case EBangoOp::EntryResult:
 		case EBangoOp::EntryEnd:
+		case EBangoOp::EntryArgs:
+		case EBangoOp::EntryArgsPush:
 			return FString::Printf(TEXT("block %d entry %d"), I.A, I.B);
 		case EBangoOp::CallReflected:
 			return FString::Printf(TEXT("%s %d%s"), Program.Names.IsValidIndex(I.A) ? *Program.Names[I.A] : TEXT("<bad name>"), I.B, I.C ? TEXT(" +result") : TEXT(""));
@@ -176,6 +178,8 @@ namespace Bango
 		case EBangoOp::EntryResult:        return TEXT("EntryResult");
 		case EBangoOp::EntryCheckEnd:      return TEXT("EntryCheckEnd");
 		case EBangoOp::EntryEnd:           return TEXT("EntryEnd");
+		case EBangoOp::EntryArgs:          return TEXT("EntryArgs");
+		case EBangoOp::EntryArgsPush:      return TEXT("EntryArgsPush");
 		case EBangoOp::CallCommandInPlace: return TEXT("CallCommandInPlace");
 		case EBangoOp::ForEachNext:        return TEXT("ForEachNext");
 		case EBangoOp::WaitBegin:          return TEXT("WaitBegin");
