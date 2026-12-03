@@ -225,6 +225,8 @@ static const TCHAR* const GBangoGraphRoundTripSources[] =
 {
 	// Commands with entries (spec section 7): a row per entry; disabled ones; jumps, conditions and flags; in a function.
 	TEXT("global bool hasKey;\n@john Prompt()\n{\n\t01 ID:000001 \"guy\" Say(\"Key\") -> key if (hasKey) <once>;\n\t/* 01 ID:000002 Say(\"Later\"); */\n\t// bye\n\t02 ID:000003 Say(\"Bye\") <showOnce>;\n\t03 ID:000004 Say(\"Nothing\") <fallback>;\n}\nLog(\"after\");\nlabel key;\n"),
+	// Entries keyed by their text (no ID:), beside numbered ones.
+	TEXT("#TEXT_NAMESPACE \"Q\"\n@john Prompt()\n{\n\t01 @guy Say(TEXT(\"EWB702\", \"Hi.\")) -> key if (hasKey) <once>;\n\t/* 01 Say(TEXT(\"HAA564\", \"Later\")); */\n\t02 ID:000003 Say(\"Bye\") <showOnce>;\n\t03;\n}\nlabel key;\n"),
 	TEXT("Ask(2);\n\nfunction void Ask(int _n)\n{\n\tSpeech(0)\n\t{\n\t\t01 ID:000010 Say(_n) if (_n > 1 && Ready());\n\t}\n\tSpeech(0)\n\t{\n\t\tSay(1);\n\t}\n\tSpeech(0)\n\t{\n\t}\n}\n"),
 	// Defines (spec section 4, Defines): names like any other in a field, and a case value.
 	TEXT("global int mode ?= SELECT_RANDOM;\nint _pick = BOSS_LEVELS[1] + SELECT_RANDOM;\nswitch (mode)\n{\ncase SELECT_RANDOM:\n{\n\tmode = 0;\n}\ncase 2:\n{\n}\n}\n"),

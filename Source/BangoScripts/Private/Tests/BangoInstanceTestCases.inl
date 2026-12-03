@@ -12,10 +12,10 @@
 class FBangoTestEntities : public IBangoEntityResolver
 {
 public:
-	virtual bool IsEntityRegistered(const FString& Name) const override
+	virtual bool IsEntityRegistered(FName Name) const override
 	{
-		return Name.Equals(TEXT("john"), ESearchCase::CaseSensitive) || Name.Equals(TEXT("player"), ESearchCase::CaseSensitive)
-			|| Bango::IsPlayerEntityName(Name);
+		// FName compares ignoring case, as entity names do (@JOHN is @john).
+		return Name == FName(TEXT("john")) || Name == FName(TEXT("player")) || Name == Bango::GetPlayerEntityName();
 	}
 };
 
@@ -102,7 +102,7 @@ static void BangoMakeRuntimeTestCommands(FBangoCommandTable& Table, TArray<FStri
 	Speak.Signature = FBangoCommandSignature::Make(TEXT("Speak")).Target(Entity).Param(TEXT("text"), String);
 	Speak.Start = [&Log](FBangoCommandCall& Call)
 	{
-		Log.Add(Call.Target.GetEntityName() + TEXT(": ") + Call.Args[0].GetString());
+		Log.Add(Call.Target.GetEntity().ToString() + TEXT(": ") + Call.Args[0].GetString());
 		return EBangoCommandResult::Done;
 	};
 	Table.Add(Speak, Error);
@@ -111,7 +111,7 @@ static void BangoMakeRuntimeTestCommands(FBangoCommandTable& Table, TArray<FStri
 	GetName.Signature = FBangoCommandSignature::Make(TEXT("GetName")).Target(Entity).Returns(String);
 	GetName.Start = [](FBangoCommandCall& Call)
 	{
-		Call.Result = FBangoValue::MakeString(Call.Target.GetEntityName());
+		Call.Result = FBangoValue::MakeString(Call.Target.GetEntity().ToString());
 		return EBangoCommandResult::Done;
 	};
 	Table.Add(GetName, Error);
@@ -121,7 +121,7 @@ static void BangoMakeRuntimeTestCommands(FBangoCommandTable& Table, TArray<FStri
 	IsNull.Signature = FBangoCommandSignature::Make(TEXT("IsNull")).Param(TEXT("Entity"), Entity).MayBeNil().Returns(FBangoType::Bool());
 	IsNull.Start = [](FBangoCommandCall& Call)
 	{
-		Call.Result = FBangoValue::MakeBool(Call.Args[0].IsNil() || !FBangoTestEntities().IsEntityRegistered(Call.Args[0].GetEntityName()));
+		Call.Result = FBangoValue::MakeBool(Call.Args[0].IsNil() || !FBangoTestEntities().IsEntityRegistered(Call.Args[0].GetEntity()));
 		return EBangoCommandResult::Done;
 	};
 	Table.Add(IsNull, Error);
@@ -338,7 +338,14 @@ static void BangoRunScript(const TCHAR* Source, FBangoRuntimeTestResult& Out, in
 	if (Owner)
 	{
 		FBangoScriptOwner ScriptOwner;
-		(Owner[0] == TEXT('!') ? ScriptOwner.Problem : ScriptOwner.BangoName) = Owner[0] == TEXT('!') ? Owner + 1 : Owner;
+		if (Owner[0] == TEXT('!'))
+		{
+			ScriptOwner.Problem = Owner + 1;
+		}
+		else
+		{
+			ScriptOwner.BangoName = Owner;
+		}
 		Instance.SetOwner(ScriptOwner);
 	}
 	FBangoRuntimeError StartError;
@@ -541,6 +548,7 @@ static const FBangoRuntimeTestCase GBangoRuntimeTestCases[] =
 	{ TEXT("top-level return"), TEXT("Talk(\"a\");\nreturn;\nTalk(\"b\");"), TEXT("a"), nullptr, nullptr },
 	{ TEXT("globals"), TEXT("global int gold;\ngold = 5;\ngold += 2;\nTalk(\"{0}\", gold);"), TEXT("7"), nullptr, nullptr },
 	{ TEXT("undeclared globals"), TEXT("if (flag)\n{\n\tboss Speak(\"hi\");\n};\nTalk(\"{0}\", boss GetName());"), TEXT("john: hi|john"), nullptr, nullptr },
+	{ TEXT("Bango IDs ignore case"), TEXT("@JOHN Speak(\"a\");\nTalk(\"{0} {1} {2}\", @JOHN == @john, @John != @jOhN, [@John, @ghost]);"), TEXT("JOHN: a|true false [JOHN, ghost]"), nullptr, nullptr },
 	{ TEXT("Bango IDs"), TEXT("entity _e = @john;\n_e Speak(\"a\");\n@player Speak(\"b\");\nTalk(\"{0} {1} {2} {3}\", _e, [@john, @ghost], @john == _e, @john != @player);"), TEXT("john: a|player: b|john [john, ghost] true true"), nullptr, nullptr },
 	{ TEXT("Bango ID that isn't in the level, unused"), TEXT("entity _g = @ghost;\nTalk(\"{0}\", _g);"), TEXT("ghost"), nullptr, nullptr },
 	{ TEXT("Bango IDs as parameter defaults"), TEXT("#inputs (entity _who = @john, entity[] _all = [@john, @player])\n_who Speak(\"hi\");\nforEach (_x in _all)\n{\n\t_x Speak(\"all\");\n};"), TEXT("john: hi|john: all|player: all"), nullptr, nullptr },
@@ -2315,6 +2323,35 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				};
 				AddEntryCommand(CloseRuns);
 
+				// KSay(Line, N): an entry's command keyed by its text: its entry's ID is Line's key, and it gets no ID.
+				FBangoCommand KSay;
+				KSay.Signature = FBangoCommandSignature::Make(TEXT("KSay")).Param(TEXT("Line"), FBangoType::Text()).Param(TEXT("N"), FBangoType::Int()).EntryIdFromTextKey(TEXT("Line"));
+				KSay.Start = [&EntryLog](FBangoCommandCall& Call)
+				{
+					EntryLog.Add(FString::Printf(TEXT("say %lld"), (long long)Call.Args[1].GetInt()));
+					return EBangoCommandResult::Done;
+				};
+				AddEntryCommand(KSay);
+
+				// KTalk(): notes its entries' IDs (GetEntryKey), then runs the first slot's candidate.
+				FBangoCommand KTalk;
+				KTalk.Signature = FBangoCommandSignature::Make(TEXT("KTalk")).Block().Entries();
+				KTalk.Start = [&EntryLog, NextCandidate](FBangoCommandCall& Call)
+				{
+					FString Keys;
+					for (int32 Entry = 0; Entry < Call.GetEntryCount(); ++Entry)
+					{
+						Keys += FString::Printf(TEXT(" %s/%d"), *Call.GetEntryKey(Entry), Call.GetEntryId(Entry));
+					}
+					EntryLog.Add(TEXT("keys") + Keys);
+					if (NextCandidate(Call, -1) >= 0)
+					{
+						Call.RunEntry(NextCandidate(Call, -1));
+					}
+					return EBangoCommandResult::Done;
+				};
+				AddEntryCommand(KTalk);
+
 				// A block command without entries.
 				FBangoCommand Plain;
 				Plain.Signature = FBangoCommandSignature::Make(TEXT("Plain")).Block();
@@ -2344,6 +2381,12 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				FBangoCommand OnlyBlock;
 				OnlyBlock.Signature = FBangoCommandSignature::Make(TEXT("OnlyBlock")).Param(TEXT("ID"), FBangoType::Int()).Block().OnlyInEntriesOf({ TEXT("Talk") });
 				Expect(!Bad.Add(OnlyBlock, AddError) && AddError.Contains(TEXT("can't take a block")), TEXT("entries: OnlyInEntriesOf has no block"));
+				FBangoCommand KeyedNoParam;
+				KeyedNoParam.Signature = FBangoCommandSignature::Make(TEXT("KeyedNoParam")).Param(TEXT("Line"), FBangoType::String()).EntryIdFromTextKey(TEXT("Line"));
+				Expect(!Bad.Add(KeyedNoParam, AddError) && AddError.Contains(TEXT("no text parameter of that name")), TEXT("entries: EntryIdFromTextKey needs a text parameter"));
+				FBangoCommand KeyedOnly;
+				KeyedOnly.Signature = FBangoCommandSignature::Make(TEXT("KeyedOnly")).Param(TEXT("Line"), FBangoType::Text()).EntryIdFromTextKey(TEXT("Line")).OnlyInEntriesOf({ TEXT("Talk") });
+				Expect(Bad.Add(KeyedOnly, AddError), TEXT("entries: OnlyInEntriesOf with EntryIdFromTextKey needs no int first"));
 			}
 
 			FBangoExecContext EntryContext = Context;
@@ -2425,6 +2468,12 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				{ TEXT("a disabled entry is left out"),
 					TEXT("global int out;\nTalk(0)\n{\n\t/* 1 ID:1 Line(1); */\n\t2 ID:2 Line(2);\n}\nout = 1;"),
 					TEXT("open E 0, line 2 2, end 0, close"), 1, -1 },
+				{ TEXT("keyed by their text: no ID:, the key is the ID, <once> kept by it, mixed with numbered entries"),
+					TEXT("global int out;\nfor (int _i = 0; _i < 2; _i++)\n{\n\tKTalk()\n\t{\n\t\t1 KSay(TEXT_NS(\"N\", \"K1\", \"a\"), 1) <once>;\n\t\t1 KSay(TEXT_NS(\"NS\", \"K2\", \"b\"), 2);\n\t\t2 ID:56 Line(3);\n\t}\n}\nout = 1;"),
+					TEXT("keys K1/0 K2/0 56/56, say 1, keys K1/0 K2/0 56/56, say 2"), 1, -1 },
+				{ TEXT("on a keyed entry's line, ID is an ordinary name"),
+					TEXT("global int out;\nglobal int ID = 7;\nKTalk()\n{\n\t1 KSay(TEXT_NS(\"N\", \"K9\", \"a\"), ID);\n}\nout = 1;"),
+					TEXT("keys K9/0, say 7"), 1, -1 },
 				{ TEXT("<once>: used up from the block's next opening, and the slot's next entry steps in"),
 					TEXT("global int out;\nfor (int _i = 0; _i < 3; _i++)\n{\n\tTalk(1)\n\t{\n\t\t1 ID:10 Line(1) <once>;\n\t\t1 ID:11 Line(2);\n\t}\n}\nout = 1;"),
 					TEXT("open EE 0, line 10 1, end 0, close, open uE 1, line 11 2, end 1, close, open uE 1, line 11 2, end 1, close"), 1, -1 },
@@ -2600,6 +2649,12 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					{ TEXT("a condition that isn't a bool"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) if (1);\n}"), TEXT("bool") },
 					{ TEXT("-> to a label that isn't there"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) -> nowhere;\n}"), TEXT("There is no label 'nowhere'") },
 					{ TEXT("an entry with no command yet"), TEXT("Talk(0)\n{\n\t1 ID:7;\n}"), TEXT("Entry 7 has no command yet") },
+					{ TEXT("a keyed entry with no command yet"), TEXT("Talk(0)\n{\n\t1;\n}"), TEXT("This entry has no command yet") },
+					{ TEXT("an entry without ID: whose command isn't keyed"), TEXT("Talk(0)\n{\n\t1 Line(1);\n}"), TEXT("Expected 'ID:' and the entry's ID after its slot number") },
+					{ TEXT("ID: on an entry keyed by its text"), TEXT("KTalk()\n{\n\t1 ID:3 KSay(TEXT_NS(\"N\", \"K1\", \"a\"), 1);\n}"), TEXT("its ID is its line's text key (the key of its 'Line'). Take out 'ID:3'") },
+					{ TEXT("a keyed entry's text without a key"), TEXT("KTalk()\n{\n\t1 KSay(TEXT_INV(\"a\"), 1);\n}"), TEXT("An entry's line needs a keyed text for 'Line' of 'KSay'") },
+					{ TEXT("a keyed entry's text that isn't written out"), TEXT("text _t;\nKTalk()\n{\n\t1 KSay(_t, 1);\n}"), TEXT("An entry's line needs a keyed text") },
+					{ TEXT("two entries with one key, in different blocks"), TEXT("KTalk()\n{\n\t1 KSay(TEXT_NS(\"N\", \"K1\", \"a\"), 1);\n}\nKTalk()\n{\n\t1 KSay(TEXT_NS(\"Other\", \"K1\", \"b\"), 2);\n}"), TEXT("The key 'K1' is already the ID of the entry on line 3") },
 					{ TEXT("-> into a block"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) -> inside;\n}\nif (true)\n{\n\tfor (int _i = 0; _i < 1; _i++)\n\t{\n\t\tlabel inside;\n\t}\n}"), TEXT("jumps into a for or forEach loop") },
 				};
 				for (const FEntryCompileError& Case : EntryCompileErrors)
@@ -2610,6 +2665,21 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					Expect(!bCompiled && ErrorCompileError.Message.Contains(Case.Contains),
 						*FString::Printf(TEXT("entries: %s. Got: %s"), Case.Name, bCompiled ? TEXT("it compiled") : *ErrorCompileError.Message));
 				}
+
+				// Finding entry keys in a script's text (for the project-wide check), and in one command's text (the editor's).
+				TArray<FString> Keys;
+				TArray<int32> KeyLines;
+				Bango::FindEntryTextKeys(TEXT("KTalk()\n{\n\t1 KSay(TEXT_NS(\"N\", \"A1\", \"a\"), 1);\n\t/* 2 KSay(TEXT_NS(\"N\", \"A2\", \"b\"), 2); */\n\t3 ID:5 Line(1);\n\t4 KSay(TEXT_INV(\"c\"), 3);\n}"),
+					EntryTable, Keys, &KeyLines);
+				Expect(Keys.Num() == 1 && Keys[0] == TEXT("A1") && KeyLines.Num() == 1 && KeyLines[0] == 3,
+					*FString::Printf(TEXT("entries: the keys in a script: %d found"), Keys.Num()));
+				FString FoundKey;
+				FString FoundError;
+				Expect(Bango::FindEntryCommandTextKey(TEXT("KSay(TEXT_NS(\"N\", \"B7\", \"x\"), 1)"), EntryTable, FoundKey, FoundError) && FoundKey == TEXT("B7"),
+					*FString::Printf(TEXT("entries: a command's key: '%s' %s"), *FoundKey, *FoundError));
+				Expect(!Bango::FindEntryCommandTextKey(TEXT("KSay(TEXT_INV(\"x\"), 1)"), EntryTable, FoundKey, FoundError) && FoundError.Contains(TEXT("needs a keyed text")),
+					TEXT("entries: a command's text without a key"));
+				Expect(!Bango::FindEntryCommandTextKey(TEXT("Line(1)"), EntryTable, FoundKey, FoundError), TEXT("entries: a command that isn't keyed"));
 			}
 		}
 
@@ -3439,7 +3509,7 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 			TArray<FString> Calls;
 			Context.CallReflected = [&Calls](const FBangoValue& Target, const FString& Name, const TArray<FBangoValue>& Args, bool bWantResult, FBangoValue& OutResult, FString& OutError)
 			{
-				FString Call = Target.GetEntityName() + TEXT(" ") + Name + TEXT("(");
+				FString Call = Target.GetEntity().ToString() + TEXT(" ") + Name + TEXT("(");
 				for (int32 i = 0; i < Args.Num(); ++i)
 				{
 					Call += (i > 0 ? TEXT(", ") : TEXT("")) + (Args[i].IsNil() ? FString(TEXT("nil")) : Args[i].ToDisplayString());
@@ -3504,7 +3574,7 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				{
 					Sites += FString::Printf(TEXT("%s.%s/%d%s@%d:%d "), *Site.TargetEntity, *Site.Name, Site.NumArgs, Site.bResultUsed ? TEXT("+result") : TEXT(""), Site.Line, Site.Column);
 				}
-				const FString WantSites = FString::Printf(TEXT("light.TurnOn/1@2:13 x.A/0+result@3:21 %s.B/0@4:11 .C/2@5:9 "), *Bango::GetSelfEntityName());
+				const FString WantSites = FString::Printf(TEXT("light.TurnOn/1@2:13 x.A/0+result@3:21 %s.B/0@4:11 .C/2@5:9 "), *Bango::GetSelfEntityName().ToString());
 				Expect(bCompiled && Sites == WantSites, *FString::Printf(TEXT("call: sites: %s (want %s) %s"), *Sites, *WantSites, *SiteError.ToString()));
 
 				FBangoCallableFunction TurnOn;

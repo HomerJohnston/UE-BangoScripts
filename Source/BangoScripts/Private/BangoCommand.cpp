@@ -532,6 +532,12 @@ FBangoCommandSignature& FBangoCommandSignature::OnlyInEntriesOf(const TArray<FSt
 	return *this;
 }
 
+FBangoCommandSignature& FBangoCommandSignature::EntryIdFromTextKey(const FString& ParamName)
+{
+	EntryIdTextParam = ParamName;
+	return *this;
+}
+
 bool FBangoCommandCall::IsFallbackSlot(int32 Slot) const
 {
 	for (int32 Index = 0; Index < EntrySlotIndex.Num(); ++Index)
@@ -659,9 +665,24 @@ bool FBangoCommandTable::Add(const FBangoCommand& Command, FString& OutError)
 			OutError = FString::Printf(TEXT("'%s' is only for entries (OnlyInEntriesOf), so it can't take a block: an entry is one command and nothing else."), *Name);
 			return false;
 		}
-		if (Command.Signature.Params.Num() == 0 || Command.Signature.Params[0].Type != FBangoType::Int())
+		if (Command.Signature.EntryIdTextParam.IsEmpty() && (Command.Signature.Params.Num() == 0 || Command.Signature.Params[0].Type != FBangoType::Int()))
 		{
-			OutError = FString::Printf(TEXT("'%s' is only for entries (OnlyInEntriesOf), so its first parameter must be an int: the entry's ID."), *Name);
+			OutError = FString::Printf(TEXT("'%s' is only for entries (OnlyInEntriesOf), so its first parameter must be an int: the entry's ID (or its entries' IDs are a text's key: EntryIdFromTextKey)."), *Name);
+			return false;
+		}
+	}
+	if (!Command.Signature.EntryIdTextParam.IsEmpty())
+	{
+		const FString& TextParam = Command.Signature.EntryIdTextParam;
+		const FBangoCommandParam* Param = Command.Signature.Params.FindByPredicate([&TextParam](const FBangoCommandParam& Each) { return Each.Name.Equals(TextParam, ESearchCase::CaseSensitive); });
+		if (!Param || Param->Type != FBangoType::Text())
+		{
+			OutError = FString::Printf(TEXT("'%s' takes its entries' IDs from the key of its parameter '%s' (EntryIdFromTextKey), but it has no text parameter of that name."), *Name, *TextParam);
+			return false;
+		}
+		if (Command.Signature.bBlock)
+		{
+			OutError = FString::Printf(TEXT("'%s' takes its entries' IDs from a text key (EntryIdFromTextKey), so it's an entry's command, which can't take a block."), *Name);
 			return false;
 		}
 	}

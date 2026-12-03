@@ -20,6 +20,11 @@ enum class EBangoCompletionKind : uint8
 	Define,
 	/** A keyword or type name, like `while`, `switch`, `int` or `nil`. */
 	Keyword,
+	/**
+	 * An entity name after `@`: an actor's Bango ID name in the open level, or a name another plugin lists
+	 * (UBangoActorRegistry::AddEntityNameLister), like a dialogue system's character.
+	 */
+	Entity,
 };
 
 /** One entry in the autocomplete list. */
@@ -71,6 +76,22 @@ public:
 	 * inside a string or a comment, a label's name, and a name being declared (right after a type).
 	 */
 	static bool FindWordBeforeCursor(const FString& Line, int32 CursorColumn, int32& OutWordStart);
+
+	/**
+	 * The entity name being typed after an `@`: the letters, digits and `_` between the `@` and the cursor, maybe none
+	 * yet (`@|`: the list opens as the `@` is typed). False if the cursor isn't in one, it starts with a digit, or the
+	 * `@` is in a string or a comment. The list then holds entity names (MergeEntityItems), not the usual names.
+	 */
+	static bool FindEntityWordBeforeCursor(const FString& Line, int32 CursorColumn, int32& OutWordStart);
+
+	/**
+	 * The entity names to offer after `@`: First (the open level's Bango ID names), then Then (names other plugins
+	 * list), each name once, whatever its case (`hojo` and `HoJo` are one name, as entity names are FNames; the first
+	 * spelling is kept, so a Bango ID name wins over a listed one), sorted by name ignoring case. Each item's Kind
+	 * becomes Entity.
+	 */
+	static void MergeEntityItems(const TArray<FBangoCompletionItem>& First, const TArray<FBangoCompletionItem>& Then,
+		TArray<FBangoCompletionItem>& OutItems);
 
 	/**
 	 * The language's keywords and type names, as items (Detail says what kind of word it is). With bValuesOnly, just

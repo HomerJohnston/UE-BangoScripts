@@ -44,7 +44,7 @@ void UBangoIDActorComponent::RegisterName()
 
 	// No name is fine: the actor is still usable in scripts (by its Level or Automatic ID, made when first used).
 	// Not counted as a try: it may be given an Automatic ID later, and that is registered then.
-	if (BangoName.IsEmpty() && AutomaticID.IsEmpty())
+	if (BangoName.IsNone() && AutomaticID.IsNone())
 	{
 		return;
 	}
@@ -60,9 +60,9 @@ void UBangoIDActorComponent::RegisterName()
 	}
 
 	// The automatic ID first, so a name given as well (which shouldn't happen) is the one scripts get from now on.
-	for (const FString& Name : { AutomaticID, BangoName.ToString() })
+	for (const FName Name : { AutomaticID, BangoName.Name })
 	{
-		if (Name.IsEmpty())
+		if (Name.IsNone())
 		{
 			continue;
 		}
@@ -87,7 +87,7 @@ void UBangoIDActorComponent::UnregisterName()
 {
 	if (UBangoActorRegistry* Registry = UBangoActorRegistry::Get(this))
 	{
-		for (const FString& Name : RegisteredNames)
+		for (const FName Name : RegisteredNames)
 		{
 			Registry->Unregister(Name, GetOwner());
 		}

@@ -120,7 +120,10 @@ private:
 	bool FieldTakesCompletion(int32 FieldIndex, const FString& Typed) const;
 	void QueueCompletionUpdate(int32 FieldIndex, bool bMayOpen);
 	void UpdateCompletion(int32 FieldIndex, bool bMayOpen);
-	void GatherCompletionItems();
+	/** bEntities: the names that can follow `@`, not the usual names (bCompletionForEntities). */
+	void GatherCompletionItems(bool bEntities);
+	/** What the open list holds: entity names (after `@`), or the usual names. */
+	bool bCompletionForEntities = false;
 	void CloseCompletion();
 	void MoveCompletionSelection(int32 Delta);
 	void AcceptCompletion(int32 FieldIndex);

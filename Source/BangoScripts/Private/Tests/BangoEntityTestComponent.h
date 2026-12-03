@@ -15,7 +15,7 @@ class UBangoEntityTestComponent : public USceneComponent, public IBangoEntity
 
 public:
 	UPROPERTY(SaveGame)
-	FString EntityID;
+	FName EntityID;
 
 	/** For `call` on a component. */
 	UPROPERTY()
@@ -32,8 +32,8 @@ public:
 	UPROPERTY()
 	TArray<FBangoInlineScript> Steps;
 
-	virtual FString GetBangoEntityID() const override { return EntityID; }
-	virtual void SetBangoEntityID(const FString& ID) override { EntityID = ID; }
+	virtual FName GetBangoEntityID() const override { return EntityID; }
+	virtual void SetBangoEntityID(FName ID) override { EntityID = ID; }
 };
 
 /** For the same tests: a component with no place in the world, that keeps no ID of its own. */

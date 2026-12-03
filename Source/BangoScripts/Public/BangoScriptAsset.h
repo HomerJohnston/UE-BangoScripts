@@ -46,10 +46,22 @@ public:
 	/** The asset registry tag with the entry IDs in its text (EntryIdsTag: "56,123457,..."), for finding them across the project unloaded. */
 	virtual void GetAssetRegistryTags(FAssetRegistryTagsContext Context) const override;
 	static const FName EntryIdsTag;
+	/** The asset registry tag with the keys of its entries keyed by their text (one per line), as EntryIdsTag. */
+	static const FName EntryKeysTag;
 #endif
 };
 
 #if WITH_EDITOR
+/** Where an entry key is used (Bango::CollectProjectEntryKeys). */
+struct FBangoEntryKeyUse
+{
+	FString Key;
+	/** The script's name (its asset path, as UBangoScriptAsset::GetScriptName). */
+	FString Script;
+	/** Its line, from 1; 0 if it was read from the asset's tag (an asset that isn't loaded). */
+	int32 Line = 0;
+};
+
 /** Where an entry ID is used (Bango::CollectProjectEntryIds). */
 struct FBangoEntryIdUse
 {
@@ -68,5 +80,11 @@ namespace Bango
 	 * as of its last save. Inline scripts aren't included.
 	 */
 	BANGOSCRIPTS_API void CollectProjectEntryIds(TArray<FBangoEntryIdUse>& OutUses);
+
+	/**
+	 * Every entry key in the project's Bango Script assets: the keys of entries keyed by their text (spec section 7,
+	 * Entries keyed by their text), as CollectProjectEntryIds, with the commands registered now (Bango::FindEntryTextKeys).
+	 */
+	BANGOSCRIPTS_API void CollectProjectEntryKeys(TArray<FBangoEntryKeyUse>& OutUses);
 }
 #endif

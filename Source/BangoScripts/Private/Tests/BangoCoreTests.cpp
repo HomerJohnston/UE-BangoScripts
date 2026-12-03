@@ -80,6 +80,10 @@ bool FBangoValueTest::RunTest(const FString& Parameters)
 
 	TestEqual(TEXT("debug string"), FBangoValue::MakeArray(FBangoType::Int(), { FBangoValue::MakeInt(1), NilInt }).ToDebugString(), FString(TEXT("[1, nil]")));
 	TestEqual(TEXT("entity debug string"), FBangoValue::MakeEntity(TEXT("john")).ToDebugString(), FString(TEXT("@john")));
+	// Entity names are FNames: compared ignoring case (spec section 4).
+	TestTrue(TEXT("entities compare ignoring case"), FBangoValue::MakeEntity(TEXT("HoJo")) == FBangoValue::MakeEntity(TEXT("hOjO")));
+	TestFalse(TEXT("different entities differ"), FBangoValue::MakeEntity(TEXT("hojo")) == FBangoValue::MakeEntity(TEXT("john")));
+	TestTrue(TEXT("an entity's FName"), FBangoValue::MakeEntity(TEXT("john")).GetEntity() == FName(TEXT("JOHN")));
 	TestEqual(TEXT("vector debug string"), FBangoValue::MakeVector3(1.0, -2.5, 3.0).ToDebugString(), FString(TEXT("(1.0, -2.5, 3.0)")));
 	TestEqual(TEXT("vector2 display string"), FBangoValue::MakeVector2(0.5, 4.0).ToDisplayString(), FString(TEXT("(0.5, 4.0)")));
 	TestTrue(TEXT("vectors compare by value"), FBangoValue::MakeVector3(1.0, 2.0, 3.0) == FBangoValue::MakeVector3(1.0, 2.0, 3.0));
@@ -257,6 +261,8 @@ bool FBangoSerializationTest::RunTest(const FString& Parameters)
 	{
 		TestTrue(FString::Printf(TEXT("round trip %s"), *Originals[i].ToDebugString()), Loaded[i] == Originals[i]);
 	}
+	// An entity is saved as its text, so it's the same name when loaded (an FName's number differs between runs).
+	TestTrue(TEXT("an entity is loaded as its name"), Loaded.IsValidIndex(4) && Loaded[4].GetEntity() == FName(TEXT("john")));
 	return true;
 }
 

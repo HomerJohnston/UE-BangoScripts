@@ -29,9 +29,9 @@ class BANGOSCRIPTS_API IBangoEntity
 	GENERATED_BODY()
 
 public:
-	/** The ID kept, or empty if it has none yet. */
-	virtual FString GetBangoEntityID() const = 0;
+	/** The ID kept, or none if it has none yet. */
+	virtual FName GetBangoEntityID() const = 0;
 
 	/** Keeps ID (an Automatic ID Bango made for it). */
-	virtual void SetBangoEntityID(const FString& ID) = 0;
+	virtual void SetBangoEntityID(FName ID) = 0;
 };

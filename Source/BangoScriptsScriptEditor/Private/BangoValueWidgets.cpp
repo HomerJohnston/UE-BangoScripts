@@ -1,6 +1,8 @@
 #include "BangoValueWidgets.h"
 
+#include "BangoActorRegistry.h"
 #include "BangoCompiler.h"
+#include "BangoCompletion.h"
 #include "BangoEditorStyle.h"
 #include "BangoGraphEdit.h"
 #include "BangoGraphLayout.h"
@@ -161,28 +163,48 @@ void SBangoActorNamePicker::GetNamedActors(TArray<FNamedActor>& OutActors)
 	{
 		return;
 	}
-	for (TObjectIterator<UBangoIDActorComponent> It; It; ++It)
+	// Bango ID names, and other plugins' names for actors without one (a dialogue system's characters).
+	TArray<FBangoLevelEntityName> LevelNames;
+	UBangoActorRegistry::GatherLevelEntityNames(*World, LevelNames);
+	for (const FBangoLevelEntityName& Each : LevelNames)
 	{
-		const UBangoIDActorComponent* Component = *It;
-		if (!IsValid(Component) || Component->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) || Component->GetWorld() != World)
-		{
-			continue;
-		}
-		const AActor* Actor = Component->GetOwner();
-		const FString Name = Component->BangoName.ToString();
-		if (!IsValid(Actor) || Name.IsEmpty())
-		{
-			continue;
-		}
 		FNamedActor& Added = OutActors.AddDefaulted_GetRef();
-		Added.Name = Name;
-		Added.Label = Actor->GetActorLabel();
+		Added.Name = Each.Name.ToString();
+		Added.Label = Each.Actor->GetActorLabel();
+		Added.Source = Bango::EntityNameToText(Each.Source);
 	}
 	OutActors.Sort([](const FNamedActor& A, const FNamedActor& B)
 	{
 		const int32 ByName = A.Name.Compare(B.Name, ESearchCase::IgnoreCase);
 		return ByName != 0 ? ByName < 0 : A.Label.Compare(B.Label, ESearchCase::IgnoreCase) < 0;
 	});
+}
+
+void SBangoActorNamePicker::GetEntityCompletionItems(TArray<FBangoCompletionItem>& OutItems)
+{
+	TArray<FNamedActor> Actors;
+	GetNamedActors(Actors);
+	TArray<FBangoCompletionItem> LevelItems;
+	for (const FNamedActor& Actor : Actors)
+	{
+		FBangoCompletionItem& Item = LevelItems.AddDefaulted_GetRef();
+		Item.Name = Actor.Name;
+		Item.Detail = TEXT("actor");
+		Item.Description = Actor.Source.IsEmpty()
+			? FString::Printf(TEXT("The actor %s in the open level."), *Actor.Label)
+			: FString::Printf(TEXT("The actor %s in the open level (%s)."), *Actor.Label, *Actor.Source);
+	}
+	TArray<FBangoEntityNameInfo> Listed;
+	UBangoActorRegistry::GetListedEntityNames(Listed);
+	TArray<FBangoCompletionItem> ListedItems;
+	for (const FBangoEntityNameInfo& Info : Listed)
+	{
+		FBangoCompletionItem& Item = ListedItems.AddDefaulted_GetRef();
+		Item.Name = Info.Name.ToString();
+		Item.Detail = TEXT("entity");
+		Item.Description = Info.Description.ToString();
+	}
+	FBangoCompletion::MergeEntityItems(LevelItems, ListedItems, OutItems);
 }
 
 FString SBangoActorNamePicker::AddNameToValue(const FString& TypeName, const FString& BangoText, const FString& Name)
@@ -206,12 +228,12 @@ TSharedRef<SWidget> SBangoActorNamePicker::MakeMenu() const
 	FMenuBuilder Menu(/*bShouldCloseWindowAfterMenuSelection*/ true, nullptr);
 	TArray<FNamedActor> Actors;
 	GetNamedActors(Actors);
-	Menu.BeginSection(NAME_None, LOCTEXT("NamedActors", "Actors with a Bango ID name"));
+	Menu.BeginSection(NAME_None, LOCTEXT("NamedActors", "Named actors in the level"));
 	if (Actors.Num() == 0)
 	{
 		Menu.AddMenuEntry(
 			LOCTEXT("NoNamedActors", "None in this level"),
-			LOCTEXT("NoNamedActorsTip", "No actor in the open level has a Bango ID component with a name. Add one to an actor and name it, and it's listed here."),
+			LOCTEXT("NoNamedActorsTip", "No actor in the open level has a name: a Bango ID component's, or one another plugin gives it. Add a Bango ID component to an actor and name it, and it's listed here."),
 			FSlateIcon(),
 			FUIAction(FExecuteAction(), FCanExecuteAction::CreateLambda([]() { return false; })));
 	}
@@ -220,12 +242,30 @@ TSharedRef<SWidget> SBangoActorNamePicker::MakeMenu() const
 	{
 		const FString Name = Actor.Name;
 		Menu.AddMenuEntry(
-			FText::FromString(FString::Printf(TEXT("@%s"), *Actor.Name)),
+			FText::FromString(Actor.Source.IsEmpty() ? FString::Printf(TEXT("@%s"), *Actor.Name) : FString::Printf(TEXT("@%s (%s)"), *Actor.Name, *Actor.Source)),
 			FText::Format(LOCTEXT("NamedActorTip", "The actor {0} in the open level."), FText::FromString(Actor.Label)),
 			FSlateIcon(),
 			FUIAction(FExecuteAction::CreateLambda([Picked, Name]() { Picked.ExecuteIfBound(Name); })));
 	}
 	Menu.EndSection();
+
+	// Names other plugins answer (a dialogue system's characters): no actor in the level is needed.
+	TArray<FBangoEntityNameInfo> Listed;
+	UBangoActorRegistry::GetListedEntityNames(Listed);
+	if (Listed.Num() > 0)
+	{
+		Menu.BeginSection(NAME_None, LOCTEXT("ListedNames", "Other names"));
+		for (const FBangoEntityNameInfo& Info : Listed)
+		{
+			const FString Name = Info.Name.ToString();
+			Menu.AddMenuEntry(
+				FText::FromString(FString::Printf(TEXT("@%s"), *Name)),
+				Info.Description,
+				FSlateIcon(),
+				FUIAction(FExecuteAction::CreateLambda([Picked, Name]() { Picked.ExecuteIfBound(Name); })));
+		}
+		Menu.EndSection();
+	}
 	return Menu.MakeWidget();
 }
 
@@ -241,7 +281,7 @@ void SBangoActorNamePicker::Construct(const FArguments& InArgs)
 		.ComboButtonStyle(FAppStyle::Get(), "SimpleComboButton")
 		.HasDownArrow(true)
 		.ContentPadding(FMargin(1.0f, 1.0f))
-		.ToolTipText(LOCTEXT("ActorNamePickerTip", "Pick an actor in the open level, by its Bango ID name. Only actors that have a Bango ID component with a name are listed, since only those can be written as @name."))
+		.ToolTipText(LOCTEXT("ActorNamePickerTip", "Pick an actor in the open level, by its Bango ID name, or another name a plugin gives (like a dialogue character's). Only actors that have a Bango ID component with a name are listed, since only those can be written as @name."))
 		.OnGetMenuContent_Lambda([this]() { return MakeMenu(); })
 		.ButtonContent()
 		[

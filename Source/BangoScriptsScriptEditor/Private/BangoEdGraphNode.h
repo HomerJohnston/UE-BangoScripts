@@ -193,8 +193,20 @@ public:
 	/** An entry's command drawn as a node (FBangoGraphNode::bEntryCommand): laid out without the ID its entry line gives it. */
 	UPROPERTY()
 	bool bEntryCommand = false;
-	/** Makes EntrySlots, EntryIds, EntryGotos and EntryFlags one per entry: an added one gets the next slot after the one before it and a new ID. */
+	/**
+	 * Makes EntrySlots, EntryIds, EntryGotos and EntryFlags one per entry: an added one gets the next slot after the one
+	 * before it and a new ID, or, if the command's entries are keyed by their text (NewEntriesAreKeyed), no ID.
+	 */
 	void SyncEntryData();
+	/** Whether the entry has no `ID:`: its command takes its ID from its line's text key (Bango::GraphEntryKeyed). */
+	bool IsKeyedEntry(int32 Entry) const { return EntryFlags.IsValidIndex(Entry) && (EntryFlags[Entry] & Bango::GraphEntryKeyed) != 0; }
+	/** Whether a new entry of this command is keyed by its text: every command its entries may hold takes its ID so. */
+	bool NewEntriesAreKeyed() const;
+	/**
+	 * Makes the entry keyed by its text, or not, as its command is (it has one): one that stops being keyed and has no ID
+	 * gets a new one. Part of the change that gave the entry its command (call after Modify).
+	 */
+	void UpdateEntryKeyed(int32 Entry);
 	/** An entry ID no entry of this graph's nodes has (the next after the highest). */
 	int32 MakeNewEntryId() const;
 

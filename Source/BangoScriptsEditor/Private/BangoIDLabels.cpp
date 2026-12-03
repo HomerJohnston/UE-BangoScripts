@@ -1,5 +1,6 @@
 #include "BangoIDLabels.h"
 
+#include "BangoActorRegistry.h"
 #include "BangoIDActorComponent.h"
 #include "BangoSettings.h"
 #include "BangoTypes.h"
@@ -28,12 +29,17 @@ namespace BangoIDLabelsPrivate
 	constexpr float LabelLift = 20.0f;
 
 	const FLinearColor NameColor(1.0f, 1.0f, 1.0f);
+	/** A name another plugin gives (no Bango ID component): fainter. */
+	const FLinearColor PluginNameColor(0.65f, 0.65f, 0.65f);
 	const FLinearColor ProblemColor(1.0f, 0.3f, 0.25f);
 
 	struct FLabel
 	{
 		const AActor* Actor = nullptr;
-		FString Name;
+		/** None for a Bango ID component with no name. */
+		FName Name;
+		/** Which plugin gives it; none for a Bango ID name. */
+		FName Source;
 	};
 
 	/** Where the label goes: centred over the actor, just above its bounds (its location, if it has none). */
@@ -81,28 +87,32 @@ namespace BangoIDLabelsPrivate
 			return; // the level editor only: not while playing, not asset editors' previews
 		}
 
-		// The level's Bango IDs, and how many actors use each name.
+		// The level's entity names (Bango ID names, and other plugins' names for actors without one), and how many
+		// actors use each (names are the same whatever their case).
+		TArray<FBangoLevelEntityName> Names;
+		UBangoActorRegistry::GatherLevelEntityNames(*World, Names);
 		TArray<FLabel> Labels;
-		TMap<FString, int32> Uses;
+		TMap<FName, int32> Uses;
+		for (const FBangoLevelEntityName& Each : Names)
+		{
+			Uses.FindOrAdd(Each.Name)++;
+			if (!Each.Actor->IsHiddenEd())
+			{
+				Labels.Add({ Each.Actor, Each.Name, Each.Source });
+			}
+		}
+		// Bango ID components with no name, and nothing else naming their actor.
 		for (TObjectIterator<UBangoIDActorComponent> It; It; ++It)
 		{
 			const UBangoIDActorComponent* Component = *It;
-			if (!IsValid(Component) || Component->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) || Component->GetWorld() != World)
+			const AActor* Actor = IsValid(Component) ? Component->GetOwner() : nullptr;
+			if (!Actor || Component->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) || Component->GetWorld() != World
+				|| !Component->BangoName.IsNone() || !IsValid(Actor) || Actor->IsHiddenEd()
+				|| Names.ContainsByPredicate([Actor](const FBangoLevelEntityName& Each) { return Each.Actor == Actor; }))
 			{
 				continue;
 			}
-			const AActor* Actor = Component->GetOwner();
-			if (!IsValid(Actor) || Actor->IsHiddenEd())
-			{
-				continue;
-			}
-			FLabel& Label = Labels.AddDefaulted_GetRef();
-			Label.Actor = Actor;
-			Label.Name = Component->BangoName.ToString();
-			if (!Label.Name.IsEmpty())
-			{
-				Uses.FindOrAdd(Label.Name)++;
-			}
+			Labels.Add({ Actor, NAME_None, NAME_None });
 		}
 		if (Labels.Num() == 0)
 		{
@@ -139,28 +149,31 @@ namespace BangoIDLabelsPrivate
 
 			FString Text;
 			bool bProblem = true;
-			if (Label.Name.IsEmpty())
+			const FString NameText = Bango::EntityNameToText(Label.Name);
+			// A plugin's name says whose it is: "@Santa (Yap character)".
+			const FString Suffix = Label.Source.IsNone() ? FString() : FString::Printf(TEXT(" (%s)"), *Label.Source.ToString());
+			if (Label.Name.IsNone())
 			{
 				Text = LOCTEXT("NoName", "Bango ID: no name").ToString();
 			}
-			else if (!Bango::IsValidBangoIDName(Label.Name))
+			else if (!Bango::IsValidBangoIDName(NameText))
 			{
-				Text = FText::Format(LOCTEXT("InvalidName", "@{0} (invalid name)"), FText::FromString(Label.Name)).ToString();
+				Text = FText::Format(LOCTEXT("InvalidName", "@{0} (invalid name)"), FText::FromString(NameText)).ToString() + Suffix;
 			}
 			else if (Uses.FindRef(Label.Name) > 1)
 			{
-				Text = FText::Format(LOCTEXT("DuplicateName", "@{0} (used by another actor)"), FText::FromString(Label.Name)).ToString();
+				Text = FText::Format(LOCTEXT("DuplicateName", "@{0} (used by another actor)"), FText::FromString(NameText)).ToString() + Suffix;
 			}
 			else
 			{
-				Text = TEXT("@") + Label.Name;
+				Text = TEXT("@") + NameText + Suffix;
 				bProblem = false;
 			}
 
 			float Width = 0.0f;
 			float Height = 0.0f;
 			Canvas->TextSize(Font, Text, Width, Height);
-			FLinearColor Color = bProblem ? ProblemColor : NameColor;
+			FLinearColor Color = bProblem ? ProblemColor : Label.Source.IsNone() ? NameColor : PluginNameColor;
 			Color.A *= Fade;
 			Canvas->SetDrawColor(Color.ToFColor(true));
 			Canvas->DrawText(Font, Text, FMath::RoundToFloat(Screen.X - Width * 0.5f), FMath::RoundToFloat(Screen.Y - Height), 1.0f, 1.0f, RenderInfo);

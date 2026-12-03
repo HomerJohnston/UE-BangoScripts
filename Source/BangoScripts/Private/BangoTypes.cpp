@@ -198,15 +198,6 @@ FBangoValue FBangoValue::MakeString(const FString& Value)
 	return V;
 }
 
-FBangoValue FBangoValue::MakeEntity(const FString& Name)
-{
-	FBangoValue V;
-	V.Type = FBangoType::Entity();
-	V.bIsNil = false;
-	V.HeapString() = Name;
-	return V;
-}
-
 FBangoValue FBangoValue::MakeText(const FText& Value)
 {
 	FBangoValue V;
@@ -259,12 +250,6 @@ FBangoValue FBangoValue::MakeArray(const FBangoType& ElementType, const TArray<F
 const FString& FBangoValue::GetString() const
 {
 	check(!bIsNil && Type == FBangoType::String());
-	return HeapString();
-}
-
-const FString& FBangoValue::GetEntityName() const
-{
-	check(!bIsNil && Type == FBangoType::Entity());
 	return HeapString();
 }
 
@@ -658,11 +643,13 @@ FString FBangoValue::ToDebugString() const
 	case EBangoBaseType::Double: return FString::SanitizeFloat(DoubleValue);
 	case EBangoBaseType::String: return FString::Printf(TEXT("\"%s\""), *HeapString().ReplaceCharWithEscapedChar());
 	case EBangoBaseType::Entity:
-		if (Bango::GetEntityIDKind(HeapString()) == Bango::EBangoEntityIDKind::Named)
+	{
+		if (Bango::GetEntityIDKind(EntityValue) == Bango::EBangoEntityIDKind::Named)
 		{
-			return FString::Printf(TEXT("@%s"), *HeapString());
+			return FString::Printf(TEXT("@%s"), *EntityValue.ToString());
 		}
-		return Bango::GetEntityDisplayName(HeapString()); // player, self, or an actor without a Bango ID name
+		return Bango::GetEntityDisplayName(EntityValue); // player, self, or an actor without a Bango ID name
+	}
 	case EBangoBaseType::Text:   return FString::Printf(TEXT("text(\"%s\")"), *HeapText().ToString().ReplaceCharWithEscapedChar());
 	case EBangoBaseType::Vector2:
 	case EBangoBaseType::Vector3:
@@ -699,7 +686,7 @@ FString FBangoValue::ToDisplayString() const
 	case EBangoBaseType::String:
 		return HeapString();
 	case EBangoBaseType::Entity:
-		return Bango::GetEntityDisplayName(HeapString());
+		return Bango::GetEntityDisplayName(EntityValue);
 	case EBangoBaseType::Text:
 		return HeapText().ToString();
 	default:
@@ -727,8 +714,8 @@ bool FBangoValue::operator==(const FBangoValue& Other) const
 	case EBangoBaseType::Bool:   return BoolValue == Other.BoolValue;
 	case EBangoBaseType::Int:    return IntValue == Other.IntValue;
 	case EBangoBaseType::Double: return DoubleValue == Other.DoubleValue;
-	case EBangoBaseType::String:
-	case EBangoBaseType::Entity: return HeapString().Equals(Other.HeapString(), ESearchCase::CaseSensitive);
+	case EBangoBaseType::String: return HeapString().Equals(Other.HeapString(), ESearchCase::CaseSensitive);
+	case EBangoBaseType::Entity: return EntityValue == Other.EntityValue; // ignoring case (FName)
 	case EBangoBaseType::Text:   return HeapText().ToString().Equals(Other.HeapText().ToString(), ESearchCase::CaseSensitive);
 	case EBangoBaseType::Vector2:
 	case EBangoBaseType::Vector3:
@@ -754,6 +741,7 @@ void FBangoValue::ResetPayload()
 		FreeHeap();
 	}
 	VectorValue[0] = VectorValue[1] = VectorValue[2] = 0.0;
+	EntityValue = NAME_None;
 }
 
 void FBangoValue::Serialize(FArchive& Ar)
@@ -781,8 +769,18 @@ void FBangoValue::Serialize(FArchive& Ar)
 	case EBangoBaseType::Bool:   Ar << BoolValue; break;
 	case EBangoBaseType::Int:    Ar << IntValue; break;
 	case EBangoBaseType::Double: Ar << DoubleValue; break;
-	case EBangoBaseType::String:
-	case EBangoBaseType::Entity: Ar << HeapString(); break;
+	case EBangoBaseType::String: Ar << HeapString(); break;
+	case EBangoBaseType::Entity:
+	{
+		// As its text: an FName's number isn't the same from one run to the next.
+		FString Name = Ar.IsLoading() ? FString() : Bango::EntityNameToText(EntityValue);
+		Ar << Name;
+		if (Ar.IsLoading())
+		{
+			EntityValue = Name.IsEmpty() ? FName(NAME_None) : FName(*Name);
+		}
+		break;
+	}
 	case EBangoBaseType::Text:   Ar << HeapText(); break; // keeps where a localized text came from, so it shows in the language of the game that loads it
 	case EBangoBaseType::Vector2:
 	case EBangoBaseType::Vector3:
@@ -820,31 +818,21 @@ namespace Bango
 		return true;
 	}
 
-	const FString& GetPlayerEntityName()
+	FName GetPlayerEntityName()
 	{
-		static const FString Name(TEXT("#player"));
+		static const FName Name(TEXT("#player"));
 		return Name;
 	}
 
-	bool IsPlayerEntityName(const FString& Name)
+	FName GetSelfEntityName()
 	{
-		return Name.Equals(GetPlayerEntityName(), ESearchCase::CaseSensitive);
-	}
-
-	const FString& GetSelfEntityName()
-	{
-		static const FString Name(TEXT("#self"));
+		static const FName Name(TEXT("#self"));
 		return Name;
 	}
 
-	bool IsSelfEntityName(const FString& Name)
+	const TCHAR* GetEntityKeyword(FName Name)
 	{
-		return Name.Equals(GetSelfEntityName(), ESearchCase::CaseSensitive);
-	}
-
-	const TCHAR* GetEntityKeyword(const FString& Name)
-	{
-		return IsPlayerEntityName(Name) ? TEXT("player") : IsSelfEntityName(Name) ? TEXT("self") : nullptr;
+		return Name == GetPlayerEntityName() ? TEXT("player") : Name == GetSelfEntityName() ? TEXT("self") : nullptr;
 	}
 
 	const TCHAR* GetRenamedTextMacro(const FString& Name)
@@ -905,93 +893,114 @@ namespace Bango
 
 	bool IsValidBangoIDName(const FString& Name)
 	{
-		return IsValidIdentifier(Name);
-	}
-
-	EBangoEntityIDKind GetEntityIDKind(const FString& Name)
-	{
-		if (Name.IsEmpty())
-		{
-			return EBangoEntityIDKind::Invalid;
-		}
-		int32 Bar = INDEX_NONE;
-		if (Name.FindLastChar(TEXT('|'), Bar))
-		{
-			// A component: its actor's ID (of another kind), then its name.
-			const EBangoEntityIDKind OwnerKind = GetEntityIDKind(Name.Left(Bar));
-			const bool bOwnerValid = OwnerKind != EBangoEntityIDKind::Invalid && OwnerKind != EBangoEntityIDKind::Component;
-			return bOwnerValid && Bar + 1 < Name.Len() ? EBangoEntityIDKind::Component : EBangoEntityIDKind::Invalid;
-		}
-		switch (Name[0])
-		{
-		case TEXT('#'):
-			return GetEntityKeyword(Name) ? EBangoEntityIDKind::Keyword : EBangoEntityIDKind::Invalid;
-		case TEXT('%'):
-			return Name.Len() > 1 ? EBangoEntityIDKind::Level : EBangoEntityIDKind::Invalid;
-		case TEXT('$'):
-		{
-			if (Name.Len() != 33)
-			{
-				return EBangoEntityIDKind::Invalid;
-			}
-			for (int32 i = 1; i < Name.Len(); ++i)
-			{
-				const TCHAR C = Name[i];
-				const bool bHex = (C >= TEXT('0') && C <= TEXT('9')) || (C >= TEXT('A') && C <= TEXT('F')) || (C >= TEXT('a') && C <= TEXT('f'));
-				if (!bHex)
-				{
-					return EBangoEntityIDKind::Invalid;
-				}
-			}
-			return EBangoEntityIDKind::Automatic;
-		}
-		default:
-			return IsValidBangoIDName(Name) ? EBangoEntityIDKind::Named : EBangoEntityIDKind::Invalid;
-		}
-	}
-
-	FString MakeLevelEntityID(const FString& ActorPath)
-	{
-		return FString(TEXT("%")) + ActorPath;
-	}
-
-	FString MakeAutomaticEntityID(const FString& GuidDigits)
-	{
-		return FString(TEXT("$")) + GuidDigits;
-	}
-
-	FString MakeComponentEntityID(const FString& OwnerID, const FString& ComponentName)
-	{
-		return OwnerID + TEXT("|") + ComponentName;
-	}
-
-	bool SplitComponentEntityID(const FString& Name, FString& OutOwnerID, FString& OutComponentName)
-	{
-		int32 Bar = INDEX_NONE;
-		if (GetEntityIDKind(Name) != EBangoEntityIDKind::Component || !Name.FindLastChar(TEXT('|'), Bar))
-		{
-			return false;
-		}
-		OutOwnerID = Name.Left(Bar);
-		OutComponentName = Name.Mid(Bar + 1);
-		return true;
-	}
-
-	FString GetLevelEntityPath(const FString& Name)
-	{
-		return GetEntityIDKind(Name) == EBangoEntityIDKind::Level ? Name.Mid(1) : FString();
+		// At most 255 characters: an entity's name is an FName, which can't be very long.
+		return Name.Len() <= 255 && IsValidIdentifier(Name);
 	}
 
 	namespace EntityNamesPrivate
 	{
-		TMap<FString, FString>& GetDisplayNames()
+		/** GetEntityIDKind, of a name's text. */
+		static EBangoEntityIDKind GetKindOfText(const FString& Name)
 		{
-			static TMap<FString, FString> DisplayNames;
+			if (Name.IsEmpty())
+			{
+				return EBangoEntityIDKind::Invalid;
+			}
+			int32 Bar = INDEX_NONE;
+			if (Name.FindLastChar(TEXT('|'), Bar))
+			{
+				// A component: its actor's ID (of another kind), then its name.
+				const EBangoEntityIDKind OwnerKind = GetKindOfText(Name.Left(Bar));
+				const bool bOwnerValid = OwnerKind != EBangoEntityIDKind::Invalid && OwnerKind != EBangoEntityIDKind::Component;
+				return bOwnerValid && Bar + 1 < Name.Len() ? EBangoEntityIDKind::Component : EBangoEntityIDKind::Invalid;
+			}
+			switch (Name[0])
+			{
+			case TEXT('#'):
+				return GetEntityKeyword(FName(*Name)) ? EBangoEntityIDKind::Keyword : EBangoEntityIDKind::Invalid;
+			case TEXT('%'):
+				return Name.Len() > 1 ? EBangoEntityIDKind::Level : EBangoEntityIDKind::Invalid;
+			case TEXT('$'):
+			{
+				if (Name.Len() != 33)
+				{
+					return EBangoEntityIDKind::Invalid;
+				}
+				for (int32 i = 1; i < Name.Len(); ++i)
+				{
+					const TCHAR C = Name[i];
+					const bool bHex = (C >= TEXT('0') && C <= TEXT('9')) || (C >= TEXT('A') && C <= TEXT('F')) || (C >= TEXT('a') && C <= TEXT('f'));
+					if (!bHex)
+					{
+						return EBangoEntityIDKind::Invalid;
+					}
+				}
+				return EBangoEntityIDKind::Automatic;
+			}
+			default:
+				return IsValidBangoIDName(Name) ? EBangoEntityIDKind::Named : EBangoEntityIDKind::Invalid;
+			}
+		}
+
+		/** How Level, Automatic and Component IDs are shown (SetEntityDisplayName). */
+		TMap<FName, FString>& GetDisplayNames()
+		{
+			static TMap<FName, FString> DisplayNames;
 			return DisplayNames;
 		}
 	}
 
-	void SetEntityDisplayName(const FString& Name, const FString& DisplayName)
+	EBangoEntityIDKind GetEntityIDKind(FName Name)
+	{
+		if (Name.IsNone())
+		{
+			return EBangoEntityIDKind::Invalid;
+		}
+		if (GetEntityKeyword(Name))
+		{
+			return EBangoEntityIDKind::Keyword;
+		}
+		return EntityNamesPrivate::GetKindOfText(Name.ToString());
+	}
+
+	FName MakeLevelEntityID(const FString& ActorPath)
+	{
+		return FName(*(FString(TEXT("%")) + ActorPath));
+	}
+
+	FName MakeAutomaticEntityID(const FString& GuidDigits)
+	{
+		return FName(*(FString(TEXT("$")) + GuidDigits));
+	}
+
+	FName MakeComponentEntityID(FName OwnerID, const FString& ComponentName)
+	{
+		return FName(*(OwnerID.ToString() + TEXT("|") + ComponentName));
+	}
+
+	bool SplitComponentEntityID(FName Name, FName& OutOwnerID, FString& OutComponentName)
+	{
+		if (GetEntityIDKind(Name) != EBangoEntityIDKind::Component)
+		{
+			return false;
+		}
+		const FString Text = Name.ToString();
+		int32 Bar = INDEX_NONE;
+		if (!Text.FindLastChar(TEXT('|'), Bar))
+		{
+			return false;
+		}
+		OutOwnerID = FName(*Text.Left(Bar));
+		OutComponentName = Text.Mid(Bar + 1);
+		return true;
+	}
+
+	FString GetLevelEntityPath(FName Name)
+	{
+		return GetEntityIDKind(Name) == EBangoEntityIDKind::Level ? Name.ToString().Mid(1) : FString();
+	}
+
+	void SetEntityDisplayName(FName Name, const FString& DisplayName)
 	{
 		const EBangoEntityIDKind Kind = GetEntityIDKind(Name);
 		if ((Kind == EBangoEntityIDKind::Level || Kind == EBangoEntityIDKind::Automatic || Kind == EBangoEntityIDKind::Component) && !DisplayName.IsEmpty())
@@ -1000,22 +1009,23 @@ namespace Bango
 		}
 	}
 
-	FString GetEntityDisplayName(const FString& Name)
+	FString GetEntityDisplayName(FName Name)
 	{
 		if (const TCHAR* Keyword = GetEntityKeyword(Name))
 		{
 			return Keyword;
 		}
 		const EBangoEntityIDKind Kind = GetEntityIDKind(Name);
+		const FString Text = Name.ToString();
 		if (Kind != EBangoEntityIDKind::Level && Kind != EBangoEntityIDKind::Automatic && Kind != EBangoEntityIDKind::Component)
 		{
-			return Name;
+			return EntityNameToText(Name);
 		}
 		if (const FString* Known = EntityNamesPrivate::GetDisplayNames().Find(Name))
 		{
 			return *Known;
 		}
-		FString OwnerID;
+		FName OwnerID;
 		FString ComponentName;
 		if (SplitComponentEntityID(Name, OwnerID, ComponentName))
 		{
@@ -1025,22 +1035,22 @@ namespace Bango
 		{
 			// The path's last part, after its last '.' or ':': the actor's object name.
 			int32 Cut = INDEX_NONE;
-			for (int32 i = Name.Len() - 1; i > 0; --i)
+			for (int32 i = Text.Len() - 1; i > 0; --i)
 			{
-				if (Name[i] == TEXT('.') || Name[i] == TEXT(':'))
+				if (Text[i] == TEXT('.') || Text[i] == TEXT(':'))
 				{
 					Cut = i;
 					break;
 				}
 			}
-			return Cut != INDEX_NONE ? Name.Mid(Cut + 1) : Name.Mid(1);
+			return Cut != INDEX_NONE ? Text.Mid(Cut + 1) : Text.Mid(1);
 		}
 		return TEXT("something that's no longer here");
 	}
 
-	FString DescribeMissingEntity(const FString& Name)
+	FString DescribeMissingEntity(FName Name)
 	{
-		if (IsPlayerEntityName(Name))
+		if (Name == GetPlayerEntityName())
 		{
 			return TEXT("There's no player pawn right now (no local player, or it isn't possessing a pawn).");
 		}
@@ -1053,7 +1063,7 @@ namespace Bango
 		case EBangoEntityIDKind::Component:
 			return FString::Printf(TEXT("The component '%s' isn't there any more (it was removed, or its actor is gone)."), *GetEntityDisplayName(Name));
 		default:
-			return FString::Printf(TEXT("No actor is registered with the Bango ID name '%s'. Check the name on the actor's Bango ID component, and that the actor is in the level."), *Name);
+			return FString::Printf(TEXT("No actor is registered with the Bango ID name '%s'. Check the name on the actor's Bango ID component, and that the actor is in the level."), *Name.ToString());
 		}
 	}
 

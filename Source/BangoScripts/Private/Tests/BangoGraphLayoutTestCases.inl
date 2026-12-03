@@ -788,6 +788,37 @@ static void BangoRunGraphLayoutScenarios(TArray<FString>& OutFailures)
 		{
 			OutFailures.Add(FString::Printf(TEXT("entry command layout: setting the Mood field: %s (%s)"), *Edited.Text, *EditError));
 		}
+		// One keyed by its text (no ID:): every parameter is its own, so nothing is left out; and it needs a keyed text.
+		EntryCommands.Add(FBangoCommandSignature::Make(TEXT("KSay")).Target(FBangoType::String()).Param(TEXT("Line"), FBangoType::Text())
+			.Optional().Param(TEXT("Mood"), FBangoType::String()).EntryIdFromTextKey(TEXT("Line")), AddError);
+		FBangoGraphDocument KeyedDoc;
+		if (Bango::BuildGraph(TEXT("Talk()\n{\n\t01 \"santa\" KSay(TEXT_NS(\"N\", \"EWB702\", \"Ho!\"), \"Happy\");\n}\n"), TEXT("keyed.bango"), KeyedDoc, EntryError))
+		{
+			const FBangoNodeLayoutContext KeyedContext = Bango::MakeNodeLayoutContext(KeyedDoc, &EntryCommands);
+			const FBangoGraphNode* Keyed = KeyedDoc.Main.Nodes.FindByPredicate([](const FBangoGraphNode& Each) { return Each.Text.Contains(TEXT("KSay")); });
+			const FBangoGraphNode* Block = KeyedDoc.Main.Nodes.FindByPredicate([](const FBangoGraphNode& Each) { return Each.bEntries; });
+			const FBangoNodeLayout KeyedLayout = Keyed ? Bango::GetNodeLayout(*Keyed, false, KeyedContext) : FBangoNodeLayout();
+			if (!Keyed || Keyed->bEntryCommand || KeyedLayout.Fields.Num() != 3 || KeyedLayout.Fields[1].Label != TEXT("Line")
+				|| !Block || Block->EntryFlags.Num() != 1 || (Block->EntryFlags[0] & Bango::GraphEntryKeyed) == 0)
+			{
+				OutFailures.Add(FString(TEXT("entry command layout: keyed by its text: ")) + BangoDescribeLayout(KeyedLayout));
+			}
+		}
+		else
+		{
+			OutFailures.Add(FString(TEXT("entry command layout: keyed builds: ")) + EntryError.ToString());
+		}
+		FBangoEntryHold KeyedHold;
+		KeyedHold.Commands = { TEXT("KSay") };
+		FBangoGraphNode KeyedNode;
+		FString KeyedError;
+		if (Bango::ValidateEntryStatement(TEXT("\"santa\" KSay(TEXT_INV(\"Ho!\"))"), KeyedHold, KeyedNode, KeyedError, &EntryCommands)
+			|| !KeyedError.Contains(TEXT("needs a keyed text"))
+			|| !Bango::ValidateEntryStatement(TEXT("\"santa\" KSay(TEXT_NS(\"N\", \"K\", \"Ho!\"))"), KeyedHold, KeyedNode, KeyedError, &EntryCommands))
+		{
+			OutFailures.Add(FString(TEXT("entry command layout: a keyed entry's statement is checked for its key: ")) + KeyedError);
+		}
+
 		FBangoGraphNode Plain = *Command;
 		Plain.bEntryCommand = false;
 		const FBangoNodeLayout PlainLayout = Bango::GetNodeLayout(Plain, false, EntryContext);

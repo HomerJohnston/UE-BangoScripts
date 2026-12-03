@@ -97,6 +97,60 @@ namespace BangoCompletionPrivate
 	}
 }
 
+bool FBangoCompletion::FindEntityWordBeforeCursor(const FString& Line, int32 CursorColumn, int32& OutWordStart)
+{
+	using namespace BangoCompletionPrivate;
+
+	if (CursorColumn <= 0 || CursorColumn > Line.Len())
+	{
+		return false;
+	}
+	int32 Start = CursorColumn;
+	while (Start > 0 && IsIdentChar(Line[Start - 1]))
+	{
+		--Start;
+	}
+	if (Start == 0 || Line[Start - 1] != TEXT('@') || (Start < CursorColumn && !IsIdentStart(Line[Start])))
+	{
+		return false;
+	}
+	if (IsInStringOrComment(Line, Start - 1))
+	{
+		return false;
+	}
+	OutWordStart = Start;
+	return true;
+}
+
+void FBangoCompletion::MergeEntityItems(const TArray<FBangoCompletionItem>& First, const TArray<FBangoCompletionItem>& Then,
+	TArray<FBangoCompletionItem>& OutItems)
+{
+	OutItems.Reset();
+	auto AddAll = [&OutItems](const TArray<FBangoCompletionItem>& Items)
+	{
+		for (const FBangoCompletionItem& Item : Items)
+		{
+			if (Item.Name.IsEmpty()
+				|| OutItems.ContainsByPredicate([&Item](const FBangoCompletionItem& Each) { return Each.Name.Equals(Item.Name, ESearchCase::IgnoreCase); }))
+			{
+				continue;
+			}
+			FBangoCompletionItem& Added = OutItems.Add_GetRef(Item);
+			Added.Kind = EBangoCompletionKind::Entity;
+			Added.bCallable = false;
+			Added.bNoArgs = false;
+			Added.bHeader = false;
+		}
+	};
+	AddAll(First);
+	AddAll(Then);
+	OutItems.Sort([](const FBangoCompletionItem& A, const FBangoCompletionItem& B)
+	{
+		const int32 IgnoringCase = A.Name.Compare(B.Name, ESearchCase::IgnoreCase);
+		return IgnoringCase < 0;
+	});
+}
+
 bool FBangoCompletion::FindWordBeforeCursor(const FString& Line, int32 CursorColumn, int32& OutWordStart)
 {
 	using namespace BangoCompletionPrivate;
@@ -701,11 +755,11 @@ bool FBangoCompletion::FindCallTarget(const FString& Line, int32 WordStart, FStr
 	}
 	else if (Word == TEXT("self"))
 	{
-		OutTargetEntity = Bango::GetSelfEntityName();
+		OutTargetEntity = Bango::GetSelfEntityName().ToString();
 	}
 	else if (Word == TEXT("player"))
 	{
-		OutTargetEntity = Bango::GetPlayerEntityName();
+		OutTargetEntity = Bango::GetPlayerEntityName().ToString();
 	}
 	return true;
 }

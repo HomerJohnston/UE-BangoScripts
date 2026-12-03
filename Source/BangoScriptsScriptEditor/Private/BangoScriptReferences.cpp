@@ -1,6 +1,6 @@
 #include "BangoScriptReferences.h"
 
-#include "BangoIDActorComponent.h"
+#include "BangoActorRegistry.h"
 #include "BangoLineTokenizer.h"
 #include "BangoSettings.h"
 #include "CanvasItem.h"
@@ -183,25 +183,14 @@ namespace BangoScriptReferencesPrivate
 			return; // the level editor only: not while playing, not asset editors' previews
 		}
 
-		// The actors in this level with each of the script's names (more than one, if a name is used twice).
-		TMap<FString, TArray<const AActor*, TInlineAllocator<1>>> Actors;
-		for (TObjectIterator<UBangoIDActorComponent> It; It; ++It)
+		// The actors in this level with each of the script's names (more than one, if a name is used twice): Bango ID
+		// names, and other plugins' names for actors without one. Names are the same whatever their case.
+		TArray<FBangoLevelEntityName> LevelNames;
+		UBangoActorRegistry::GatherLevelEntityNames(*World, LevelNames);
+		TMap<FName, TArray<const AActor*, TInlineAllocator<1>>> Actors;
+		for (const FBangoLevelEntityName& Each : LevelNames)
 		{
-			const UBangoIDActorComponent* Component = *It;
-			if (!IsValid(Component) || Component->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) || Component->GetWorld() != World)
-			{
-				continue;
-			}
-			const FString& Name = Component->BangoName.ToString();
-			if (Name.IsEmpty() || !Names.Contains(Name))
-			{
-				continue;
-			}
-			const AActor* Actor = Component->GetOwner();
-			if (IsValid(Actor))
-			{
-				Actors.FindOrAdd(Name).Add(Actor);
-			}
+			Actors.FindOrAdd(Each.Name).Add(Each.Actor);
 		}
 
 		// self (an inline script's actor, in this level): lines go from it to each marker, under the markers.
@@ -216,7 +205,7 @@ namespace BangoScriptReferencesPrivate
 		TArray<FString> Missing;
 		for (const FString& Name : Names)
 		{
-			const auto* Found = Actors.Find(Name);
+			const auto* Found = Actors.Find(FName(*Name));
 			if (!Found)
 			{
 				Missing.Add(Name);
@@ -341,22 +330,23 @@ namespace BangoScriptReferences
 		{
 			return nullptr;
 		}
-		AActor* Found = nullptr;
-		for (TObjectIterator<UBangoIDActorComponent> It; It; ++It)
+		const AActor* Found = nullptr;
+		const FName Wanted(*Name);
+		TArray<FBangoLevelEntityName> LevelNames;
+		UBangoActorRegistry::GatherLevelEntityNames(*World, LevelNames);
+		for (const FBangoLevelEntityName& Each : LevelNames)
 		{
-			const UBangoIDActorComponent* Component = *It;
-			if (!IsValid(Component) || Component->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject) || Component->GetWorld() != World
-				|| !Component->BangoName.ToString().Equals(Name, ESearchCase::CaseSensitive) || !IsValid(Component->GetOwner()))
+			if (Each.Name != Wanted)
 			{
 				continue;
 			}
-			if (Found && Found != Component->GetOwner())
+			if (Found && Found != Each.Actor)
 			{
 				return nullptr; // the name is used twice: which one a script gets isn't known here
 			}
-			Found = Component->GetOwner();
+			Found = Each.Actor;
 		}
-		return Found;
+		return const_cast<AActor*>(Found);
 	}
 
 	AActor* GetSelfActor(UObject* Owner)

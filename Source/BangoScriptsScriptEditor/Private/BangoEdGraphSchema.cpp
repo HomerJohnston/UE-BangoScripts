@@ -226,9 +226,16 @@ UEdGraphNode* FBangoSchemaAction_NewNode::PerformAction(UEdGraph* ParentGraph, U
 			Node->CaseValues.Add(FString());
 			Node->EntryDisabled.Add(false);
 			Node->EntrySlots.Add(1);
-			Node->EntryIds.Add(Sibling->MakeNewEntryId()); // (this node isn't in the graph yet)
+			// Keyed by its text if every command its entries may hold takes its ID so: then no ID.
+			bool bKeyed = !Signature->EntriesHoldCommands.IsEmpty();
+			for (const FString& Held : Signature->EntriesHoldCommands)
+			{
+				const FBangoCommandSignature* HeldSignature = Sibling->LayoutContext->Commands->FindCommand(Held);
+				bKeyed = bKeyed && HeldSignature && !HeldSignature->EntryIdTextParam.IsEmpty();
+			}
+			Node->EntryIds.Add(bKeyed ? 0 : Sibling->MakeNewEntryId()); // (this node isn't in the graph yet)
 			Node->EntryGotos.Add(FString());
-			Node->EntryFlags.Add(0);
+			Node->EntryFlags.Add(bKeyed ? Bango::GraphEntryKeyed : 0);
 		}
 	}
 	Node->NodeID = 0;

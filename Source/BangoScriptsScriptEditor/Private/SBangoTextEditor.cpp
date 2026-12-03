@@ -4,6 +4,7 @@
 #include "SBangoTextEditor.h"
 
 #include "BangoCallChecks.h"
+#include "BangoValueWidgets.h"
 
 #include "InputCoreTypes.h"
 #include "Framework/Text/TextLayout.h"
@@ -519,9 +520,9 @@ bool SBangoTextEditor::HandleIsTypedCharValid(const TCHAR Character)
 
 	// Typing a name's character may open the autocomplete list (UpdateCompletion, next Tick).
 	if ((Character >= TEXT('a') && Character <= TEXT('z')) || (Character >= TEXT('A') && Character <= TEXT('Z'))
-		|| (Character >= TEXT('0') && Character <= TEXT('9')) || Character == TEXT('_'))
+		|| (Character >= TEXT('0') && Character <= TEXT('9')) || Character == TEXT('_') || Character == TEXT('@'))
 	{
-		bTypedNameChar = true;
+		bTypedNameChar = true; // `@` too: the list of entity names opens as it's typed
 	}
 	// So may a blank after `target call ` (the list of the target's functions, before any of a name is typed).
 	if (Character == TEXT(' ') || Character == TEXT('\t'))
@@ -995,7 +996,11 @@ void SBangoTextEditor::UpdateCompletion(bool bMayOpen, bool bMayOpenForCall)
 	}
 
 	int32 WordStart = INDEX_NONE;
-	if (!FBangoCompletion::FindWordBeforeCursor(Line, Cursor.GetOffset(), WordStart))
+	if (FBangoCompletion::FindEntityWordBeforeCursor(Line, Cursor.GetOffset(), WordStart))
+	{
+		// After `@`: entity names (GatherCompletionItems sees the `@` too).
+	}
+	else if (!FBangoCompletion::FindWordBeforeCursor(Line, Cursor.GetOffset(), WordStart))
 	{
 		// Nothing typed yet after `target call `: the list of the target's functions, opened by typing the blank.
 		FString CallTarget;
@@ -1067,6 +1072,19 @@ void SBangoTextEditor::UpdateCompletion(bool bMayOpen, bool bMayOpenForCall)
 
 void SBangoTextEditor::GatherCompletionItems(int32 Line, const FString& LineText, int32 WordStart)
 {
+	// After `@`: the open level's Bango ID names and the names other plugins list.
+	if (WordStart > 0 && LineText[WordStart - 1] == TEXT('@'))
+	{
+		SBangoActorNamePicker::GetEntityCompletionItems(CompletionItems);
+		CompletionItemPtrs.Reset();
+		for (const FBangoCompletionItem& Item : CompletionItems)
+		{
+			CompletionItemPtrs.Add(MakeShared<FBangoCompletionItem>(Item));
+		}
+		MeasureCompletionNames();
+		return;
+	}
+
 	// After `target call `: the target's Blueprint functions, if it's known here (self, or an @name in the open level).
 	FString CallTarget;
 	if (FBangoCompletion::FindCallTarget(LineText, WordStart, CallTarget))
@@ -1678,6 +1696,7 @@ TSharedRef<ITableRow> SBangoTextEditor::MakeCompletionRow(TSharedPtr<FBangoCompl
 	case EBangoCompletionKind::Define:    Kind = EBangoSyntaxKind::Define;    Letter = TEXT("D"); break;
 	case EBangoCompletionKind::Function:  Kind = EBangoSyntaxKind::Function;  Letter = TEXT("F"); break;
 	case EBangoCompletionKind::Command:   Kind = EBangoSyntaxKind::Command;   Letter = TEXT("C"); break;
+	case EBangoCompletionKind::Entity:    Kind = EBangoSyntaxKind::Entity;    Letter = TEXT("@"); break;
 	case EBangoCompletionKind::Keyword:
 	{
 		// In the colour the text gives that word (flow, jump, type, value, ...).

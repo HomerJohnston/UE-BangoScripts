@@ -33,7 +33,7 @@ namespace BangoScriptSubsystemPrivate
 	public:
 		explicit FWorldEntityResolver(UObject* InWorldContext) : WorldContext(InWorldContext) {}
 
-		virtual bool IsEntityRegistered(const FString& Name) const override
+		virtual bool IsEntityRegistered(FName Name) const override
 		{
 			const UBangoActorRegistry* Registry = UBangoActorRegistry::Get(WorldContext.Get());
 			return Registry && Registry->FindEntity(Name) != nullptr;
@@ -371,18 +371,18 @@ FString UBangoScriptSubsystem::GetTextScope(const FString& Source)
 	return FString::Printf(TEXT("text %016llx"), (unsigned long long)Hash);
 }
 
-FString UBangoScriptSubsystem::FindScriptHolder(const UObject* Owner, const UActorComponent* HolderHint)
+FName UBangoScriptSubsystem::FindScriptHolder(const UObject* Owner, const UActorComponent* HolderHint)
 {
 	const UActorComponent* Holder = HolderHint ? HolderHint : Cast<UActorComponent>(Owner);
 	if (!Holder)
 	{
-		return FString(); // the actor holds it: kept for the actor
+		return NAME_None; // the actor holds it: kept for the actor
 	}
 	UBangoActorRegistry* Registry = UBangoActorRegistry::Get(Holder);
 	FString Error;
-	const FString ID = Registry ? Registry->GetOrMakeEntityID(Holder, Error) : FString();
+	const FName ID = Registry ? Registry->GetOrMakeEntityID(Holder, Error) : FName();
 	// Not in a game world (yet): kept for its actor and its name, as a Component ID would be.
-	return !ID.IsEmpty() ? ID : FString::Printf(TEXT("%s|%s"), Holder->GetOwner() ? *Holder->GetOwner()->GetName() : TEXT(""), *Holder->GetName());
+	return !ID.IsNone() ? ID : FName(*FString::Printf(TEXT("%s|%s"), Holder->GetOwner() ? *Holder->GetOwner()->GetName() : TEXT(""), *Holder->GetName()));
 }
 
 FBangoScriptHandle UBangoScriptSubsystem::SpawnChild(int64 ParentId, const FString& ScriptPath, const TArray<FBangoValue>& Args, FString& OutError)
@@ -414,7 +414,7 @@ FBangoScriptOwner UBangoScriptSubsystem::FindScriptOwner(const UObject* Owner)
 	}
 	FBangoScriptOwner Result = GetScriptOwner(Owner);
 	UBangoActorRegistry* Registry = UBangoActorRegistry::Get(Actor);
-	if (Registry && Result.Problem.IsEmpty() && !Result.BangoName.IsEmpty())
+	if (Registry && Result.Problem.IsEmpty() && !Result.BangoName.IsNone())
 	{
 		if (KnownOwners.Num() >= MaxKnownOwners)
 		{
@@ -449,14 +449,14 @@ FBangoScriptOwner UBangoScriptSubsystem::GetScriptOwner(const UObject* Owner)
 	// Any actor can be self: its Bango ID name, or else the ID it's given as an entity (spec section 4, Bango IDs).
 	UBangoActorRegistry* Registry = UBangoActorRegistry::Get(Actor);
 	FString Error;
-	const FString ID = Registry ? Registry->GetOrMakeEntityID(Actor, Error) : FString();
-	if (!ID.IsEmpty()) // the player pawn without a Bango ID name: self is `player`
+	const FName ID = Registry ? Registry->GetOrMakeEntityID(Actor, Error) : FName();
+	if (!ID.IsNone()) // the player pawn without a Bango ID name: self is `player`
 	{
 		Result.BangoName = ID;
 	}
-	else if (const UBangoIDActorComponent* Component = Actor->FindComponentByClass<UBangoIDActorComponent>(); Component && !Component->BangoName.IsEmpty())
+	else if (const UBangoIDActorComponent* Component = Actor->FindComponentByClass<UBangoIDActorComponent>(); Component && !Component->BangoName.IsNone())
 	{
-		Result.BangoName = Component->BangoName.ToString(); // not in a game world (yet): its name, as written
+		Result.BangoName = Component->BangoName; // not in a game world (yet): its name, as written
 	}
 	else
 	{
@@ -619,7 +619,7 @@ FString UBangoScriptSubsystem::DescribeInlineOwner(const FRunningScript& Script)
 	}
 	// The owner it was spawned with, or (a script restored from a save) the actor that's its `self`.
 	const UObject* Owner = Script.OwnerObject.Get();
-	if (!Owner && !Script.Instance.GetOwner().BangoName.IsEmpty())
+	if (!Owner && !Script.Instance.GetOwner().BangoName.IsNone())
 	{
 		if (const UBangoActorRegistry* Registry = UBangoActorRegistry::Get(this))
 		{

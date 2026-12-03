@@ -8,6 +8,7 @@
 #include "ToolMenuSection.h"
 #include "EdGraph/EdGraphPin.h"
 #include "BangoGraphEdit.h"
+#include "BangoCompiler.h"
 #include "BangoScriptAsset.h"
 #include "EdGraph/EdGraph.h"
 #include "Logging/TokenizedMessage.h"
@@ -267,12 +268,64 @@ void UBangoEdGraphNode::SyncEntryData()
 	{
 		EntrySlots.Add(EntrySlots.Num() > 0 ? EntrySlots.Last() + 1 : 1);
 	}
+	const int32 Had = EntryIds.Num();
+	const bool bKeyed = Had < Count && NewEntriesAreKeyed();
 	while (EntryIds.Num() < Count)
 	{
-		EntryIds.Add(MakeNewEntryId());
+		EntryIds.Add(bKeyed ? 0 : MakeNewEntryId()); // keyed by its text: its ID is its line's key
 	}
 	EntryGotos.SetNum(Count);
 	EntryFlags.SetNum(Count);
+	for (int32 Entry = Had; bKeyed && Entry < Count; ++Entry)
+	{
+		EntryFlags[Entry] |= Bango::GraphEntryKeyed;
+	}
+}
+
+bool UBangoEdGraphNode::NewEntriesAreKeyed() const
+{
+	const IBangoCommandLookup* Commands = LayoutContext.IsValid() ? LayoutContext->Commands : nullptr;
+	const FBangoCommandSignature* Signature = Commands && GetKind() == EBangoGraphNodeKind::BlockCall ? Commands->FindCommand(Layout.CallName) : nullptr;
+	if (!Signature || Signature->EntriesHoldCommands.IsEmpty())
+	{
+		return false;
+	}
+	for (const FString& Held : Signature->EntriesHoldCommands)
+	{
+		const FBangoCommandSignature* HeldSignature = Commands->FindCommand(Held);
+		if (!HeldSignature || HeldSignature->EntryIdTextParam.IsEmpty())
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+void UBangoEdGraphNode::UpdateEntryKeyed(int32 Entry)
+{
+	const IBangoCommandLookup* Commands = LayoutContext.IsValid() ? LayoutContext->Commands : nullptr;
+	if (!Commands || !EntryFlags.IsValidIndex(Entry) || !EntryIds.IsValidIndex(Entry) || !EntryRows.IsValidIndex(Entry) || EntryRows[Entry].Statements.Num() == 0)
+	{
+		return;
+	}
+	FBangoGraphNode Command;
+	Command.Kind = EntryRows[Entry].Statements[0].GetKind();
+	Command.Text = EntryRows[Entry].Statements[0].Text;
+	const FBangoCommandSignature* Signature = Commands->FindCommand(Bango::GetNodeCommandName(Command));
+	if (!Signature)
+	{
+		return;
+	}
+	if (!Signature->EntryIdTextParam.IsEmpty())
+	{
+		EntryFlags[Entry] |= Bango::GraphEntryKeyed;
+		return;
+	}
+	EntryFlags[Entry] &= ~Bango::GraphEntryKeyed;
+	if (EntryIds[Entry] == 0)
+	{
+		EntryIds[Entry] = MakeNewEntryId();
+	}
 }
 
 int32 UBangoEdGraphNode::MakeNewEntryId() const
@@ -814,15 +867,16 @@ void UBangoEdGraphNode::UpdateLayout()
 	ErrorField = INDEX_NONE;
 	ErrorCase = INDEX_NONE;
 	FieldWarnings.Reset();
-	for (FBangoEdEntryRow& Row : EntryRows)
+	for (int32 RowIndex = 0; RowIndex < EntryRows.Num(); ++RowIndex)
 	{
-		for (FBangoEdStatement& Statement : Row.Statements)
+		for (FBangoEdStatement& Statement : EntryRows[RowIndex].Statements)
 		{
 			FBangoGraphNode StatementSource;
 			StatementSource.Kind = Statement.GetKind();
 			StatementSource.Text = Statement.Text;
 			StatementSource.NodeID = Statement.NodeID;
-			StatementSource.bEntryCommand = true; // an entry's command: its ID is on the entry line, not in its text
+			// An entry's command: its ID is on the entry line, not in its text (unless it's keyed by its text: no ID).
+			StatementSource.bEntryCommand = !IsKeyedEntry(RowIndex);
 			Statement.Layout = Bango::GetNodeLayout(StatementSource, bInFunctionGraph, LayoutContext.IsValid() ? *LayoutContext : FBangoNodeLayoutContext(), false);
 			Statement.ErrorMessage = Statement.Layout.Error;
 		}
@@ -1377,6 +1431,7 @@ bool UBangoEdGraphNode::InsertEntryStatement(int32 Entry, int32 Index, const FSt
 		CreateStatementPin(Added.PinKey);
 	}
 	Statements.Insert(Added, Index);
+	UpdateEntryKeyed(Entry);
 	FocusStatementEntry = Entry;
 	FocusStatementIndex = Index;
 	UpdateLayout();
@@ -1434,6 +1489,7 @@ bool UBangoEdGraphNode::MoveEntryStatement(int32 FromEntry, int32 FromIndex, int
 	TArray<FBangoEdStatement>& Target = EntryRows[ToEntry].Statements;
 	ToIndex = FMath::Clamp(ToIndex, 0, Target.Num());
 	Target.Insert(Moved, ToIndex); // its pin (by its key) and wire go with it
+	UpdateEntryKeyed(ToEntry);
 	FocusStatementEntry = ToEntry;
 	FocusStatementIndex = ToIndex;
 	UpdateLayout();
@@ -1522,6 +1578,7 @@ bool UBangoEdGraphNode::MoveEntryStatementToNode(int32 FromEntry, int32 FromInde
 	TArray<FBangoEdStatement>& Target = ToNode->EntryRows[ToEntry].Statements;
 	ToIndex = FMath::Clamp(ToIndex, 0, Target.Num());
 	Target.Insert(Moved, ToIndex);
+	ToNode->UpdateEntryKeyed(ToEntry);
 	if (Moved.HasBlock())
 	{
 		GiveLinks(ToNode->CreateStatementPin(Moved.PinKey), Links);
@@ -1824,6 +1881,7 @@ bool UBangoEdGraphNode::MoveNodeIntoEntry(UBangoEdGraphNode* Node, int32 Entry, 
 		GiveLinks(CreateStatementPin(Added.PinKey), Links);
 	}
 	Statements.Insert(Added, Index);
+	UpdateEntryKeyed(Entry);
 	FocusStatementEntry = Entry;
 	FocusStatementIndex = Index;
 	UpdateLayout();
@@ -1895,6 +1953,7 @@ bool UBangoEdGraphNode::SplitEntry(int32 Entry, int32 FromStatement, FString& Ou
 	New.bInRow = New.bInRow || New.Statements.Num() > 0; // they were drawn in a row, and stay so
 	EntryDisabled.SetNum(CaseValues.Num());
 	EntryDisabled[Entry + 1] = EntryDisabled[Entry]; // they were one entry: disabled together
+	UpdateEntryKeyed(Entry + 1);
 	UpdateLayout();
 	if (UEdGraph* Graph = GetGraph())
 	{
@@ -2017,7 +2076,7 @@ bool UBangoEdGraphNode::SetStatementFieldValue(int32 Entry, int32 Index, int32 F
 	Edited.Kind = Statement.GetKind();
 	Edited.Text = Statement.Text;
 	Edited.NodeID = Statement.NodeID;
-	Edited.bEntryCommand = true; // an entry's command (see UpdateLayout)
+	Edited.bEntryCommand = !IsKeyedEntry(Entry); // an entry's command (see UpdateLayout)
 	const FBangoNodeLayoutContext NoContext;
 	if (!Bango::SetNodeField(Edited, bInFunctionGraph, LayoutContext.IsValid() ? *LayoutContext : NoContext, FieldIndex, Value, OutError))
 	{
@@ -2072,6 +2131,7 @@ bool UBangoEdGraphNode::SetEntryStatementText(int32 Entry, int32 Index, const FS
 	const FScopedTransaction Transaction(LOCTEXT("SetEntryStatementText", "Edit Bango Node"));
 	Modify();
 	Statement.Text = Edited.Text; // its NodeID, comment, disabled state, position and pin stay
+	UpdateEntryKeyed(Entry);
 	UpdateLayout();
 	return true;
 }
@@ -2213,6 +2273,16 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 		Context.EntryIds = EntryIds;
 		Context.EntryGotos = EntryGotos;
 		Context.EntryFlags = EntryFlags;
+		Context.EntryKeys.SetNum(EntryIds.Num());
+		for (int32 Entry = 0; Entry < EntryIds.Num(); ++Entry)
+		{
+			FString KeyError;
+			if (IsKeyedEntry(Entry) && LayoutContext.IsValid() && LayoutContext->Commands && EntryRows.IsValidIndex(Entry) && EntryRows[Entry].Statements.Num() > 0
+				&& !Bango::FindEntryCommandTextKey(EntryRows[Entry].Statements[0].Text, *LayoutContext->Commands, Context.EntryKeys[Entry], KeyError))
+			{
+				Context.EntryKeys[Entry].Reset();
+			}
+		}
 		Context.SetEntrySlot = [WeakNode](int32 Entry, int32 Slot, FString& OutError)
 		{
 			UBangoEdGraphNode* Node = WeakNode.Get();

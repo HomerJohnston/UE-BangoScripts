@@ -368,6 +368,8 @@ namespace BangoCompilerPrivate
 		int32 EntryCallBlock = -1;
 		int32 EntryCallNumber = -1;
 		FString EntryCallBlockName;
+		/** Entries keyed by their text: each key's line, across the file (two entries can't share one). */
+		TMap<FString, int32> EntryKeyLines;
 		/**
 		 * For the next CompileCall, an entry's command in a block that reads its entries' arguments (ReadsEntryArgs):
 		 * Store works them out and stores them (when the block opens); Push calls the command with the stored ones.
@@ -1338,7 +1340,7 @@ namespace BangoCompilerPrivate
 				case EBangoLiteralKind::Int:    Raw = FBangoValue::MakeInt((int32)Lit->IntValue); break;
 				case EBangoLiteralKind::Double: Raw = FBangoValue::MakeDouble(Lit->DoubleValue); break;
 				case EBangoLiteralKind::String: Raw = FBangoValue::MakeString(Lit->StringValue); break;
-				case EBangoLiteralKind::Entity: Raw = FBangoValue::MakeEntity(Lit->StringValue); break;
+				case EBangoLiteralKind::Entity: Raw = FBangoValue::MakeEntity(FName(*Lit->StringValue)); break;
 				case EBangoLiteralKind::Text:
 					if (!MakeTextValue(*Lit, Raw))
 					{
@@ -2380,6 +2382,17 @@ namespace BangoCompilerPrivate
 					Info.EntryIds.Add(Entry.Id);
 					const FBangoCallStmt* EntryCall = Entry.Body.Num() > 0 ? Entry.Body[0]->As<FBangoCallStmt>() : nullptr;
 					const FBangoCallExpr* EntryCallExpr = EntryCall && EntryCall->Call ? EntryCall->Call->As<FBangoCallExpr>() : nullptr;
+					// An entry keyed by its text: its key (checked in CheckEntries); empty for one with `ID:`.
+					FString EntryKey;
+					if (!Entry.bHasId && EntryCallExpr)
+					{
+						if (const FBangoCommandSignature* EntrySignature = Commands.FindCommand(EntryCallExpr->Name))
+						{
+							FString KeyError;
+							Bango::GetEntryTextKey(*EntryCallExpr, *EntrySignature, EntryKey, KeyError);
+						}
+					}
+					Info.EntryKeys.Add(EntryKey);
 					Info.EntryStatic.Add((Entry.bOnce ? Bango::EntryOnce : 0) | (Entry.bShowOnce ? Bango::EntryShowOnce : 0) | (Entry.bFallback ? Bango::EntryFallback : 0)
 						| (EntryCallExpr && EntryCallExpr->Target ? Bango::EntryHasTarget : 0));
 					if (Signature->bReadsEntryArgs)
@@ -2447,8 +2460,48 @@ namespace BangoCompilerPrivate
 			{
 				if (!Entry.bDisabled && Entry.Body.Num() == 0)
 				{
-					return Fail(Entry.Loc, FString::Printf(TEXT("Entry %d has no command yet. An entry is one command, like '01 ID:000056 guybrush Say(\"Hi.\");'."), Entry.Id));
+					return Fail(Entry.Loc, Entry.bHasId
+						? FString::Printf(TEXT("Entry %d has no command yet. An entry is one command, like '01 ID:000056 guybrush Say(\"Hi.\");'."), Entry.Id)
+						: FString(TEXT("This entry has no command yet. An entry is one command, like '01 guybrush Say(TEXT(\"EWB702\", \"Hi.\"));'.")));
 				}
+			}
+			// Its ID: `ID:number`, or its line's text key for a command that takes it so (EntryIdFromTextKey).
+			for (const FBangoEntry& Entry : BlockCall.Entries)
+			{
+				const FBangoCallStmt* EntryStmt = Entry.Body.Num() > 0 ? Entry.Body[0]->As<FBangoCallStmt>() : nullptr;
+				const FBangoCallExpr* EntryCall = EntryStmt && EntryStmt->Call ? EntryStmt->Call->As<FBangoCallExpr>() : nullptr;
+				const FBangoCommandSignature* EntrySignature = EntryCall && !EntryCall->bReflect ? Commands.FindCommand(EntryCall->Name) : nullptr;
+				if (Entry.bDisabled || !EntrySignature)
+				{
+					continue; // left out; or not a command (reported as the entry's command is compiled)
+				}
+				const bool bKeyed = !EntrySignature->EntryIdTextParam.IsEmpty();
+				if (bKeyed && Entry.bHasId)
+				{
+					return Fail(Entry.IdLoc, FString::Printf(TEXT("An entry of '%s' has no 'ID:': its ID is its line's text key (the key of its '%s'). Take out 'ID:%d'."),
+						*EntryCall->Name, *EntrySignature->EntryIdTextParam, Entry.Id));
+				}
+				if (!bKeyed && !Entry.bHasId)
+				{
+					return Fail(Entry.IdLoc, FString::Printf(TEXT("Expected 'ID:' and the entry's ID after its slot number: an entry of '%s' is written like '01 ID:000056 guybrush %s(...);'."),
+						*EntryCall->Name, *EntryCall->Name));
+				}
+				if (!bKeyed)
+				{
+					continue;
+				}
+				FString Key;
+				FString KeyError;
+				FBangoSourceLocation KeyLoc;
+				if (!Bango::GetEntryTextKey(*EntryCall, *EntrySignature, Key, KeyError, &KeyLoc))
+				{
+					return Fail(KeyLoc, KeyError);
+				}
+				if (const int32* SeenLine = EntryKeyLines.Find(Key))
+				{
+					return Fail(KeyLoc, FString::Printf(TEXT("The key '%s' is already the ID of the entry on line %d. Every entry needs a key of its own: give this line a new one."), *Key, *SeenLine));
+				}
+				EntryKeyLines.Add(Key, Entry.Loc.Line);
 			}
 			const TArray<FString>& HeldNames = Signature.EntriesHoldCommands;
 			if (!BlockCall.bEntries || HeldNames.IsEmpty())
@@ -2685,7 +2738,7 @@ namespace BangoCompilerPrivate
 			}
 			if (Type.Base == EBangoBaseType::Entity && Lit->LiteralKind == EBangoLiteralKind::Entity)
 			{
-				OutValue = FBangoValue::MakeEntity(Lit->StringValue);
+				OutValue = FBangoValue::MakeEntity(FName(*Lit->StringValue));
 				return true;
 			}
 			return Fail(Expr.Loc, FString::Printf(TEXT("This switch is on %s, so each case value must be %s."), *Article(Type), Wanted));
@@ -3623,7 +3676,7 @@ namespace BangoCompilerPrivate
 				OutType = FExprType::MakeKnown(FBangoType::String());
 				return true;
 			case EBangoLiteralKind::Entity:
-				Emit(EBangoOp::PushConst, AddConstant(FBangoValue::MakeEntity(Lit.StringValue)));
+				Emit(EBangoOp::PushConst, AddConstant(FBangoValue::MakeEntity(FName(*Lit.StringValue))));
 				OutType = FExprType::MakeKnown(FBangoType::Entity());
 				return true;
 			case EBangoLiteralKind::Text:
@@ -4430,20 +4483,20 @@ namespace BangoCompilerPrivate
 			{
 				return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' needs a target: %s"), *Call.Name, *Signature->ToString()));
 			}
-			if (Call.bEntryId && !bInferring)
+			if (Call.bEntryCommand && !bInferring)
 			{
 				if (Signature->bBlock)
 				{
 					return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' takes a block, so it can't be an entry's command: an entry is one command and nothing else."), *Call.Name));
 				}
-				if (Signature->Params.Num() == 0 || Signature->Params[0].Type != FBangoType::Int())
+				if (Call.bEntryId && (Signature->Params.Num() == 0 || Signature->Params[0].Type != FBangoType::Int()))
 				{
 					return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' can't be an entry's command: an entry's command takes the entry's ID as its first parameter, an int, and '%s' doesn't. %s"),
 						*Call.Name, *Call.Name, *Signature->ToString()));
 				}
 			}
 			if (!Signature->EntryOnlyOf.IsEmpty() && !bInferring
-				&& !(Call.bEntryId && Signature->EntryOnlyOf.ContainsByPredicate([this](const FString& Each) { return Each.Equals(EntryCallBlockName, ESearchCase::CaseSensitive); })))
+				&& !(Call.bEntryCommand && Signature->EntryOnlyOf.ContainsByPredicate([this](const FString& Each) { return Each.Equals(EntryCallBlockName, ESearchCase::CaseSensitive); })))
 			{
 				FString Blocks;
 				for (int32 Index = 0; Index < Signature->EntryOnlyOf.Num(); ++Index)
@@ -4875,7 +4928,7 @@ namespace Bango
 		{
 			if (const FBangoLiteralExpr* Literal = Expr.As<FBangoLiteralExpr>())
 			{
-				return Literal->LiteralKind == EBangoLiteralKind::Entity && Literal->StringValue.Equals(Bango::GetSelfEntityName(), ESearchCase::CaseSensitive);
+				return Literal->LiteralKind == EBangoLiteralKind::Entity && FName(*Literal->StringValue) == Bango::GetSelfEntityName();
 			}
 			if (const FBangoArrayLiteralExpr* ArrayExpr = Expr.As<FBangoArrayLiteralExpr>())
 			{
@@ -5102,5 +5155,89 @@ namespace Bango
 			}
 		}
 		return true;
+	}
+}
+
+namespace Bango
+{
+	bool GetEntryTextKey(const FBangoCallExpr& Call, const FBangoCommandSignature& Signature, FString& OutKey, FString& OutError, FBangoSourceLocation* OutLoc)
+	{
+		OutKey.Reset();
+		if (OutLoc)
+		{
+			*OutLoc = Call.NameLoc;
+		}
+		const FString& ParamName = Signature.EntryIdTextParam;
+		const int32 ParamIndex = ParamName.IsEmpty() ? INDEX_NONE
+			: Signature.Params.IndexOfByPredicate([&ParamName](const FBangoCommandParam& Each) { return Each.Name.Equals(ParamName, ESearchCase::CaseSensitive); });
+		if (ParamIndex == INDEX_NONE)
+		{
+			OutError = FString::Printf(TEXT("'%s' doesn't take its entries' IDs from a text key, so its entry needs 'ID:', like '01 ID:000056 guybrush %s(...);'."), *Call.Name, *Call.Name);
+			return false;
+		}
+		const int32 ArgIndex = ParamIndex + (Call.bEntryId ? 1 : 0);
+		const FBangoLiteralExpr* Literal = Call.Args.IsValidIndex(ArgIndex) ? Call.Args[ArgIndex]->As<FBangoLiteralExpr>() : nullptr;
+		if (OutLoc && Call.Args.IsValidIndex(ArgIndex))
+		{
+			*OutLoc = Call.Args[ArgIndex]->Loc;
+		}
+		if (!Literal || Literal->LiteralKind != EBangoLiteralKind::Text || Literal->bTextInvariant || Literal->TextKey.IsEmpty())
+		{
+			OutError = FString::Printf(TEXT("An entry's line needs a keyed text for '%s' of '%s', like TEXT(\"EWB702\", \"...\"): its key is the entry's ID."),
+				*ParamName, *Call.Name);
+			return false;
+		}
+		OutKey = Literal->TextKey;
+		return true;
+	}
+
+	void FindEntryTextKeys(const FString& Source, const IBangoCommandLookup& Commands, TArray<FString>& OutKeys, TArray<int32>* OutLines)
+	{
+		OutKeys.Reset();
+		if (OutLines)
+		{
+			OutLines->Reset();
+		}
+		FBangoScript Script;
+		FBangoCompileError Error;
+		if (!ParseScript(Source, TEXT("entry keys"), Script, Error))
+		{
+			return;
+		}
+		for (const FBangoScript::FEntryCommandRef& Ref : Script.KeyedEntryCommands)
+		{
+			const FBangoCommandSignature* Signature = Ref.Call && !Ref.bDisabled ? Commands.FindCommand(Ref.Call->Name) : nullptr;
+			FString Key;
+			FString KeyError;
+			if (Signature && GetEntryTextKey(*Ref.Call, *Signature, Key, KeyError))
+			{
+				OutKeys.Add(Key);
+				if (OutLines)
+				{
+					OutLines->Add(Ref.Line);
+				}
+			}
+		}
+	}
+
+	bool FindEntryCommandTextKey(const FString& CommandText, const IBangoCommandLookup& Commands, FString& OutKey, FString& OutError)
+	{
+		OutKey.Reset();
+		FBangoScript Script;
+		FBangoCompileError Error;
+		if (!ParseScript(CommandText.TrimStartAndEnd() + TEXT(";"), TEXT("entry"), Script, Error) || Script.TopLevel.Num() != 1)
+		{
+			OutError = Error.Message.IsEmpty() ? FString(TEXT("An entry's command is one call.")) : Error.Message;
+			return false;
+		}
+		const FBangoCallStmt* CallStmt = Script.TopLevel[0]->As<FBangoCallStmt>();
+		const FBangoCallExpr* Call = CallStmt && CallStmt->Call ? CallStmt->Call->As<FBangoCallExpr>() : nullptr;
+		const FBangoCommandSignature* Signature = Call && !Call->bReflect ? Commands.FindCommand(Call->Name) : nullptr;
+		if (!Signature)
+		{
+			OutError = TEXT("An entry's command is one call of a command.");
+			return false;
+		}
+		return GetEntryTextKey(*Call, *Signature, OutKey, OutError);
 	}
 }

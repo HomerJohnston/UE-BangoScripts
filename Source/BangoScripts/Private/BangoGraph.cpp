@@ -977,15 +977,17 @@ namespace BangoGraphPrivate
 						Slots.Add(Entry.Slot);
 						Ids.Add(Entry.Id);
 						Gotos.Add(Entry.GotoLabel);
-						Flags.Add((Entry.bOnce ? Bango::GraphEntryOnce : 0) | (Entry.bShowOnce ? Bango::GraphEntryShowOnce : 0) | (Entry.bFallback ? Bango::GraphEntryFallback : 0));
+						Flags.Add((Entry.bOnce ? Bango::GraphEntryOnce : 0) | (Entry.bShowOnce ? Bango::GraphEntryShowOnce : 0) | (Entry.bFallback ? Bango::GraphEntryFallback : 0)
+							| (Entry.bHasId ? 0 : Bango::GraphEntryKeyed));
 						Outputs.Add(BuildChain(Graph, Entry.Body, 0, Targets));
 					}
-					// Each entry's command (its output's node) is laid out without the ID its entry line gives it.
-					for (const int32 Output : Outputs)
+					// Each entry's command (its output's node) is laid out without the ID its entry line gives it (one
+					// keyed by its text has no ID: its parameters are all its own).
+					for (int32 Entry = 0; Entry < Outputs.Num(); ++Entry)
 					{
-						if (GraphAt(Graph).Nodes.IsValidIndex(Output))
+						if (GraphAt(Graph).Nodes.IsValidIndex(Outputs[Entry]) && (Flags[Entry] & Bango::GraphEntryKeyed) == 0)
 						{
-							GraphAt(Graph).Nodes[Output].bEntryCommand = true;
+							GraphAt(Graph).Nodes[Outputs[Entry]].bEntryCommand = true;
 						}
 					}
 					FBangoGraphNode& Node = GraphAt(Graph).Nodes[Index];

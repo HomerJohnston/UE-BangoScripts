@@ -178,6 +178,8 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	bool bReadsEntryArgs = false;
 	/** The command is only for entries, of these block commands: anywhere else it's a compile error. See OnlyInEntriesOf. */
 	TArray<FString> EntryOnlyOf;
+	/** As an entry's command, its entry's ID is the text key of this parameter's argument, not `ID:`. See EntryIdFromTextKey. */
+	FString EntryIdTextParam;
 	/** What's wrong with how the signature was built (a type parameter that doesn't exist, ...): FBangoCommandTable::Add fails with it. */
 	FString BuildError;
 	/**
@@ -318,6 +320,12 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	FBangoCommandSignature& ReadsEntryArgs();
 	/** The command is only for entries of the block commands named (a line said in a speech or a prompt): anywhere else it's a compile error. */
 	FBangoCommandSignature& OnlyInEntriesOf(const TArray<FString>& BlockCommands);
+	/**
+	 * As an entry's command, its entry's ID is its line's text key: the key of the keyed text (`TEXT("EWB702", "...")`)
+	 * given for the parameter named ParamName, a `text` one (spec section 7, Entries keyed by their text). Its entry lines
+	 * have no `ID:`, and it isn't given an ID: its parameters are only its own. Anywhere else, it's an ordinary command.
+	 */
+	FBangoCommandSignature& EntryIdFromTextKey(const FString& ParamName);
 	FBangoCommandSignature& InCategory(const FString& InCategory);
 	FBangoCommandSignature& Describe(const FString& InDescription);
 };
@@ -443,8 +451,10 @@ struct FBangoCommandCall
 	TArray<int32> EntrySlotIndex;
 	/** Per slot, in order: its number as written. Set by the VM. */
 	TArray<int32> SlotNumbers;
-	/** Per entry: its ID. Set by the VM. */
+	/** Per entry: its ID (`ID:number`), or 0 for one keyed by its text. Set by the VM. */
 	TArray<int32> EntryIds;
+	/** Per entry: its text key, for one keyed by its text (FBangoCommandSignature::EntryIdFromTextKey), else empty. Set by the VM. */
+	TArray<FString> EntryKeys;
 	/** With ReadsEntryArgs: each entry's worked-out values, from EntryArgValues[EntryArgFirst[i]], EntryArgNum[i] of them (its target first, if it has one). Set by the VM. */
 	const FBangoValue* EntryArgValues = nullptr;
 	TArray<int32> EntryArgFirst;
@@ -474,6 +484,18 @@ struct FBangoCommandCall
 	int32 GetEntrySlot(int32 Index) const { return EntrySlotIndex.IsValidIndex(Index) ? EntrySlotIndex[Index] : INDEX_NONE; }
 	/** The entry's ID (`ID:number`), or 0. */
 	int32 GetEntryId(int32 Index) const { return EntryIds.IsValidIndex(Index) ? EntryIds[Index] : 0; }
+	/**
+	 * The entry's ID as text, whichever kind it has: its text key for one keyed by its text ("EWB702"), else its
+	 * `ID:` number ("56").
+	 */
+	FString GetEntryKey(int32 Index) const
+	{
+		if (EntryKeys.IsValidIndex(Index) && !EntryKeys[Index].IsEmpty())
+		{
+			return EntryKeys[Index];
+		}
+		return EntryIds.IsValidIndex(Index) ? FString::FromInt(EntryIds[Index]) : FString();
+	}
 	/** How many slots the entries are in (not counting slots whose entries are all disabled). */
 	int32 GetSlotCount() const { return SlotNumbers.Num(); }
 	/** Slot Slot's number as written (1, 2, 5...), or 0. */
@@ -569,6 +591,7 @@ struct FBangoCommandCall
 		EntrySlotIndex.Reset();
 		SlotNumbers.Reset();
 		EntryIds.Reset();
+		EntryKeys.Reset();
 		EntryArgValues = nullptr;
 		EntryArgFirst.Reset();
 		EntryArgNum.Reset();

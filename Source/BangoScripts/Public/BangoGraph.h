@@ -165,6 +165,11 @@ namespace Bango
 	constexpr uint8 GraphEntryOnce = 1;
 	constexpr uint8 GraphEntryShowOnce = 2;
 	constexpr uint8 GraphEntryFallback = 4;
+	/**
+	 * Not a flag the line writes: the entry has no `ID:`, as its command takes its ID from its line's text key
+	 * (FBangoCommandSignature::EntryIdFromTextKey). Its EntryIds is 0, and it's written without `ID:`.
+	 */
+	constexpr uint8 GraphEntryKeyed = 8;
 
 	/**
 	 * A Global node's statement, without its ';': its text is the declaration without 'global' (`bool opened = true`,

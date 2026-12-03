@@ -385,12 +385,18 @@ namespace BangoScriptEditor
 					{
 						Out.EntrySlots.Add(Out.EntrySlots.Num() > 0 ? Out.EntrySlots.Last() + 1 : 1);
 					}
+					const int32 HadIds = Out.EntryIds.Num();
+					const bool bKeyed = HadIds < Count && Node->NewEntriesAreKeyed();
 					while (Out.EntryIds.Num() < Count)
 					{
-						Out.EntryIds.Add(Node->MakeNewEntryId() + Out.EntryIds.Num());
+						Out.EntryIds.Add(bKeyed ? 0 : Node->MakeNewEntryId() + Out.EntryIds.Num());
 					}
 					Out.EntryGotos.SetNum(Count);
 					Out.EntryFlags.SetNum(Count);
+					for (int32 Added = HadIds; bKeyed && Added < Count; ++Added)
+					{
+						Out.EntryFlags[Added] |= Bango::GraphEntryKeyed;
+					}
 				}
 				for (int32 Branch = 0; Branch < Node->GetBranchCount(); ++Branch)
 				{

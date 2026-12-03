@@ -74,10 +74,10 @@ namespace BangoBuiltinPrivate
 			return nullptr;
 		}
 		UBangoActorRegistry* Registry = UBangoActorRegistry::Get(Call.WorldContext);
-		UObject* Object = Registry ? Registry->FindEntity(Entity.GetEntityName()) : nullptr;
+		UObject* Object = Registry ? Registry->FindEntity(Entity.GetEntity()) : nullptr;
 		if (!Object)
 		{
-			Call.Error = Bango::DescribeMissingEntity(Entity.GetEntityName());
+			Call.Error = Bango::DescribeMissingEntity(Entity.GetEntity());
 		}
 		return Object;
 	}
@@ -101,7 +101,7 @@ namespace BangoBuiltinPrivate
 		if (!OutActor && !OutScene)
 		{
 			Call.Error = FString::Printf(TEXT("'%s' is a component without a place in the world (it isn't a scene component), so %s can't be used on it."),
-				*Bango::GetEntityDisplayName(Entity.GetEntityName()), Command);
+				*Bango::GetEntityDisplayName(Entity.GetEntity()), Command);
 			return false;
 		}
 		return true;
@@ -1122,9 +1122,9 @@ namespace Bango
 				const FString& Name = Call.Args[0].GetString();
 				if (!Bango::IsValidBangoIDName(Name))
 				{
-					return Call.Fail(FString::Printf(TEXT("'%s' isn't a valid Bango ID name. Names use letters, digits and '_', and don't start with a digit."), *Name));
+					return Call.Fail(FString::Printf(TEXT("'%s' isn't a valid Bango ID name. Names use letters, digits and '_', don't start with a digit, and are at most 255 characters."), *Name));
 				}
-				Call.Result = FBangoValue::MakeEntity(Name);
+				Call.Result = FBangoValue::MakeEntity(FName(*Name));
 				return EBangoCommandResult::Done;
 			};
 			Add(Commands, Command);
@@ -1200,7 +1200,7 @@ namespace Bango
 				USceneComponent* Scene = nullptr;
 				double Bearing = 0.0;
 				if (!RequireArgs(Call, 1) || !ResolvePlaced(Call, Call.Args[0], TEXT("GetDir"), Actor, Scene)
-					|| !GetCompassBearing(Call, GetPlacedForward(Actor, Scene), Bango::GetEntityDisplayName(Call.Args[0].GetEntityName()), Bearing))
+					|| !GetCompassBearing(Call, GetPlacedForward(Actor, Scene), Bango::GetEntityDisplayName(Call.Args[0].GetEntity()), Bearing))
 				{
 					return EBangoCommandResult::Failed;
 				}
@@ -1221,7 +1221,7 @@ namespace Bango
 				USceneComponent* Scene = nullptr;
 				double Current = 0.0;
 				if (!ResolvePlaced(Call, Call.Target, TEXT("SetDir"), Actor, Scene) || !RequireArgs(Call, 1)
-					|| !GetCompassBearing(Call, GetPlacedForward(Actor, Scene), Bango::GetEntityDisplayName(Call.Target.GetEntityName()), Current))
+					|| !GetCompassBearing(Call, GetPlacedForward(Actor, Scene), Bango::GetEntityDisplayName(Call.Target.GetEntity()), Current))
 				{
 					return EBangoCommandResult::Failed;
 				}
@@ -1291,7 +1291,7 @@ namespace Bango
 				if (!Actor)
 				{
 					return Call.Fail(FString::Printf(TEXT("'%s' is a component that doesn't move (not a movement or scene component), so GetVelocity can't be used on it."),
-						*Bango::GetEntityDisplayName(Call.Args[0].GetEntityName())));
+						*Bango::GetEntityDisplayName(Call.Args[0].GetEntity())));
 				}
 				FVector Velocity = Actor->GetVelocity(); // the root's: for an actor none of the below move
 				if (const ACharacter* Character = Cast<ACharacter>(Actor); Character && Character->GetCharacterMovement())
@@ -1347,7 +1347,7 @@ namespace Bango
 				if (!Actor)
 				{
 					return Call.Fail(FString::Printf(TEXT("'%s' is a component that nothing moves (not a movement component, or one simulating physics), so it has no velocity to set."),
-						*Bango::GetEntityDisplayName(Call.Target.GetEntityName())));
+						*Bango::GetEntityDisplayName(Call.Target.GetEntity())));
 				}
 
 				// A character: its movement's velocity. On the ground, an upward velocity would be lost to the ground
@@ -1437,7 +1437,7 @@ namespace Bango
 			Command.Start = [](FBangoCommandCall& Call)
 			{
 				UBangoActorRegistry* Registry = UBangoActorRegistry::Get(Call.WorldContext);
-				const UObject* Object = Registry && Call.Args.Num() > 0 && !Call.Args[0].IsNil() ? Registry->FindEntity(Call.Args[0].GetEntityName()) : nullptr;
+				const UObject* Object = Registry && Call.Args.Num() > 0 && !Call.Args[0].IsNil() ? Registry->FindEntity(Call.Args[0].GetEntity()) : nullptr;
 				Call.Result = FBangoValue::MakeBool(!IsValid(Object));
 				return EBangoCommandResult::Done;
 			};

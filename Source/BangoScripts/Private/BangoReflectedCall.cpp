@@ -110,7 +110,7 @@ namespace BangoReflectedCallPrivate
 	}
 
 	/** "@light (BP_Light)", or "BP_Door_3 (Trigger) (BangoTriggerComponent)" for one without a Bango ID name. */
-	static FString DescribeTarget(const FString& EntityName, const UObject* Object)
+	static FString DescribeTarget(FName EntityName, const UObject* Object)
 	{
 		FString ClassName = Object->GetClass()->GetName();
 		ClassName.RemoveFromEnd(TEXT("_C"));
@@ -184,10 +184,10 @@ namespace BangoReflectedCallPrivate
 	static UObject* ResolveEntity(const UObject* WorldContext, const FBangoValue& Entity, FString& OutError)
 	{
 		UBangoActorRegistry* Registry = UBangoActorRegistry::Get(WorldContext);
-		UObject* Object = Registry ? Registry->FindEntity(Entity.GetEntityName()) : nullptr;
+		UObject* Object = Registry ? Registry->FindEntity(Entity.GetEntity()) : nullptr;
 		if (!Object)
 		{
-			OutError = Bango::DescribeMissingEntity(Entity.GetEntityName());
+			OutError = Bango::DescribeMissingEntity(Entity.GetEntity());
 		}
 		return Object;
 	}
@@ -318,7 +318,7 @@ namespace BangoReflectedCallPrivate
 			if (!Object->IsA(ObjectProperty->PropertyClass))
 			{
 				OutError = FString::Printf(TEXT("'%s' must be a %s, but %s is a %s."), *Property->GetName(), *ObjectProperty->PropertyClass->GetName(),
-					*DescribeTarget(Value.GetEntityName(), Object), *Object->GetClass()->GetName());
+					*DescribeTarget(Value.GetEntity(), Object), *Object->GetClass()->GetName());
 				return false;
 			}
 			ObjectProperty->SetObjectPropertyValue(ValuePtr, Object);
@@ -520,7 +520,7 @@ namespace Bango
 			OutError = FString::Printf(TEXT("'call %s': %s"), *Name, *TargetError);
 			return false;
 		}
-		return CallBangoCallableOn(Object, DescribeTarget(Target.GetEntityName(), Object), WorldContext, Name, Args, bWantResult, OutResult, OutError);
+		return CallBangoCallableOn(Object, DescribeTarget(Target.GetEntity(), Object), WorldContext, Name, Args, bWantResult, OutResult, OutError);
 	}
 
 	bool CallBangoCallableOn(UObject* Object, const FString& TargetText, const UObject* WorldContext, const FString& Name,

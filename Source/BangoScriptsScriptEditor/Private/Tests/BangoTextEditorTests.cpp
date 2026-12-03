@@ -747,6 +747,7 @@ bool FBangoCompletionTest::RunTest(const FString& Parameters)
 }
 
 #include "BangoValueWidgets.h"
+#include "BangoActorRegistry.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBangoActorNamePickerTest, "Bango.ScriptEditor.ValueWidgets.ActorNamePicker",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
@@ -761,6 +762,30 @@ bool FBangoActorNamePickerTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("An empty list"), Add(TEXT("entity[]"), TEXT(" [ ] ")), FString(TEXT("[@john]")));
 	TestEqual(TEXT("A list with no value"), Add(TEXT("entity[]"), TEXT("")), FString(TEXT("[@john]")));
 	TestEqual(TEXT("A nil list"), Add(TEXT("entity[]"), TEXT("nil")), FString(TEXT("[@john]")));
+
+	// Names other plugins list (spec section 4, Names from other plugins): offered after `@`, in the picker's list too.
+	{
+		const FDelegateHandle Lister = UBangoActorRegistry::AddEntityNameLister([](TArray<FBangoEntityNameInfo>& Out)
+		{
+			Out.Add({ TEXT("BangoTestHoJo"), FText::FromString(TEXT("Test character")) });
+			Out.Add({ FName(TEXT("not a name")), FText::GetEmpty() }); // can't be written after @: left out
+		});
+		TArray<FBangoCompletionItem> Items;
+		SBangoActorNamePicker::GetEntityCompletionItems(Items);
+		TestTrue(TEXT("A listed name is offered after @"), Items.ContainsByPredicate([](const FBangoCompletionItem& Item)
+			{
+				return Item.Name == TEXT("BangoTestHoJo") && Item.Kind == EBangoCompletionKind::Entity && Item.Description == TEXT("Test character");
+			}));
+		TestFalse(TEXT("A listed name a script can't write isn't"), Items.ContainsByPredicate([](const FBangoCompletionItem& Item) { return Item.Name == TEXT("not a name"); }));
+		UBangoActorRegistry::RemoveEntityNameLister(Lister);
+		TArray<FBangoEntityNameInfo> After;
+		UBangoActorRegistry::GetListedEntityNames(After);
+		TestFalse(TEXT("A removed lister's names go"), After.ContainsByPredicate([](const FBangoEntityNameInfo& Info) { return Info.Name == TEXT("BangoTestHoJo"); }));
+	}
+	int32 Start = INDEX_NONE;
+	TestTrue(TEXT("The name after @ is an entity's"), FBangoCompletion::FindEntityWordBeforeCursor(TEXT("\t@ho"), 4, Start) && Start == 2);
+	TestTrue(TEXT("Right after @, the list opens"), FBangoCompletion::FindEntityWordBeforeCursor(TEXT("x = @"), 5, Start) && Start == 5);
+	TestFalse(TEXT("Not in a string"), FBangoCompletion::FindEntityWordBeforeCursor(TEXT("WriteLog(\"@ho"), 13, Start));
 	return true;
 }
 

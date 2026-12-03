@@ -7,6 +7,7 @@
 
 class SEditableTextBox;
 struct FSlateBrush;
+struct FBangoCompletionItem;
 
 /**
  * The script editor's widgets for a value's type and a fixed value, as its SCRIPT VARS and GLOBAL VARS rows use
@@ -83,13 +84,20 @@ public:
 	/** An actor in the open level with a named Bango ID. */
 	struct FNamedActor
 	{
-		/** Its Bango ID name, without the '@'. */
+		/** Its Bango ID name, or the name another plugin gives it, without the '@'. */
 		FString Name;
 		/** The actor's label in the level (its name in the Outliner). */
 		FString Label;
+		/** Which plugin gives the name ("Yap character"); empty for a Bango ID name. */
+		FString Source;
 	};
 	/** The open level's actors with a named Bango ID, sorted by name. Empty while there's no editor world. */
 	static void GetNamedActors(TArray<FNamedActor>& OutActors);
+	/**
+	 * Every name that can be offered after `@`, as autocomplete items: the open level's Bango ID names, then the names
+	 * other plugins list (UBangoActorRegistry::GetListedEntityNames, like a dialogue system's characters), each once.
+	 */
+	static void GetEntityCompletionItems(TArray<FBangoCompletionItem>& OutItems);
 	/**
 	 * What an entity value becomes when an actor is picked for it. An `entity`: `@name`. An `entity[]`: the array
 	 * with `@name` added at its end (`[@a]` becomes `[@a, @name]`; none, `nil` or anything that isn't an array

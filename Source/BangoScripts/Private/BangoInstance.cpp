@@ -494,12 +494,12 @@ bool FBangoInstance::ResolveSelf(const FBangoValue& Value, FBangoValue& OutValue
 		OutValue = FBangoValue::MakeArray(Value.GetType().GetElementType(), Elements);
 		return true;
 	}
-	if (!Bango::IsSelfEntityName(Value.GetEntityName()))
+	if (Value.GetEntity() != Bango::GetSelfEntityName())
 	{
 		OutValue = Value;
 		return true;
 	}
-	if (Owner.BangoName.IsEmpty())
+	if (Owner.BangoName.IsNone())
 	{
 		return false;
 	}
@@ -1089,7 +1089,7 @@ FString FBangoInstance::GetPersistentKey(const FBangoProgram& InProgram, const F
 	// two of these are the same.
 	return FString::Printf(TEXT("%s%s|%s|%s"), Bango::PersistentLocalPrefix,
 		PersistentScope.IsEmpty() ? *InProgram.FileName : *PersistentScope,
-		Owner.Holder.IsEmpty() ? *Owner.BangoName : *Owner.Holder, *Local.Name);
+		*Bango::EntityNameToText(Owner.GetKeeper()), *Local.Name);
 }
 
 void FBangoInstance::MakePersistentKeys() const
@@ -1327,7 +1327,7 @@ bool FBangoInstance::LoadPlace(const FBangoPlace& Place, FBangoGlobalStore& Glob
 		if (!Current)
 		{
 			// Still just not set up yet (a condition is false, a waitUntil waits): the hint is for when it stops a script.
-			if (Entities && Entities->IsEntityRegistered(RootName))
+			if (Entities && Entities->IsEntityRegistered(FName(*RootName)))
 			{
 				return UnsetGlobalFail(FString::Printf(TEXT("Global '%s' doesn't exist. There is an actor with the Bango ID '%s': write @%s to use it."), *RootName, *RootName, *RootName), Globals);
 			}
@@ -1911,11 +1911,11 @@ bool FBangoInstance::PrepareCommandCall(const FBangoCommandSignature& Signature,
 	{
 		auto CheckEntity = [&](const FBangoValue& Value) -> bool
 		{
-			if (!IsScalar(Value, EBangoBaseType::Entity) || Context.Entities->IsEntityRegistered(Value.GetEntityName()))
+			if (!IsScalar(Value, EBangoBaseType::Entity) || Context.Entities->IsEntityRegistered(Value.GetEntity()))
 			{
 				return true;
 			}
-			return RuntimeFail(FString::Printf(TEXT("%s: %s"), *Signature.Name, *Bango::DescribeMissingEntity(Value.GetEntityName())));
+			return RuntimeFail(FString::Printf(TEXT("%s: %s"), *Signature.Name, *Bango::DescribeMissingEntity(Value.GetEntity())));
 		};
 		if (Call.bHasTarget && !CheckEntity(Call.Target))
 		{
@@ -2002,9 +2002,9 @@ bool FBangoInstance::CallCommandInPlace(const FBangoPlace& Place, int32 NameInde
 		for (int32 i = 0; i < Call.Args.Num() && i < Signature.Params.Num(); ++i)
 		{
 			const FBangoValue& Arg = Call.Args[i];
-			if (!Signature.Params[i].bMayBeNil && IsScalar(Arg, EBangoBaseType::Entity) && !Context.Entities->IsEntityRegistered(Arg.GetEntityName()))
+			if (!Signature.Params[i].bMayBeNil && IsScalar(Arg, EBangoBaseType::Entity) && !Context.Entities->IsEntityRegistered(Arg.GetEntity()))
 			{
-				return RuntimeFail(FString::Printf(TEXT("%s: %s"), *Signature.Name, *Bango::DescribeMissingEntity(Arg.GetEntityName())));
+				return RuntimeFail(FString::Printf(TEXT("%s: %s"), *Signature.Name, *Bango::DescribeMissingEntity(Arg.GetEntity())));
 			}
 		}
 	}
@@ -2562,6 +2562,7 @@ void FBangoInstance::FillCallEntries(FBangoCommandCall& Call, int32 Block) const
 	Call.EntrySlotIndex = Info.EntrySlotIndex;
 	Call.SlotNumbers = Info.SlotNumbers;
 	Call.EntryIds = Info.EntryIds;
+	Call.EntryKeys = Info.EntryKeys;
 	Call.EntryArgFirst = Info.EntryArgFirst;
 	Call.EntryArgNum = Info.EntryArgNum;
 	Call.EntryArgValues = Info.EntryArgFirst.Num() > 0 ? Frames.Last().Slots.GetData() : nullptr;
@@ -2601,10 +2602,17 @@ void FBangoInstance::UpdateEntryEligibility(int32 Block, TArray<int64>& Values) 
 	}
 }
 
-FString FBangoInstance::GetUsedUpKey(int32 EntryId) const
+FString FBangoInstance::GetUsedUpKey(const FBangoBlockInfo& Info, int32 Entry) const
 {
-	// The owner (the component holding the script, or the actor), then the ID, which is unique across the project.
-	return FString::Printf(TEXT("%s%s|%d"), Bango::UsedUpEntryPrefix, Owner.Holder.IsEmpty() ? *Owner.BangoName : *Owner.Holder, EntryId);
+	// The owner (the component holding the script, or the actor), then the ID, which is unique across the project: its
+	// number, or `key:` and its text key for one keyed by its text (so a key "56" is never the number 56).
+	const FString OwnerText = Bango::EntityNameToText(Owner.GetKeeper());
+	const TCHAR* OwnerName = *OwnerText;
+	if (Info.EntryKeys.IsValidIndex(Entry) && !Info.EntryKeys[Entry].IsEmpty())
+	{
+		return FString::Printf(TEXT("%s%s|key:%s"), Bango::UsedUpEntryPrefix, OwnerName, *Info.EntryKeys[Entry]);
+	}
+	return FString::Printf(TEXT("%s%s|%d"), Bango::UsedUpEntryPrefix, OwnerName, Info.EntryIds.IsValidIndex(Entry) ? Info.EntryIds[Entry] : 0);
 }
 
 void FBangoInstance::UseUpEntry(int32 Block, int32 Entry, int64 How)
@@ -2620,7 +2628,7 @@ void FBangoInstance::UseUpEntry(int32 Block, int32 Entry, int64 How)
 	{
 		return; // nothing to keep: only a <once> that ran, or a <showOnce> that ran or was shown, is used up
 	}
-	const FString Key = GetUsedUpKey(Info.EntryIds[Entry]);
+	const FString Key = GetUsedUpKey(Info, Entry);
 	LastGlobals->DeclarePersistentLocal(Key, FBangoType::Int());
 	if (FBangoValue* Value = LastGlobals->FindMutable(Key))
 	{
@@ -2644,7 +2652,7 @@ void FBangoInstance::ReadUsedUpEntries(int32 Block, TArray<int64>& Values, const
 		{
 			continue;
 		}
-		const FBangoValue* Value = Globals.Find(GetUsedUpKey(Info.EntryIds[Entry]));
+		const FBangoValue* Value = Globals.Find(GetUsedUpKey(Info, Entry));
 		const int64 Bits = Value && !Value->IsNil() && IsScalar(*Value, EBangoBaseType::Int) ? Value->GetInt() : 0;
 		const bool bUsedUp = (Static & Bango::EntryShowOnce) != 0 ? Bits != 0 : (Bits & Bango::UsedUpRan) != 0;
 		if (bUsedUp)
@@ -4494,9 +4502,17 @@ void FBangoInstance::Serialize(FArchive& Ar)
 	}
 
 	Ar << Id;
-	Ar << Owner.BangoName;
+	// Entity names as their text: an FName's number isn't the same from one run to the next.
+	FString OwnerName = Ar.IsLoading() ? FString() : Bango::EntityNameToText(Owner.BangoName);
+	FString HolderName = Ar.IsLoading() ? FString() : Bango::EntityNameToText(Owner.Holder);
+	Ar << OwnerName;
 	Ar << Owner.Problem;
-	Ar << Owner.Holder;
+	Ar << HolderName;
+	if (Ar.IsLoading())
+	{
+		Owner.BangoName = OwnerName.IsEmpty() ? FName() : FName(*OwnerName);
+		Owner.Holder = HolderName.IsEmpty() ? FName() : FName(*HolderName);
+	}
 	Ar << PersistentScope;
 	if (Ar.IsLoading())
 	{

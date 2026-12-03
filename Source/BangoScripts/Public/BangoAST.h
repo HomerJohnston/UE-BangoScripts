@@ -220,6 +220,8 @@ struct FBangoCallExpr : FBangoExpr
 	 * the command, not in its parentheses), and the arguments as written follow.
 	 */
 	bool bEntryId = false;
+	/** An entry's command, with an `ID:` (bEntryId) or without one (its ID is its line's text key). */
+	bool bEntryCommand = false;
 };
 
 /** A vector's part: `_pos.x`, `_path[2].y`, `_who GetPos().z`. */
@@ -490,6 +492,11 @@ struct FBangoEntry
 	/** Its ID (`ID:number`), unique across the project; the command gets it as its first argument. */
 	int32 Id = 0;
 	FBangoSourceLocation IdLoc;
+	/**
+	 * Whether the line has `ID:`. An entry whose command takes its ID from its line's text key
+	 * (FBangoCommandSignature::EntryIdTextParam) has none: Id is then 0, and its ID is that key.
+	 */
+	bool bHasId = true;
 	/** Its condition, or null for none (it always passes). */
 	FBangoExprPtr Condition;
 	/** The columns of its condition's text on the entry line (from its first token to the end of its last), or 0. */
@@ -699,6 +706,18 @@ struct FBangoScript
 	 * (disabled nodes) aren't here: disabled code isn't run, so its texts aren't translated.
 	 */
 	TArray<const FBangoLiteralExpr*> TextLiterals;
+
+	/** An entry's command with no `ID:` on its line (Bango::FindEntryTextKeys): its ID is its line's text key. */
+	struct FEntryCommandRef
+	{
+		/** Points into the tree. */
+		const FBangoCallExpr* Call = nullptr;
+		int32 Line = 0;
+		/** In disabled code. */
+		bool bDisabled = false;
+	};
+	/** Every entry command without an `ID:`, in file order. */
+	TArray<FEntryCommandRef> KeyedEntryCommands;
 
 	/**
 	 * `#TEXT_NAMESPACE "Bango.Intro"`: the namespace for the script's TEXT texts. Like the

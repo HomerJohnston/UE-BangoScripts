@@ -78,4 +78,22 @@ namespace Bango
 	 * what CompileCondition compiles, and what the graph editor can show. False, and OutScript untouched, otherwise.
 	 */
 	BANGOSCRIPTS_API bool ConditionExpressionToScript(const FString& Source, FString& OutScript);
+
+	/**
+	 * Entries keyed by their text (FBangoCommandSignature::EntryIdFromTextKey, spec section 7): the key of Call's
+	 * argument for Signature's EntryIdTextParam, which must be a keyed text literal (`TEXT("KEY", "...")` or
+	 * `TEXT_NS(...)`). False, with why (and where, if OutLoc), for anything else, or a command without the option.
+	 */
+	BANGOSCRIPTS_API bool GetEntryTextKey(const FBangoCallExpr& Call, const FBangoCommandSignature& Signature, FString& OutKey, FString& OutError,
+		FBangoSourceLocation* OutLoc = nullptr);
+	/**
+	 * The entry keys in a script's text: each entry without `ID:` whose command takes its ID from a text key, in file
+	 * order, with its line (not those in disabled code, nor ones without a keyed text). Parses it: nothing if it doesn't.
+	 */
+	BANGOSCRIPTS_API void FindEntryTextKeys(const FString& Source, const IBangoCommandLookup& Commands, TArray<FString>& OutKeys, TArray<int32>* OutLines = nullptr);
+	/**
+	 * The key of an entry's command written alone (`@hojo Say(TEXT("EWB702", "Hi."))`): false, with why, if it doesn't
+	 * read as one call of a command that takes its ID from a text key, with a keyed text there.
+	 */
+	BANGOSCRIPTS_API bool FindEntryCommandTextKey(const FString& CommandText, const IBangoCommandLookup& Commands, FString& OutKey, FString& OutError);
 }

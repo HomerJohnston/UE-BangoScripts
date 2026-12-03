@@ -411,7 +411,7 @@ private:
 	 * For a script with persistent variables: Owner's FBangoScriptOwner::Holder, the component holding the script
 	 * (HolderHint, or Owner if it's a component) as an entity ID, or empty if it's held by the actor.
 	 */
-	FString FindScriptHolder(const UObject* Owner, const UActorComponent* HolderHint);
+	FName FindScriptHolder(const UObject* Owner, const UActorComponent* HolderHint);
 	/** FindScriptOwner, with the holder if Owner is a component (spawning a script by its path or asset). */
 	FBangoScriptOwner FindSpawnOwner(const UObject* Owner);
 #if !UE_BUILD_SHIPPING

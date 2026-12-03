@@ -101,6 +101,10 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 	{
 		const int32 Slot = Context.EntrySlots.IsValidIndex(Entry) ? Context.EntrySlots[Entry] : 0;
 		const int32 Id = Context.EntryIds.IsValidIndex(Entry) ? Context.EntryIds[Entry] : 0;
+		// One keyed by its text has no ID: its line's text key is its ID.
+		const bool bKeyed = Context.EntryFlags.IsValidIndex(Entry) && (Context.EntryFlags[Entry] & Bango::GraphEntryKeyed) != 0;
+		const FString Key = bKeyed && Context.EntryKeys.IsValidIndex(Entry) ? Context.EntryKeys[Entry] : FString();
+		const FString IdLabel = !bKeyed ? FString::Printf(TEXT("ID:%06d"), Id) : Key.IsEmpty() ? FString(TEXT("(no key yet)")) : Key;
 		const FString Goto = Context.EntryGotos.IsValidIndex(Entry) ? Context.EntryGotos[Entry] : FString();
 		const bool bInRow = Context.EntryDrawsStatements.IsValidIndex(Entry) && Context.EntryDrawsStatements[Entry];
 		const TArray<TSharedPtr<FBangoNodeDecoratorContext>>* Statements = Context.EntryStatements.IsValidIndex(Entry) ? &Context.EntryStatements[Entry] : nullptr;
@@ -141,11 +145,13 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 			.Padding(FMargin(4.0f, 0.0f))
 			[
 				SNew(SEditableText)
-				.Text(FText::FromString(FString::Printf(TEXT("ID:%06d"), Id)))
+				.Text(FText::FromString(IdLabel))
 				.IsReadOnly(true)
 				.Font(SmallFont())
 				.ColorAndOpacity(FSlateColor(FLinearColor(1.0f, 1.0f, 1.0f, 0.45f)))
-				.ToolTipText(LOCTEXT("IdTip", "Its ID, unique across the project: what <once> and <showOnce> are kept by, and its command's first argument."))
+				.ToolTipText(bKeyed
+					? LOCTEXT("KeyTip", "Its ID is its line's text key, unique across the project: what <once> and <showOnce> are kept by. Change the key in its text.")
+					: LOCTEXT("IdTip", "Its ID, unique across the project: what <once> and <showOnce> are kept by, and its command's first argument."))
 			];
 
 		// Its command, as written: typing a new one replaces it; emptying the box takes it out.
@@ -303,7 +309,7 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 				.Entry(Entry)
 				.Header(Header)
 				.bShowsInsert(false)
-				.DragLabel(FText::Format(LOCTEXT("DragEntry", "Move entry {0}"), FText::AsNumber(Id)))
+				.DragLabel(FText::Format(LOCTEXT("DragEntry", "Move entry {0}"), FText::FromString(bKeyed ? Key : FString::FromInt(Id))))
 				[
 					SNullWidget::NullWidget
 				]

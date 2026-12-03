@@ -685,10 +685,10 @@ bool FBangoEntityIDsTest::RunTest(const FString& Parameters)
 		// Spawned, with no Bango ID: an Automatic ID, kept on a Bango ID component added to it; the same one each time.
 		AActor* Spawned = World->SpawnActor<AActor>();
 		TestTrue(TEXT("a spawned actor becomes an entity"), Bango::ActorToEntity(Spawned, Entity, Error));
-		const FString AutoID = Entity.IsNil() ? FString() : Entity.GetEntityName();
+		const FName AutoID = Entity.IsNil() ? FName() : Entity.GetEntity();
 		const UBangoIDActorComponent* Added = Spawned->FindComponentByClass<UBangoIDActorComponent>();
 		TestTrue(TEXT("an Automatic ID, on an added component"), Bango::GetEntityIDKind(AutoID) == Bango::EBangoEntityIDKind::Automatic
-			&& Added && Added->AutomaticID == AutoID && Added->BangoName.IsEmpty());
+			&& Added && Added->AutomaticID == AutoID && Added->BangoName.IsNone());
 		TestTrue(TEXT("it finds the actor"), Registry->FindActor(AutoID) == Spawned);
 		TestEqual(TEXT("the same ID again"), Registry->GetOrMakeEntityID(Spawned, Error), AutoID);
 		TestEqual(TEXT("shown as the actor's name"), Entity.ToDisplayString(), Spawned->GetActorNameOrLabel());
@@ -699,12 +699,12 @@ bool FBangoEntityIDsTest::RunTest(const FString& Parameters)
 		UBangoIDActorComponent* NameComponent = NewObject<UBangoIDActorComponent>(Named);
 		NameComponent->BangoName = TEXT("entityTestJohn");
 		NameComponent->RegisterComponent();
-		TestTrue(TEXT("a named actor is its name"), Bango::ActorToEntity(Named, Entity, Error) && Entity.GetEntityName() == TEXT("entityTestJohn"));
+		TestTrue(TEXT("a named actor is its name"), Bango::ActorToEntity(Named, Entity, Error) && Entity.GetEntity() == FName(TEXT("entityTestJohn")));
 
 		// Placed in a level (there when its level started): its path, found by the path too.
 		AActor* Placed = World->SpawnActor<AActor>();
 		Placed->bNetStartup = true;
-		const FString LevelID = Registry->GetOrMakeEntityID(Placed, Error);
+		const FName LevelID = Registry->GetOrMakeEntityID(Placed, Error);
 		TestEqual(TEXT("a placed actor's Level ID"), LevelID, Bango::MakeLevelEntityID(Placed->GetPathName()));
 		AActor* PlacedLater = World->SpawnActor<AActor>();
 		PlacedLater->bNetStartup = true;
@@ -713,11 +713,11 @@ bool FBangoEntityIDsTest::RunTest(const FString& Parameters)
 		TestNull(TEXT("no component added to a placed actor"), Placed->FindComponentByClass<UBangoIDActorComponent>());
 
 		// A Bango ID name given after it had an Automatic ID: an error, both find it, and the name is used from now on.
-		AddExpectedError(TEXT("after scripts had already used it without one"), EAutomationExpectedErrorFlags::Contains, 1);
+		AddExpectedError(TEXT("after scripts had already used it as '\\$"), EAutomationExpectedErrorFlags::Contains, 1); // its Automatic ID (a regex: \\$ is a '$')
 		UBangoIDActorComponent* LateName = NewObject<UBangoIDActorComponent>(Spawned);
 		LateName->BangoName = TEXT("entityTestLate");
 		LateName->RegisterComponent();
-		TestEqual(TEXT("the name takes over"), Registry->GetOrMakeEntityID(Spawned, Error), FString(TEXT("entityTestLate")));
+		TestEqual(TEXT("the name takes over"), Registry->GetOrMakeEntityID(Spawned, Error), FName(TEXT("entityTestLate")));
 		TestTrue(TEXT("the old ID still finds it"), Registry->FindActor(AutoID) == Spawned);
 
 		// Gone: not found, and errors say which actor it was.
@@ -755,7 +755,7 @@ bool FBangoEntityIDsTest::RunTest(const FString& Parameters)
 		Trigger->SetupAttachment(Root);
 		Trigger->RegisterComponent();
 		TestTrue(TEXT("a component becomes an entity"), Bango::ObjectToEntity(Trigger, Entity, Error));
-		const FString TriggerID = Entity.IsNil() ? FString() : Entity.GetEntityName();
+		const FName TriggerID = Entity.IsNil() ? FName() : Entity.GetEntity();
 		TestEqual(TEXT("its actor's ID and its name"), TriggerID, Bango::MakeComponentEntityID(Registry->GetOrMakeEntityID(Door, Error), TEXT("Trigger")));
 		TestTrue(TEXT("found by it"), Registry->FindEntity(TriggerID) == Trigger && Registry->FindActor(TriggerID) == nullptr);
 		TestEqual(TEXT("shown as its actor's and its name"), Entity.ToDisplayString(), FString::Printf(TEXT("%s (Trigger)"), *Door->GetActorNameOrLabel()));
@@ -795,11 +795,11 @@ bool FBangoEntityIDsTest::RunTest(const FString& Parameters)
 		// Added while playing: an Automatic ID; one that keeps its own keeps it there.
 		UActorComponent* AddedLater = NewObject<UBangoPlainTestComponent>(Door);
 		AddedLater->RegisterComponent();
-		const FString AddedID = Registry->GetOrMakeEntityID(AddedLater, Error);
+		const FName AddedID = Registry->GetOrMakeEntityID(AddedLater, Error);
 		TestTrue(TEXT("a component added while playing gets an Automatic ID"), Bango::GetEntityIDKind(AddedID) == Bango::EBangoEntityIDKind::Automatic && Registry->FindEntity(AddedID) == AddedLater);
 		UBangoEntityTestComponent* Keeper = NewObject<UBangoEntityTestComponent>(Door);
 		Keeper->RegisterComponent();
-		const FString KeptID = Registry->GetOrMakeEntityID(Keeper, Error);
+		const FName KeptID = Registry->GetOrMakeEntityID(Keeper, Error);
 		TestTrue(TEXT("one that keeps its ID keeps it"), Bango::GetEntityIDKind(KeptID) == Bango::EBangoEntityIDKind::Automatic && Keeper->EntityID == KeptID);
 		{
 			// Inline scripts are named for their owner's class; an error says which object and which of its scripts.
@@ -876,8 +876,8 @@ bool FBangoEntityIDsTest::RunTest(const FString& Parameters)
 				Counting.ScriptId = FGuid::NewGuid();
 				FBangoInlineScript OtherCounting = Counting;
 				OtherCounting.ScriptId = FGuid::NewGuid();
-				const FString DoorID = Registry->GetOrMakeEntityID(Door, Error);
-				auto KeptFor = [&](const FBangoInlineScript& Script, const FString& Holder) -> int64
+				const FName DoorID = Registry->GetOrMakeEntityID(Door, Error);
+				auto KeptFor = [&](const FBangoInlineScript& Script, FName Holder) -> int64
 				{
 					TSharedPtr<const FBangoProgram> CountProgram;
 					FString CountError;
@@ -897,15 +897,15 @@ bool FBangoEntityIDsTest::RunTest(const FString& Parameters)
 				Scripts->Spawn(Counting, TArray<FBangoValue>(), Door);
 				Scripts->Spawn(Counting, TArray<FBangoValue>(), Door);
 				Scripts->Spawn(OtherCounting, TArray<FBangoValue>(), Door);
-				TestEqual(TEXT("persistent: kept for the script on its actor"), KeptFor(Counting, FString()), (int64)2);
-				TestEqual(TEXT("persistent: another inline script on the same actor has its own"), KeptFor(OtherCounting, FString()), (int64)1);
+				TestEqual(TEXT("persistent: kept for the script on its actor"), KeptFor(Counting, NAME_None), (int64)2);
+				TestEqual(TEXT("persistent: another inline script on the same actor has its own"), KeptFor(OtherCounting, NAME_None), (int64)1);
 				Scripts->Spawn(Counting, TArray<FBangoValue>(), Trigger);
 				TestEqual(TEXT("persistent: a component as the owner has its own"), KeptFor(Counting, TriggerID), (int64)1);
 				FBangoInlineScript Held = Counting;
 				Held.SetHolder(Trigger);
 				Scripts->Spawn(Held, TArray<FBangoValue>(), Door);
 				TestEqual(TEXT("persistent: the holder hint keeps it for the component, with the actor as the owner"), KeptFor(Counting, TriggerID), (int64)2);
-				TestEqual(TEXT("persistent: and not for the actor"), KeptFor(Counting, FString()), (int64)2);
+				TestEqual(TEXT("persistent: and not for the actor"), KeptFor(Counting, NAME_None), (int64)2);
 				// No ID: kept for its text, which an edit changes.
 				FBangoInlineScript Unnamed;
 				Unnamed.Source = Counting.Source;
@@ -913,7 +913,7 @@ bool FBangoEntityIDsTest::RunTest(const FString& Parameters)
 					&& UBangoScriptSubsystem::GetInlineScriptScope(Unnamed) == UBangoScriptSubsystem::GetTextScope(Counting.Source)
 					&& UBangoScriptSubsystem::GetInlineScriptScope(Unnamed) != UBangoScriptSubsystem::GetTextScope(Counting.Source + TEXT(" ")));
 				Scripts->Spawn(Unnamed, TArray<FBangoValue>(), Door);
-				TestEqual(TEXT("persistent: an unnamed script runs, kept for its text"), KeptFor(Unnamed, FString()), (int64)1);
+				TestEqual(TEXT("persistent: an unnamed script runs, kept for its text"), KeptFor(Unnamed, NAME_None), (int64)1);
 				TestTrue(TEXT("persistent: an ID is its scope"), UBangoScriptSubsystem::GetInlineScriptScope(Counting).Contains(Counting.ScriptId.ToString(EGuidFormats::Digits)));
 
 				// Blueprint's Set Bango Global: Persistent declares a persistent global; one that exists keeps its kind.
@@ -930,6 +930,86 @@ bool FBangoEntityIDsTest::RunTest(const FString& Parameters)
 		Trigger->DestroyComponent();
 		TestNull(TEXT("a removed component isn't found"), Registry->FindEntity(TriggerID));
 		TestTrue(TEXT("the error names it"), Bango::DescribeMissingEntity(TriggerID).Contains(TEXT("(Trigger)")) && Bango::DescribeMissingEntity(TriggerID).Contains(TEXT("isn't there any more")));
+
+		// Names other plugins give (spec section 4, Names from other plugins): a dialogue system's characters.
+		{
+			const FName Yap(TEXT("Yap character"));
+
+			// Registered outright, as a character component does as it initializes.
+			AActor* Santa = World->SpawnActor<AActor>();
+			TestTrue(TEXT("a plugin registers a name"), Registry->RegisterPluginName(TEXT("entityTestSanta"), Santa, Yap, Error));
+			TestTrue(TEXT("it finds the actor"), Registry->FindActor(TEXT("entityTestSanta")) == Santa);
+			TestTrue(TEXT("names are the same whatever their case"), Registry->FindEntity(TEXT("ENTITYTESTSANTA")) == Santa);
+			TestTrue(TEXT("handed in from Blueprint, it equals the @name a script writes"),
+				Bango::ActorToEntity(Santa, Entity, Error) && Entity == FBangoValue::MakeEntity(TEXT("entityTestSanta")));
+			TestTrue(TEXT("no Bango ID component added for it"), Santa->FindComponentByClass<UBangoIDActorComponent>() == nullptr);
+			TestFalse(TEXT("a name a script can't write is refused"), Registry->RegisterPluginName(TEXT("not a name"), Santa, Yap, Error));
+
+			// Duplicates, whichever registered either one: the error names both actors and both sources.
+			AActor* OtherSanta = World->SpawnActor<AActor>();
+			TestFalse(TEXT("another actor can't have a plugin's name"), Registry->RegisterPluginName(TEXT("entitytestsanta"), OtherSanta, TEXT("Other plugin"), Error));
+			TestTrue(TEXT("the error names both sources"), Error.Contains(TEXT("(Other plugin)")) && Error.Contains(TEXT("(Yap character)"))
+				&& Error.Contains(OtherSanta->GetActorNameOrLabel()) && Error.Contains(Santa->GetActorNameOrLabel()));
+			TestFalse(TEXT("a plugin can't take a Bango ID name"), Registry->RegisterPluginName(TEXT("entityTestJohn"), OtherSanta, Yap, Error));
+			TestTrue(TEXT("that error names the Bango ID"), Error.Contains(TEXT("(Bango ID)")) && Error.Contains(TEXT("(Yap character)")));
+			TestFalse(TEXT("a Bango ID can't take a plugin's name"), Registry->Register(TEXT("entityTestSanta"), OtherSanta, Error));
+			TestTrue(TEXT("that error names the plugin"), Error.Contains(TEXT("(Bango ID)")) && Error.Contains(TEXT("(Yap character)")));
+
+			// The actor's Bango ID name wins as its entity name; the plugin's still finds it.
+			AActor* Both = World->SpawnActor<AActor>();
+			TestTrue(TEXT("a plugin's name first"), Registry->RegisterPluginName(TEXT("entityTestRudolph"), Both, Yap, Error));
+			TestEqual(TEXT("its entity name"), Registry->GetOrMakeEntityID(Both, Error), FName(TEXT("entityTestRudolph")));
+			AddExpectedError(TEXT("after scripts had already used it as 'entityTestRudolph'"), EAutomationExpectedErrorFlags::Contains, 1);
+			UBangoIDActorComponent* BothID = NewObject<UBangoIDActorComponent>(Both);
+			BothID->BangoName = TEXT("entityTestDasher");
+			BothID->RegisterComponent();
+			TestEqual(TEXT("then a Bango ID name, which wins"), Registry->GetOrMakeEntityID(Both, Error), FName(TEXT("entityTestDasher")));
+			TestTrue(TEXT("the plugin's name still finds it"), Registry->FindActor(TEXT("entityTestRudolph")) == Both);
+			TestTrue(TEXT("a plugin registering the actor's own Bango ID name changes nothing"),
+				Registry->RegisterPluginName(TEXT("entityTestDasher"), Both, Yap, Error) && Registry->GetOrMakeEntityID(Both, Error) == FName(TEXT("entityTestDasher")));
+			Registry->UnregisterPluginName(TEXT("entityTestDasher"), Both, Yap);
+			TestTrue(TEXT("and taking it back leaves the Bango ID name"), Registry->FindActor(TEXT("entityTestDasher")) == Both);
+
+			// Taken back by its plugin only.
+			Registry->UnregisterPluginName(TEXT("entityTestSanta"), Santa, TEXT("Other plugin"));
+			TestTrue(TEXT("another source can't take it back"), Registry->FindActor(TEXT("entityTestSanta")) == Santa);
+			Registry->UnregisterPluginName(TEXT("entityTestSanta"), Santa, Yap);
+			TestNull(TEXT("its own source can"), Registry->FindEntity(TEXT("entityTestSanta")));
+			TestTrue(TEXT("then another actor can have it"), Registry->RegisterPluginName(TEXT("entityTestSanta"), OtherSanta, Yap, Error));
+
+			// A namer: asked for an actor with no name, and its name registered then.
+			AActor* Character = World->SpawnActor<AActor>();
+			const FDelegateHandle Namer = UBangoActorRegistry::AddEntityNamer(Yap, [Character](const UObject& Object)
+			{
+				return &Object == Character ? FName(TEXT("entityTestHoJo")) : FName();
+			});
+			TestTrue(TEXT("a namer names the actor"), Bango::ActorToEntity(Character, Entity, Error) && Entity.GetEntity() == FName(TEXT("entityTestHoJo")));
+			TestTrue(TEXT("and its name finds it from then on"), Registry->FindActor(TEXT("entityTesthojo")) == Character);
+			TestFalse(TEXT("a namer's name is a plugin's name for duplicates"), Registry->Register(TEXT("entityTestHoJo"), OtherSanta, Error));
+
+			// A registered name wins over a namer's.
+			const FDelegateHandle JohnNamer = UBangoActorRegistry::AddEntityNamer(Yap, [Placed](const UObject& Object)
+			{
+				return &Object == Placed ? FName(TEXT("entityTestJohn")) : FName();
+			});
+			TestEqual(TEXT("a namer's name another actor has registered isn't used"), Registry->GetOrMakeEntityID(Placed, Error), LevelID);
+			TestTrue(TEXT("the Bango ID name still finds its actor"), Registry->FindActor(TEXT("entityTestJohn")) == Named);
+			TestTrue(TEXT("a Bango ID name is found whatever its case"), Registry->FindActor(FName(TEXT("ENTITYTESTJOHN"))) == Named);
+
+			// The editor's view of a level's names: Bango ID names, and namers' names for actors without one.
+			TArray<FBangoLevelEntityName> LevelNames;
+			UBangoActorRegistry::GatherLevelEntityNames(*World, LevelNames);
+			const FBangoLevelEntityName* HoJoName = LevelNames.FindByPredicate([Character](const FBangoLevelEntityName& Each) { return Each.Actor == Character; });
+			const FBangoLevelEntityName* JohnName = LevelNames.FindByPredicate([Named](const FBangoLevelEntityName& Each) { return Each.Actor == Named; });
+			const FBangoLevelEntityName* PlacedName = LevelNames.FindByPredicate([Placed](const FBangoLevelEntityName& Each) { return Each.Actor == Placed; });
+			TestTrue(TEXT("gathered: a namer's name, with its source"), HoJoName && HoJoName->Name == FName(TEXT("entityTestHoJo")) && HoJoName->Source == Yap);
+			TestTrue(TEXT("gathered: a Bango ID name, with none"), JohnName && JohnName->Name == FName(TEXT("entityTestJohn")) && JohnName->Source.IsNone());
+			TestTrue(TEXT("gathered: a namer's name even where another actor has it (a duplicate to warn of)"),
+				PlacedName && PlacedName->Name == FName(TEXT("entityTestJohn")) && PlacedName->Source == Yap);
+
+			UBangoActorRegistry::RemoveEntityNamer(Namer);
+			UBangoActorRegistry::RemoveEntityNamer(JohnNamer);
+		}
 	}
 
 	World->EndPlay(EEndPlayReason::Quit);

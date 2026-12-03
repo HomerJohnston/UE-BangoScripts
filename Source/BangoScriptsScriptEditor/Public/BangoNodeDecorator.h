@@ -129,6 +129,12 @@ struct FBangoNodeDecoratorContext
 	TArray<FString> EntryGotos;
 	TArray<uint8> EntryFlags;
 	/**
+	 * Each entry's text key, for one keyed by its text (Bango::GraphEntryKeyed in its flags: it has no `ID:`, and its
+	 * ID is its line's key, FBangoCommandSignature::EntryIdFromTextKey); empty for any other, or one whose command
+	 * has no keyed text yet. One per entry.
+	 */
+	TArray<FString> EntryKeys;
+	/**
 	 * Sets entry Entry's slot number (the entries' slots must still go up, a fallback's last), its `->` label (empty
 	 * for none; a name), or turns one of its flags on or off (turning <once> or <showOnce> on turns the other off; a
 	 * fallback must be in the last slot, with only fallbacks), each one undoable change, and draws the node again.

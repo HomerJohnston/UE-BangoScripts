@@ -1685,7 +1685,9 @@ namespace BangoParserPrivate
 
 		/**
 		 * One entry line: `<slot> ID:<number> [target] Command(args) [-> label] [if (condition)] [<flag>] ...;`.
-		 * `ID` elsewhere on the line is its number, and the number is the command's first argument.
+		 * `ID` elsewhere on the line is its number, and the number is the command's first argument. Without `ID:`
+		 * (`<slot> [target] Command(args) ...;`), the entry's ID is its line's text key: whether its command takes it so
+		 * is the compiler's to check (FBangoCommandSignature::EntryIdTextParam).
 		 */
 		bool ParseEntry(FBangoEntry& Entry, const FString& BlockName)
 		{
@@ -1695,11 +1697,25 @@ namespace BangoParserPrivate
 			Entry.Slot = static_cast<int32>(SlotTok.IntValue);
 			Entry.bDisabled = DisabledDepth > 0;
 
-			// ID:number
-			if (!(Check(EBangoTokenKind::Identifier) && Cur().Text == TEXT("ID")) || Ahead(1).Kind != EBangoTokenKind::Colon)
+			// ID:number, unless the ID is the line's text key.
+			Entry.bHasId = Check(EBangoTokenKind::Identifier) && Cur().Text == TEXT("ID") && Ahead(1).Kind == EBangoTokenKind::Colon;
+			if (Entry.bHasId)
 			{
-				return Fail(Cur().Loc, FString::Printf(TEXT("Expected 'ID:' and the entry's ID after its slot number, but found %s. An entry is written like '01 ID:000056 guybrush Say(\"Hi.\");'."), *Bango::DescribeToken(Cur())));
+				if (!ParseEntryId(Entry, Line))
+				{
+					return false;
+				}
 			}
+			else
+			{
+				Entry.IdLoc = Cur().Loc;
+			}
+			return ParseEntryAfterId(Entry, Line, BlockName);
+		}
+
+		/** `ID:<number>`, at the cursor: the entry's ID, unique in the file. */
+		bool ParseEntryId(FBangoEntry& Entry, int32 Line)
+		{
 			Advance();
 			Advance();
 			const bool bNegative = Match(EBangoTokenKind::Minus);
@@ -1715,13 +1731,18 @@ namespace BangoParserPrivate
 				return Fail(IdTok.Loc, FString::Printf(TEXT("The ID %d is already the ID of the entry on line %d. Every entry needs an ID of its own."), Entry.Id, *SeenLine));
 			}
 			EntryIdLines.Add(Entry.Id, Line);
+			return true;
+		}
 
+		/** An entry line after its slot number and any `ID:`: its command, then the rest (ParseEntryRest). */
+		bool ParseEntryAfterId(FBangoEntry& Entry, int32 Line, const FString& BlockName)
+		{
 			// The rest of the line: `ID` is the number, and a flag's '<' and '>' aren't less-than and greater-than.
 			const int32 Semicolon = FindLineSemicolon(Pos);
 			for (int32 At = Pos; Tokens.IsValidIndex(At) && Tokens[At].Loc.Line == Line && Tokens[At].Kind != EBangoTokenKind::EndOfFile; ++At)
 			{
 				FBangoToken& Each = Tokens[At];
-				if (Each.Kind == EBangoTokenKind::Identifier && Each.Text == TEXT("ID"))
+				if (Entry.bHasId && Each.Kind == EBangoTokenKind::Identifier && Each.Text == TEXT("ID"))
 				{
 					Each.Kind = EBangoTokenKind::IntLiteral;
 					Each.IntValue = Entry.Id;
@@ -1777,13 +1798,25 @@ namespace BangoParserPrivate
 			const int32 CommandEndTok = Pos;
 			Entry.CommandBegin = Tokens[CommandTok].Loc.Column;
 			Entry.CommandEnd = Tokens[CommandEndTok - 1].EndColumn;
-			// Its ID goes first.
-			TUniquePtr<FBangoLiteralExpr> IdArg = MakeUnique<FBangoLiteralExpr>();
-			IdArg->Loc = Entry.IdLoc;
-			IdArg->LiteralKind = EBangoLiteralKind::Int;
-			IdArg->IntValue = Entry.Id;
-			CallExpr->Args.Insert(MoveTemp(IdArg), 0);
-			CallExpr->bEntryId = true;
+			CallExpr->bEntryCommand = true;
+			if (Entry.bHasId)
+			{
+				// Its ID goes first.
+				TUniquePtr<FBangoLiteralExpr> IdArg = MakeUnique<FBangoLiteralExpr>();
+				IdArg->Loc = Entry.IdLoc;
+				IdArg->LiteralKind = EBangoLiteralKind::Int;
+				IdArg->IntValue = Entry.Id;
+				CallExpr->Args.Insert(MoveTemp(IdArg), 0);
+				CallExpr->bEntryId = true;
+			}
+			else
+			{
+				// Its ID is its line's text key: found later, from its command's signature.
+				FBangoScript::FEntryCommandRef& Ref = Script.KeyedEntryCommands.AddDefaulted_GetRef();
+				Ref.Call = CallExpr;
+				Ref.Line = Line;
+				Ref.bDisabled = Entry.bDisabled;
+			}
 			return ParseEntryRest(Entry, Line, MoveTemp(Stmt), CommandTok, CommandEndTok);
 		}
 

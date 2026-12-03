@@ -4,6 +4,7 @@
 #include "BangoAST.h"
 #include "BangoLexer.h"
 #include "BangoParser.h"
+#include "BangoCompiler.h"
 
 namespace BangoGraphEditPrivate
 {
@@ -1744,6 +1745,12 @@ namespace Bango
 			else if (Signature && bBraces)
 			{
 				OutError = FString::Printf(TEXT("%s doesn't take a block: leave out the '{ }'."), *Name);
+				return false;
+			}
+			// An entry keyed by its text needs a keyed text there: its key is the entry's ID.
+			FString Key;
+			if (Signature && !Signature->EntryIdTextParam.IsEmpty() && !FindEntryCommandTextKey(Text, *Commands, Key, OutError))
+			{
 				return false;
 			}
 		}

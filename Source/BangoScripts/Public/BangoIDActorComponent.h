@@ -27,8 +27,8 @@ public:
 	UBangoIDActorComponent();
 
 	/**
-	 * The name scripts use for this actor, as @Name. Case-sensitive. Letters, digits and '_', not starting with a digit.
-	 * An FBangoIDName: an FString that the details panel shows after an '@'.
+	 * The name scripts use for this actor, as @Name. The same whatever its case. Letters, digits and '_', not starting
+	 * with a digit. An FBangoIDName: an FName that the details panel shows after an '@'.
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Bango")
 	FBangoIDName BangoName;
@@ -39,7 +39,7 @@ public:
 	 * (and by save systems that save SaveGame properties).
 	 */
 	UPROPERTY(VisibleInstanceOnly, AdvancedDisplay, SaveGame, Category = "Bango")
-	FString AutomaticID;
+	FName AutomaticID;
 
 	/** True if its BangoName or its AutomaticID was registered successfully. */
 	UFUNCTION(BlueprintPure, Category = "Bango")
@@ -63,7 +63,7 @@ private:
 
 	bool bRegistered = false;
 	/** What was registered, to unregister when it ends play or is uninitialized. */
-	TArray<FString> RegisteredNames;
+	TArray<FName> RegisteredNames;
 	/** RegisterName has run (and reported any problem), so it isn't tried again until UnregisterName. */
 	bool bTriedRegistering = false;
 };

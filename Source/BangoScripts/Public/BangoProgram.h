@@ -254,8 +254,10 @@ struct FBangoBlockInfo
 	TArray<int32> EntrySlotIndex;
 	/** Each slot's number as written, in order. */
 	TArray<int32> SlotNumbers;
-	/** Each entry's ID (`ID:number`). */
+	/** Each entry's ID (`ID:number`), or 0 for one keyed by its text. */
 	TArray<int32> EntryIds;
+	/** Each entry's text key, for one keyed by its text (FBangoCommandSignature::EntryIdFromTextKey), else empty. */
+	TArray<FString> EntryKeys;
 	/** Each entry's Bango::EntryOnce, EntryShowOnce, EntryFallback and EntryHasTarget bits. */
 	TArray<uint8> EntryStatic;
 	/** With ReadsEntryArgs: each entry's first argument slot (its target first, if it has one) and how many, else empty. */

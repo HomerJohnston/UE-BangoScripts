@@ -6,6 +6,8 @@
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "BangoGraphEdit.h"
+#include "Bango.h"
+#include "BangoCompiler.h"
 #include "UObject/AssetRegistryTagsContext.h"
 #endif
 
@@ -57,6 +59,7 @@ namespace BangoScriptAssetPrivate
 
 #if WITH_EDITOR
 const FName UBangoScriptAsset::EntryIdsTag(TEXT("BangoEntryIds"));
+const FName UBangoScriptAsset::EntryKeysTag(TEXT("BangoEntryKeys"));
 
 void UBangoScriptAsset::GetAssetRegistryTags(FAssetRegistryTagsContext Context) const
 {
@@ -69,6 +72,54 @@ void UBangoScriptAsset::GetAssetRegistryTags(FAssetRegistryTagsContext Context) 
 		Joined += Joined.IsEmpty() ? FString::FromInt(Id) : TEXT(",") + FString::FromInt(Id);
 	}
 	Context.AddTag(FAssetRegistryTag(EntryIdsTag, Joined, FAssetRegistryTag::TT_Hidden));
+
+	// The keys of its entries keyed by their text: one per line (a key may hold any character but a line break).
+	TArray<FString> Keys;
+	Bango::FindEntryTextKeys(Source, FBangoModule::Get().GetCommands(), Keys);
+	Context.AddTag(FAssetRegistryTag(EntryKeysTag, FString::Join(Keys, TEXT("\n")), FAssetRegistryTag::TT_Hidden));
+}
+
+void Bango::CollectProjectEntryKeys(TArray<FBangoEntryKeyUse>& OutUses)
+{
+	OutUses.Reset();
+	IAssetRegistry* Registry = IAssetRegistry::Get();
+	if (!Registry)
+	{
+		return;
+	}
+	TArray<FAssetData> Assets;
+	Registry->GetAssetsByClass(UBangoScriptAsset::StaticClass()->GetClassPathName(), Assets, /*bSearchSubClasses*/ true);
+	for (const FAssetData& Data : Assets)
+	{
+		const FString Script = Data.PackageName.ToString();
+		if (const UBangoScriptAsset* Loaded = Cast<UBangoScriptAsset>(Data.FastGetAsset(/*bLoad*/ false)))
+		{
+			TArray<FString> Keys;
+			TArray<int32> Lines;
+			FindEntryTextKeys(Loaded->Source, FBangoModule::Get().GetCommands(), Keys, &Lines);
+			for (int32 Index = 0; Index < Keys.Num(); ++Index)
+			{
+				FBangoEntryKeyUse& Use = OutUses.AddDefaulted_GetRef();
+				Use.Key = Keys[Index];
+				Use.Script = Script;
+				Use.Line = Lines[Index];
+			}
+			continue;
+		}
+		FString Value;
+		if (!Data.GetTagValue(UBangoScriptAsset::EntryKeysTag, Value) || Value.IsEmpty())
+		{
+			continue;
+		}
+		TArray<FString> Parts;
+		Value.ParseIntoArray(Parts, TEXT("\n"));
+		for (const FString& Part : Parts)
+		{
+			FBangoEntryKeyUse& Use = OutUses.AddDefaulted_GetRef();
+			Use.Key = Part;
+			Use.Script = Script;
+		}
+	}
 }
 
 void Bango::CollectProjectEntryIds(TArray<FBangoEntryIdUse>& OutUses)

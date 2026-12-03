@@ -12,7 +12,8 @@ class IBangoEntityResolver
 {
 public:
 	virtual ~IBangoEntityResolver() = default;
-	virtual bool IsEntityRegistered(const FString& Name) const = 0;
+	/** Names compare ignoring case (FName): `@hojo` is `@HoJo`. */
+	virtual bool IsEntityRegistered(FName Name) const = 0;
 };
 
 enum class EBangoInstanceStatus : uint8
@@ -79,16 +80,19 @@ struct BANGOSCRIPTS_API FBangoRuntimeError
  */
 struct FBangoScriptOwner
 {
-	/** The owning actor's Bango ID name, which `self` gives. Empty when `self` can't be used, and Problem says why. */
-	FString BangoName;
+	/** The owning actor's entity name, which `self` gives. None when `self` can't be used, and Problem says why. */
+	FName BangoName;
 	/** Why `self` can't be used (no owner, an owner with no Bango ID, ...), or empty for the usual "no owner" message. */
 	FString Problem;
 	/**
 	 * The component that holds the script, as an entity ID (`door_1|Trigger`), when the script is kept on a component
-	 * of the actor rather than on the actor itself; else empty. Persistent variables are kept for it instead of for
+	 * of the actor rather than on the actor itself; else none. Persistent variables are kept for it instead of for
 	 * the actor (FBangoInstance::GetPersistentKey). Only made when the script has persistent variables.
 	 */
-	FString Holder;
+	FName Holder;
+
+	/** What persistent variables and used-up entries are kept for: Holder, if there's one, else BangoName. */
+	FName GetKeeper() const { return Holder.IsNone() ? BangoName : Holder; }
 };
 
 /** What Resume needs from the outside world. */
@@ -648,8 +652,8 @@ private:
 	FBangoGlobalStore* LastGlobals = nullptr;
 	/** Works out each entry's Bango::EntryEligible bit in a block's entry slot values, from what passed and what's used up. */
 	void UpdateEntryEligibility(int32 Block, TArray<int64>& Values) const;
-	/** The global-store key a used-up entry is kept under, for this script's owner. */
-	FString GetUsedUpKey(int32 EntryId) const;
+	/** The global-store key a used-up entry (entry Entry of Info) is kept under, for this script's owner. */
+	FString GetUsedUpKey(const FBangoBlockInfo& Info, int32 Entry) const;
 	/** The entry ran (Bango::UsedUpRan) or was shown (Bango::UsedUpShown): kept, if that uses it up (<once>, <showOnce>). */
 	void UseUpEntry(int32 Block, int32 Entry, int64 How);
 	/** When the block opens: notes in its entry slot values which entries are used up. */

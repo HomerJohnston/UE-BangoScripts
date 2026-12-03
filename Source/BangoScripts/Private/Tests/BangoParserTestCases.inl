@@ -96,8 +96,10 @@ static const FBangoParserTestCase GBangoParserTestCases[] =
 		TEXT("(block (call Talk 0) (entries (entry 1 #-4 ((call a -4)) <once>)))"), nullptr, nullptr },
 	{ TEXT("entries: a statement between them"),
 		TEXT("Talk(0)\n{\n\t1 ID:1 a();\n\ta();\n}"), nullptr, TEXT("(4:2)"), TEXT("The block of 'Talk' holds entries only, one per line") },
-	{ TEXT("entries: no ID"),
-		TEXT("Talk(0)\n{\n\t1 a();\n}"), nullptr, TEXT("(3:4)"), TEXT("Expected 'ID:' and the entry's ID after its slot number") },
+	// Without `ID:`, the entry is keyed by its text: whether its command takes its ID so is the compiler's to check.
+	{ TEXT("entries: no ID (keyed by its text)"),
+		TEXT("Talk(0)\n{\n\t1 a();\n\t02 @hojo Say(TEXT(\"EWB702\", \"Hi.\")) -> x if (ID) <once>;\n}"),
+		TEXT("(block (call Talk 0) (entries (entry 1 #key ((call a))) (entry 2 #key ((call @hojo:Say (text \"EWB702\" \"Hi.\"))) -> x if ID <once>)))"), nullptr, nullptr },
 	{ TEXT("entries: an ID that isn't a number"),
 		TEXT("Talk(0)\n{\n\t1 ID:x a();\n}"), nullptr, TEXT("(3:7)"), TEXT("Expected the entry's ID (a whole number) after 'ID:'") },
 	{ TEXT("entries: an ID used twice in the file"),

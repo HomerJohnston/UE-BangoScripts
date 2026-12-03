@@ -226,7 +226,8 @@ namespace BangoDumpPrivate
 					Flags += Entry.bOnce ? TEXT(" <once>") : TEXT("");
 					Flags += Entry.bShowOnce ? TEXT(" <showOnce>") : TEXT("");
 					Flags += Entry.bFallback ? TEXT(" <fallback>") : TEXT("");
-					Entries += FString::Printf(TEXT(" (%sentry %d #%d %s%s%s%s)"), Entry.bDisabled ? TEXT("disabled ") : TEXT(""), Entry.Slot, Entry.Id, *DumpBlock(Entry.Body),
+					Entries += FString::Printf(TEXT(" (%sentry %d %s %s%s%s%s)"), Entry.bDisabled ? TEXT("disabled ") : TEXT(""), Entry.Slot,
+						Entry.bHasId ? *FString::Printf(TEXT("#%d"), Entry.Id) : TEXT("#key"), *DumpBlock(Entry.Body),
 						Entry.GotoLabel.IsEmpty() ? TEXT("") : *(TEXT(" -> ") + Entry.GotoLabel),
 						Entry.Condition ? *(TEXT(" if ") + Bango::DumpExpr(*Entry.Condition)) : TEXT(""), *Flags);
 				}
@@ -340,7 +341,7 @@ namespace Bango
 			case EBangoLiteralKind::String: return QuoteString(E.StringValue);
 			case EBangoLiteralKind::Nil:    return TEXT("nil");
 			case EBangoLiteralKind::Entity:
-				if (const TCHAR* Keyword = Bango::GetEntityKeyword(E.StringValue))
+				if (const TCHAR* Keyword = Bango::GetEntityKeyword(FName(*E.StringValue)))
 				{
 					return Keyword;
 				}

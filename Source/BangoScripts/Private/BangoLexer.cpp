@@ -379,7 +379,7 @@ namespace BangoLexerPrivate
 			if (Kind == EBangoTokenKind::Identifier && (Text.Equals(TEXT("player"), ESearchCase::CaseSensitive) || Text.Equals(TEXT("self"), ESearchCase::CaseSensitive)))
 			{
 				FBangoToken& Token = AddToken(EBangoTokenKind::EntityLiteral, Loc);
-				Token.Text = Text[0] == TEXT('p') ? Bango::GetPlayerEntityName() : Bango::GetSelfEntityName();
+				Token.Text = (Text[0] == TEXT('p') ? Bango::GetPlayerEntityName() : Bango::GetSelfEntityName()).ToString();
 				return true;
 			}
 
@@ -671,7 +671,7 @@ namespace Bango
 		case EBangoTokenKind::Identifier: return FString::Printf(TEXT("'%s'"), *Token.Text);
 		case EBangoTokenKind::StringLiteral: return TEXT("a string");
 		case EBangoTokenKind::EntityLiteral:
-			if (const TCHAR* Keyword = Bango::GetEntityKeyword(Token.Text))
+			if (const TCHAR* Keyword = Bango::GetEntityKeyword(FName(*Token.Text)))
 			{
 				return FString::Printf(TEXT("'%s'"), Keyword);
 			}

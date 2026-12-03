@@ -95,9 +95,10 @@ struct FBangoValueHeap;
  * A Bango value. Every value carries its type and may be nil (undefined).
  * Arrays are values: copying an FBangoValue copies the whole array, including nested arrays.
  *
- * A bool, a number or a vector is all inline: making, copying and destroying one touches nothing else, which is what
- * the VM does on nearly every instruction. A string, an entity, a text or an array keeps its contents in a block of
- * its own (Heap), made when it's first needed. The functions that only read or make the inline kinds are inline too.
+ * A bool, a number, a vector or an entity is all inline: making, copying and destroying one touches nothing else,
+ * which is what the VM does on nearly every instruction. An entity is an FName (spec section 4: compared ignoring case;
+ * saved as its text). A string, a text or an array keeps its contents in a block of its own (Heap), made when it's
+ * first needed. The functions that only read or make the inline kinds are inline too.
  *
  * Accessors (GetInt etc.) assert that the value is non-nil and of the right type.
  * The interpreter must check IsNil() first and report a script error, so these asserts never fire from script mistakes.
@@ -190,7 +191,15 @@ public:
 		return V;
 	}
 	static FBangoValue MakeString(const FString& Value);
-	static FBangoValue MakeEntity(const FString& Name);
+	/** An entity: its name (spec section 4, Entity IDs), compared ignoring case. */
+	static FBangoValue MakeEntity(FName Name)
+	{
+		FBangoValue V;
+		V.Type = FBangoType::Entity();
+		V.bIsNil = false;
+		V.EntityValue = Name;
+		return V;
+	}
 	/** Localized text (see BangoText.h for making one from a namespace, key and source). */
 	static FBangoValue MakeText(const FText& Value);
 	static FBangoValue MakeVector2(double X, double Y);
@@ -217,7 +226,12 @@ public:
 		return DoubleValue;
 	}
 	const FString& GetString() const;
-	const FString& GetEntityName() const;
+	/** An entity's name (spec section 4, Entity IDs). Its text, for showing: Bango::GetEntityDisplayName. */
+	FName GetEntity() const
+	{
+		check(!bIsNil && Type == FBangoType::Entity());
+		return EntityValue;
+	}
 	const FText& GetText() const;
 	/** Int or double, returned as double. */
 	double GetNumberAsDouble() const
@@ -315,6 +329,7 @@ private:
 		VectorValue[0] = Other.VectorValue[0];
 		VectorValue[1] = Other.VectorValue[1];
 		VectorValue[2] = Other.VectorValue[2];
+		EntityValue = Other.EntityValue;
 	}
 	/** Makes Heap a copy of Other's: none if Other has none. */
 	void CopyHeap(const FBangoValue& Other);
@@ -336,6 +351,7 @@ private:
 	int32 IntValue = 0;
 	double DoubleValue = 0.0;
 	double VectorValue[3] = { 0.0, 0.0, 0.0 };  // vector2 uses the first two
+	FName EntityValue;
 	/** Null for a bool, a number, a vector, and anything nil or never given contents. */
 	FBangoValueHeap* Heap = nullptr;
 };
@@ -363,18 +379,16 @@ namespace Bango
 	 * The `player` keyword: an entity value with this reserved name (not an identifier, so no Bango ID can have it).
 	 * It's the first local player's pawn, looked up each time it's used (UBangoActorRegistry::FindActor).
 	 */
-	BANGOSCRIPTS_API const FString& GetPlayerEntityName();
-	BANGOSCRIPTS_API bool IsPlayerEntityName(const FString& Name);
+	BANGOSCRIPTS_API FName GetPlayerEntityName();
 
 	/**
 	 * The `self` keyword: an entity literal with this reserved name. It never reaches a running script's values: as it's
 	 * used, the instance swaps it for its owner's Bango ID (FBangoInstance::SetOwner), so a `self` kept in a variable or
 	 * passed to another script still means this script's owner.
 	 */
-	BANGOSCRIPTS_API const FString& GetSelfEntityName();
-	BANGOSCRIPTS_API bool IsSelfEntityName(const FString& Name);
+	BANGOSCRIPTS_API FName GetSelfEntityName();
 	/** "player" or "self" for those keywords' reserved entity names, otherwise null. How they're written and shown. */
-	BANGOSCRIPTS_API const TCHAR* GetEntityKeyword(const FString& Name);
+	BANGOSCRIPTS_API const TCHAR* GetEntityKeyword(FName Name);
 
 	/** True if the name starts with '_'. Command names can't; variable names (locals and globals alike) may. */
 	BANGOSCRIPTS_API bool IsLocalName(const FString& Name);
@@ -382,7 +396,10 @@ namespace Bango
 	/** A valid identifier that isn't a reserved word. (A leading '_' is allowed.) */
 	BANGOSCRIPTS_API bool IsValidGlobalName(const FString& Name);
 
-	/** A name a Bango ID can have, written `@name` in scripts: any identifier. Keywords and a leading '_' are fine, since the '@' sets it apart. */
+	/**
+	 * A name a Bango ID can have, written `@name` in scripts: any identifier of at most 255 characters. Keywords and a
+	 * leading '_' are fine, since the '@' sets it apart. Names are the same whatever their case (an entity is an FName).
+	 */
 	BANGOSCRIPTS_API bool IsValidBangoIDName(const FString& Name);
 
 	/**
@@ -409,29 +426,29 @@ namespace Bango
 		/** Not any of those: an empty name, or one no ID could have. */
 		Invalid,
 	};
-	BANGOSCRIPTS_API EBangoEntityIDKind GetEntityIDKind(const FString& Name);
+	BANGOSCRIPTS_API EBangoEntityIDKind GetEntityIDKind(FName Name);
 
 	/** The Level ID for an actor at this path name (UObject::GetPathName), with any Play in Editor prefix already taken off. */
-	BANGOSCRIPTS_API FString MakeLevelEntityID(const FString& ActorPath);
+	BANGOSCRIPTS_API FName MakeLevelEntityID(const FString& ActorPath);
 
 	/** The Automatic ID for a GUID, given as its 32 hex digits. */
-	BANGOSCRIPTS_API FString MakeAutomaticEntityID(const FString& GuidDigits);
+	BANGOSCRIPTS_API FName MakeAutomaticEntityID(const FString& GuidDigits);
 
 	/** The Component ID for the component named ComponentName on the actor whose ID is OwnerID. */
-	BANGOSCRIPTS_API FString MakeComponentEntityID(const FString& OwnerID, const FString& ComponentName);
+	BANGOSCRIPTS_API FName MakeComponentEntityID(FName OwnerID, const FString& ComponentName);
 
 	/** A Component ID's actor's ID and component name; false for any other name. */
-	BANGOSCRIPTS_API bool SplitComponentEntityID(const FString& Name, FString& OutOwnerID, FString& OutComponentName);
+	BANGOSCRIPTS_API bool SplitComponentEntityID(FName Name, FName& OutOwnerID, FString& OutComponentName);
 
 	/** A Level ID's actor path (without the '%'), or empty for any other name. */
-	BANGOSCRIPTS_API FString GetLevelEntityPath(const FString& Name);
+	BANGOSCRIPTS_API FString GetLevelEntityPath(FName Name);
 
 	/**
 	 * Remembers how to show a Level, Automatic or Component ID to people: its actor's name, as the level editor's Outliner
 	 * shows it (its label), or `BP_Door_3 (Trigger)` for a component. Kept after it's gone, so a script holding the ID
 	 * can still say which it was.
 	 */
-	BANGOSCRIPTS_API void SetEntityDisplayName(const FString& Name, const FString& DisplayName);
+	BANGOSCRIPTS_API void SetEntityDisplayName(FName Name, const FString& DisplayName);
 
 	/**
 	 * How to show an entity's name to people (in Format, WriteLog, errors and the debugger): a Named one as it is;
@@ -440,13 +457,16 @@ namespace Bango
 	 * object name); a Component one, its actor's shown that way and its name; an Automatic one, "something that's no
 	 * longer here".
 	 */
-	BANGOSCRIPTS_API FString GetEntityDisplayName(const FString& Name);
+	BANGOSCRIPTS_API FString GetEntityDisplayName(FName Name);
+
+	/** An entity name's text, empty for none (FName::ToString gives "None"). What's saved, and what keys are made from. */
+	inline FString EntityNameToText(FName Name) { return Name.IsNone() ? FString() : Name.ToString(); }
 
 	/**
 	 * Why an entity's actor or component can't be found, for errors: no actor with that Bango ID name, no player pawn
 	 * right now, or it being gone (destroyed or removed, or not in the level).
 	 */
-	BANGOSCRIPTS_API FString DescribeMissingEntity(const FString& Name);
+	BANGOSCRIPTS_API FString DescribeMissingEntity(FName Name);
 
 	/**
 	 * Replaces {0}, {1}, ... in Text with Args[0], Args[1], ... (as ToDisplayString), with FText::Format's rules: a

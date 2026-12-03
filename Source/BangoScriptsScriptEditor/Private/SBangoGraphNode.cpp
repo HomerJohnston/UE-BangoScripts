@@ -1821,6 +1821,7 @@ namespace BangoNodeCompletionPrivate
 		case EBangoCompletionKind::Function: return FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("DCDCAA")));
 		case EBangoCompletionKind::Define:   return FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("56B6C2")));
 		case EBangoCompletionKind::Keyword:  return FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("569CD6")));
+		case EBangoCompletionKind::Entity:   return FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("C586C0")));
 		default:                             return FLinearColor::FromSRGBColor(FColor::FromHex(TEXT("4EC9B0")));
 		}
 	}
@@ -1835,6 +1836,7 @@ namespace BangoNodeCompletionPrivate
 		case EBangoCompletionKind::Define:    return TEXT("D");
 		case EBangoCompletionKind::Function:  return TEXT("F");
 		case EBangoCompletionKind::Keyword:   return TEXT("K");
+		case EBangoCompletionKind::Entity:    return TEXT("@");
 		default:                              return TEXT("C");
 		}
 	}
@@ -1882,7 +1884,14 @@ void SBangoGraphNode::UpdateCompletion(int32 FieldIndex, bool bMayOpen)
 	const FString Typed = Box->GetText().ToString();
 	const int32 CursorColumn = FMath::Clamp(CompletionCursor, 0, Typed.Len());
 	int32 WordStart = INDEX_NONE;
-	if (!FieldTakesCompletion(FieldIndex, Typed) || !FBangoCompletion::FindWordBeforeCursor(Typed, CursorColumn, WordStart))
+	if (!FieldTakesCompletion(FieldIndex, Typed))
+	{
+		CloseCompletion();
+		return;
+	}
+	// After `@`: entity names; anywhere else, the usual names.
+	const bool bEntities = FBangoCompletion::FindEntityWordBeforeCursor(Typed, CursorColumn, WordStart);
+	if (!bEntities && !FBangoCompletion::FindWordBeforeCursor(Typed, CursorColumn, WordStart))
 	{
 		CloseCompletion();
 		return;
@@ -1893,9 +1902,9 @@ void SBangoGraphNode::UpdateCompletion(int32 FieldIndex, bool bMayOpen)
 		CloseCompletion();
 		return;
 	}
-	if (!IsCompletionOpen())
+	if (!IsCompletionOpen() || bCompletionForEntities != bEntities)
 	{
-		GatherCompletionItems();
+		GatherCompletionItems(bEntities);
 	}
 
 	const FString Prefix = Typed.Mid(WordStart, CursorColumn - WordStart);
@@ -1918,12 +1927,18 @@ void SBangoGraphNode::UpdateCompletion(int32 FieldIndex, bool bMayOpen)
 	RebuildCompletionRows();
 }
 
-void SBangoGraphNode::GatherCompletionItems()
+void SBangoGraphNode::GatherCompletionItems(bool bEntities)
 {
 	CompletionItems.Reset();
 	CompletionShown.Reset();
 	CompletionSelected = 0;
 	CompletionTop = 0;
+	bCompletionForEntities = bEntities;
+	if (bEntities)
+	{
+		SBangoActorNamePicker::GetEntityCompletionItems(CompletionItems);
+		return;
+	}
 	if (!BangoNode)
 	{
 		return;

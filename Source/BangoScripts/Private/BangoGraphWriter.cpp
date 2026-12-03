@@ -704,7 +704,9 @@ namespace BangoGraphWriterPrivate
 						}
 						const uint8 Flags = Node.EntryFlags[Branch];
 						const FString Goto = Node.EntryGotos[Branch].TrimStartAndEnd();
-						FString Line = FString::Printf(TEXT("%02d ID:%06d"), Node.EntrySlots[Branch], Node.EntryIds[Branch]);
+						FString Line = (Flags & Bango::GraphEntryKeyed) != 0
+							? FString::Printf(TEXT("%02d"), Node.EntrySlots[Branch]) // its ID is its line's text key
+							: FString::Printf(TEXT("%02d ID:%06d"), Node.EntrySlots[Branch], Node.EntryIds[Branch]);
 						Line += CommandText.IsEmpty() ? FString() : TEXT(" ") + CommandText;
 						Line += Goto.IsEmpty() ? FString() : TEXT(" -> ") + Goto;
 						Line += Condition.IsEmpty() ? FString() : TEXT(" if (") + Condition + TEXT(")");

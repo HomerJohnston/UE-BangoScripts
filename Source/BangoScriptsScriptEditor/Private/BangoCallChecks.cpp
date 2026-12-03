@@ -12,11 +12,11 @@ namespace BangoCallChecks
 {
 	const AActor* FindTarget(const FString& TargetEntity, const AActor* Self)
 	{
-		if (TargetEntity.IsEmpty() || Bango::IsPlayerEntityName(TargetEntity))
+		if (TargetEntity.IsEmpty() || FName(*TargetEntity) == Bango::GetPlayerEntityName())
 		{
 			return nullptr;
 		}
-		if (TargetEntity.Equals(Bango::GetSelfEntityName(), ESearchCase::CaseSensitive))
+		if (FName(*TargetEntity) == Bango::GetSelfEntityName())
 		{
 			return Self;
 		}
@@ -33,7 +33,7 @@ namespace BangoCallChecks
 		Bango::GetBangoCallableFunctions(Actor->GetClass(), OutFunctions);
 		FString ClassName = Actor->GetClass()->GetName();
 		ClassName.RemoveFromEnd(TEXT("_C"));
-		const bool bSelf = TargetEntity.Equals(Bango::GetSelfEntityName(), ESearchCase::CaseSensitive);
+		const bool bSelf = FName(*TargetEntity) == Bango::GetSelfEntityName();
 		OutLabel = FString::Printf(TEXT("%s (%s)"), bSelf ? TEXT("self") : *(FString(TEXT("@")) + TargetEntity), *ClassName);
 		return true;
 	}
@@ -41,8 +41,8 @@ namespace BangoCallChecks
 	bool CheckCalls(const FBangoProgram& Program, const AActor* Self, const FString& FileName, FBangoCompileError& OutError)
 	{
 		// Each target is looked up once, however many calls it has.
-		TBangoNameMap<TPair<TArray<FBangoCallableFunction>, FString>> Known; // case-sensitive, as Bango IDs are
-		TBangoNameMap<bool> Unknown;
+		TMap<FString, TPair<TArray<FBangoCallableFunction>, FString>> Known; // ignoring case, as entity names are
+		TMap<FString, bool> Unknown;
 		for (const FBangoReflectedCallSite& Site : Program.ReflectedCalls)
 		{
 			if (Site.TargetEntity.IsEmpty() || Unknown.Contains(Site.TargetEntity))
