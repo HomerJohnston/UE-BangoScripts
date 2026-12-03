@@ -10,9 +10,6 @@
 #include "Rendering/DrawElements.h"
 #include "SGraphPin.h"
 
-/** Wires are this fraction of the editor's exec wire thickness. */
-static constexpr float WireThicknessScale = 0.5f;
-
 namespace BangoConnectionDrawingPolicyPrivate
 {
 	/** Whether segments A1-A2 and B1-B2 cross (or touch). */
@@ -41,15 +38,38 @@ FBangoConnectionDrawingPolicy::FBangoConnectionDrawingPolicy(int32 InBackLayerID
 void FBangoConnectionDrawingPolicy::DetermineWiringStyle(UEdGraphPin* OutputPin, UEdGraphPin* InputPin, FConnectionParams& Params)
 {
 	FConnectionDrawingPolicy::DetermineWiringStyle(OutputPin, InputPin, Params);
-	// A little thinner than Blueprint's exec wires, and grey rather than white, like the pins' names.
-	Params.WireThickness = Settings->DefaultExecutionWireThickness * WireThicknessScale;
-	Params.WireColor = FBangoEditorStyle::GetWireColor();
+	GetWireStyle(OutputPin, Params.WireColor, Params.WireThickness);
 	// From a default that can never run: red, as its pin.
 	const UBangoEdGraphNode* From = OutputPin ? Cast<UBangoEdGraphNode>(OutputPin->GetOwningNodeUnchecked()) : nullptr;
 	if (From && From->IsUnreachableDefaultPin(OutputPin))
 	{
 		Params.WireColor = FLinearColor(0.9f, 0.15f, 0.15f);
 	}
+}
+
+bool FBangoConnectionDrawingPolicy::IsThenWire(const UEdGraphPin* OutputPin)
+{
+	// Through reroutes, the output the wire starts from: back through each reroute to what's wired into it.
+	const UEdGraphPin* Origin = OutputPin;
+	for (int32 Hops = 0; Origin && Hops < 64; ++Hops)
+	{
+		const UBangoEdGraphNode* Reroute = Cast<UBangoEdGraphNode>(Origin->GetOwningNodeUnchecked());
+		const UEdGraphPin* RerouteIn = Reroute && Reroute->IsReroute() ? Reroute->GetInputPin() : nullptr;
+		if (!RerouteIn || RerouteIn->LinkedTo.Num() == 0 || !RerouteIn->LinkedTo[0])
+		{
+			break;
+		}
+		Origin = RerouteIn->LinkedTo[0];
+	}
+	return !Origin || Origin->PinName == UBangoEdGraphNode::NextPinName;
+}
+
+void FBangoConnectionDrawingPolicy::GetWireStyle(const UEdGraphPin* OutputPin, FLinearColor& OutColor, float& OutThickness)
+{
+	const UBangoEditorSettings* Wires = GetDefault<UBangoEditorSettings>();
+	const bool bThen = IsThenWire(OutputPin);
+	OutThickness = bThen ? Wires->ThenWireThickness : Wires->BranchWireThickness;
+	OutColor = (bThen ? Wires->ThenWireColor : Wires->BranchWireColor).CopyWithNewOpacity(1.0f);
 }
 
 float FBangoConnectionDrawingPolicy::GetKinkDistance(int32 Index, int32 Count, bool bPastLater, float Base, float Step)

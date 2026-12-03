@@ -161,11 +161,6 @@ const FSlateBrush* FBangoEditorStyle::GetFieldIcon(const FBangoNodeField& Field,
 	return Field.bVariable ? GetVariableIcon(Field.VariableType, OutTint) : GetTypeIcon(Field.TypeHint, OutTint);
 }
 
-FLinearColor FBangoEditorStyle::GetWireColor()
-{
-	return FLinearColor(0.6f, 0.6f, 0.6f);
-}
-
 FLinearColor FBangoEditorStyle::GetDisconnectedPinColor()
 {
 	return FLinearColor(0.25f, 0.25f, 0.25f);

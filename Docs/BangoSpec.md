@@ -1,8 +1,10 @@
-# Bango Language Spec (draft v0.166)
+# Bango Language Spec (draft v0.167)
 
 Bango is a text scripting language for Unreal Engine 5. It is meant for level and dialogue scripting, not heavy computation. Every script can also be shown and edited as a Blueprint-style node graph, so the text format is designed around that.
 
 **Guiding rule:** any mistake, big or small, stops the script immediately and shows an error on screen. Nothing is quietly handled. Level designers have to fix every error.
+
+**Changes in v0.167:** **Then wires and the others** (section 12, Pins and wires; section 11): a wire from a Then output is white and a little thicker, one from any other output (Do, Else, Body, cases, entries) dark grey and thinner, each set in the editor preferences (**Then Wire Color**, **Then Wire Thickness**, **Branch Wire Color**, **Branch Wire Thickness**). Through reroutes, the output a wire starts from decides; a reroute's dot takes its wires' colour. In C++: `UBangoEditorSettings::ThenWireColor`, `ThenWireThickness`, `BranchWireColor`, `BranchWireThickness`; `FBangoConnectionDrawingPolicy::IsThenWire`, `GetWireStyle`; `FBangoEditorStyle::GetWireColor` is gone.
 
 **Changes in v0.166:** **the wires' corners are rounded** (section 12, Pins and wires): to the **Kink Radius** editor preference (6 graph units; 0 for sharp corners), and the kinks' spacing is in the editor preferences too: **Kink Distance**, **Kink Step** and **Back Wire Drop** (section 11). In C++: `UBangoEditorSettings::KinkRadius`, `KinkDistance`, `KinkStep`, `BackWireDrop`; `FBangoConnectionDrawingPolicy::DrawWirePath`; `GetKinkDistance` takes the distance and the step (the `KinkBase`, `KinkStep` and `BackWireDrop` constants are gone).
 
@@ -2088,6 +2090,8 @@ Your own, not the project's: **Editor Preferences > Plugins > Bango**, saved in 
 | Kink Distance (Graph Wires): how far from its pin the nearest kink is | 16 |
 | Kink Step (Graph Wires): how much further out a kink is for each pin of its node it runs past | 8 |
 | Back Wire Drop (Graph Wires): how far below the lower node a wire going back to the left runs | 48 |
+| Then Wire Color, Then Wire Thickness (Graph Wires): a wire from a **Then** output, the script's main line (a plain node's one output is Then too) | white, 1.5 |
+| Branch Wire Color, Branch Wire Thickness (Graph Wires): a wire from any other output: Do, Else, Body, Run, Timeout, a sequence's scope, a switch's case or Default, an entry's. A wire through reroutes keeps the style of the output it starts from, and so do the reroutes' dots | dark grey, 1 |
 
 ---
 
@@ -2113,6 +2117,7 @@ The graph editor shows a script as nodes and wires and saves it back as text. Th
   - **How far out a kink is** depends on the wire's way (up or down), on its pin's place among the node's pins on that side (from the top, as they're drawn, including pins a decorator places in its rows), and on how many there are: 16 units, and 8 more for each of those pins the wire runs past after it turns (**Kink Distance** and **Kink Step** in the editor preferences). Going down, a node's top output kinks furthest out and its bottom one nearest, so the wires fan out without crossing; going up, the other way round. Coming down into a node's inputs, the top one kinks nearest; coming up, the bottom one.
   - When the two nodes are too close for both kinks, the wire turns once, at its output's kink.
   - Hovering a wire, clicking it, and slicing wires (Ctrl+drag) work along its lines, as on curved wires.
+  - **Then wires and the others** (v0.167): a wire from a **Then** output (the main line) is white and a little thicker; one from any other output (a block's, a case's, an entry's) is dark grey and thinner (the editor preferences' **Then Wire** and **Branch Wire** colours and thicknesses). Through reroutes, the output a wire starts from decides; a reroute's dot is its wires' colour. A wire from a default that can never run is red, as before.
 - **`else if`:** an Else output wired to an `if` node that has nothing on its Then output is written as `else if`. An `else` block containing only an `if` means the same thing, so it's shown the same way.
 - Wires can't form a loop. Loops are made with `while`, `for`, `forEach` or `goto`.
 - `goto` draws no wire to its label (section 1).

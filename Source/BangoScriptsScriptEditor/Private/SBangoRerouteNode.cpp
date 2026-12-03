@@ -1,5 +1,6 @@
 #include "SBangoRerouteNode.h"
 
+#include "BangoConnectionDrawingPolicy.h"
 #include "BangoEdGraphNode.h"
 #include "BangoEditorStyle.h"
 #include "BangoGraph.h"
@@ -116,8 +117,16 @@ FSlateColor SBangoReroutePin::GetPinColor() const
 	{
 		return FLinearColor::White;
 	}
-	// The dot is both the input and the output: dark only when neither side has a wire.
+	// The dot is both the input and the output: dark only when neither side has a wire; else the colour of its wires
+	// (a Then wire's, or a block's, by the output they start from).
 	const UEdGraphNode* Node = Pin->GetOwningNodeUnchecked();
 	const bool bAnyWire = Node && Node->Pins.ContainsByPredicate([](const UEdGraphPin* Each) { return Each && Each->LinkedTo.Num() > 0; });
-	return bAnyWire ? FBangoEditorStyle::GetWireColor() : FBangoEditorStyle::GetDisconnectedPinColor();
+	if (!bAnyWire)
+	{
+		return FBangoEditorStyle::GetDisconnectedPinColor();
+	}
+	FLinearColor Color;
+	float Thickness = 0.0f;
+	FBangoConnectionDrawingPolicy::GetWireStyle(Pin, Color, Thickness);
+	return Color;
 }

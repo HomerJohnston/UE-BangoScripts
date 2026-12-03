@@ -30,8 +30,6 @@ public:
 	/** The icon and tint for a layout field: the variable icon for variable fields, else its type's icon (or null). */
 	static const FSlateBrush* GetFieldIcon(const struct FBangoNodeField& Field, FLinearColor& OutTint);
 
-	/** The colour of wires and of pin names: a mid grey, 75% as bright as white on screen. */
-	static FLinearColor GetWireColor();
 	/** A pin circle with no wire: dark grey, so the pins still to be wired stand out from the ones that are. */
 	static FLinearColor GetDisconnectedPinColor();
 

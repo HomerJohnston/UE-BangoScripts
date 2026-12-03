@@ -63,4 +63,23 @@ public:
 	/** How far below the lower of its two nodes a wire going back to the left runs (graph units). */
 	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.0", ClampMax = "256.0"))
 	float BackWireDrop = 48.0f;
+
+	/** The colour of a wire from a Then output: what runs next, the script's main line (and a plain node's one output). */
+	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (HideAlphaChannel))
+	FLinearColor ThenWireColor = FLinearColor(1.0f, 1.0f, 1.0f);
+
+	/** How thick a wire from a Then output is. */
+	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.5", ClampMax = "8.0"))
+	float ThenWireThickness = 1.5f;
+
+	/**
+	 * The colour of a wire from any other output: a block's (Do, Else, Body, Run, Timeout, a sequence's scope, a
+	 * switch's case or Default, an entry's). A wire through reroutes keeps the colour of the output it starts from.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (HideAlphaChannel))
+	FLinearColor BranchWireColor = FLinearColor(0.3f, 0.3f, 0.3f);
+
+	/** How thick a wire from any other output is. */
+	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.5", ClampMax = "8.0"))
+	float BranchWireThickness = 1.0f;
 };
