@@ -1,5 +1,6 @@
 #include "SBangoGraphPin.h"
 
+#include "BangoEditorSettings.h"
 #include "BangoEditorStyle.h"
 #include "BangoEdGraphNode.h"
 #include "Fonts/FontMeasure.h"
@@ -91,11 +92,24 @@ int32 SBangoGraphPin::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedG
 		return MaxLayer;
 	}
 
+	// A Then output (beside other outputs: a plain node's one output has no label) shows an icon in place of its name:
+	// a dot with an arrow pointing away from it, in the Then wires' colour. Its name is still in its tooltip.
+	const FVector2f Size = AllottedGeometry.GetLocalSize();
+	const FSlateBrush* ThenIcon = Pin->PinName == UBangoEdGraphNode::NextPinName && GetDirection() == EGPD_Output ? FBangoEditorStyle::GetThenIcon() : nullptr;
+	if (ThenIcon)
+	{
+		const FVector2f IconSize(ThenIcon->ImageSize);
+		const FLinearColor IconColor = GetDefault<UBangoEditorSettings>()->ThenWireColor.CopyWithNewOpacity(1.0f);
+		FSlateDrawElement::MakeBox(OutDrawElements, MaxLayer + 1,
+			AllottedGeometry.ToPaintGeometry(IconSize, FSlateLayoutTransform(FVector2f(Size.X + LabelGap, Size.Y * 0.5f - IconSize.Y * (0.5f + LabelRaise)))),
+			ThenIcon, ESlateDrawEffect::None, InWidgetStyle.GetColorAndOpacityTint() * IconColor);
+		return MaxLayer + 1;
+	}
+
 	// Outside the circle, in the circle's own (unscaled) units: Slate scales it with the graph's zoom.
 	const FSlateFontInfo Font = FCoreStyle::GetDefaultFontStyle("Regular", 8);
 	const auto Measured = FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(Label, Font);
 	const FVector2f TextSize((float)Measured.X, (float)Measured.Y);
-	const FVector2f Size = AllottedGeometry.GetLocalSize();
 	const float X = GetDirection() == EGPD_Input ? -LabelGap - TextSize.X : Size.X + LabelGap;
 	const float Y = Size.Y * 0.5f - TextSize.Y * (0.5f + LabelRaise);
 

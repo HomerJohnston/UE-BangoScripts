@@ -210,7 +210,7 @@ namespace Bango
 	{
 		switch (Kind)
 		{
-		case EBangoGraphNodeKind::If:
+		case EBangoGraphNodeKind::If:      return TEXT("After"); // its Then is its true block
 		case EBangoGraphNodeKind::While:
 		case EBangoGraphNodeKind::For:
 		case EBangoGraphNodeKind::ForEach:
@@ -227,7 +227,7 @@ namespace Bango
 	{
 		if (Kind == EBangoGraphNodeKind::If)
 		{
-			return Branch == 0 ? TEXT("Do") : TEXT("Else");
+			return Branch == 0 ? TEXT("Then") : TEXT("Else");
 		}
 		if (Kind == EBangoGraphNodeKind::Sequence)
 		{

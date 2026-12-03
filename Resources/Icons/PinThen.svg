@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="14" height="8" viewBox="0 0 14 8">
+  <!-- a Then output's label: a dot, and an arrow pointing away from it to the right (white: tinted when drawn) -->
+  <circle cx="2" cy="4" r="2" fill="#FFFFFF"/>
+  <rect x="5" y="3.3" width="5" height="1.4" fill="#FFFFFF"/>
+  <polygon points="9.5,1 13.5,4 9.5,7" fill="#FFFFFF"/>
+</svg>

@@ -1,5 +1,6 @@
 #include "BangoEditorStyle.h"
 
+#include "BangoGraph.h"
 #include "BangoGraphLayout.h"
 #include "SBangoGraphPin.h"
 
@@ -69,6 +70,13 @@ void FBangoEditorStyle::Initialize()
 	const FVector2D PinIconSize(SBangoGraphPin::PinSize, SBangoGraphPin::PinSize);
 	StyleSet->Set("Bango.Pin.Connected", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/PinConnected"), TEXT(".svg")), PinIconSize));
 	StyleSet->Set("Bango.Pin.Disconnected", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/PinDisconnected"), TEXT(".svg")), PinIconSize));
+	// A Then output's label: a dot, and an arrow pointing away from it (Resources/Icons/PinThen.svg, 14 by 8).
+	StyleSet->Set("Bango.Pin.Then", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/PinThen"), TEXT(".svg")), FVector2D(14.0f, 8.0f)));
+	// An entry's flags' icons (the toggles in its row), drawn 12 high: <once> (a play triangle and a 1), <showOnce> (an
+	// eye and a 1), <fallback> (an arrow landing in a tray). Other plugins' rows can use them by name too.
+	StyleSet->Set("Bango.Flag.Once", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/FlagOnce"), TEXT(".svg")), FVector2D(19.2f, 12.0f)));
+	StyleSet->Set("Bango.Flag.ShowOnce", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/FlagShowOnce"), TEXT(".svg")), FVector2D(21.6f, 12.0f)));
+	StyleSet->Set("Bango.Flag.Fallback", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/FlagFallback"), TEXT(".svg")), FVector2D(12.0f, 12.0f)));
 	StyleSet->Set("Bango.White", new FSlateColorBrush(FLinearColor::White));
 
 	// A Bango script (the scripts' folder tree and tabs), from Resources/ClassIcons.
@@ -173,6 +181,26 @@ const FSlateBrush* FBangoEditorStyle::GetPinBrush(bool bConnected)
 		return FAppStyle::GetBrush(bConnected ? "Graph.Pin.Connected" : "Graph.Pin.Disconnected");
 	}
 	return StyleSet->GetBrush(bConnected ? "Bango.Pin.Connected" : "Bango.Pin.Disconnected");
+}
+
+const FSlateBrush* FBangoEditorStyle::GetEntryFlagIcon(uint8 Flag)
+{
+	if (!StyleSet.IsValid())
+	{
+		return nullptr;
+	}
+	switch (Flag)
+	{
+	case Bango::GraphEntryOnce:     return StyleSet->GetBrush("Bango.Flag.Once");
+	case Bango::GraphEntryShowOnce: return StyleSet->GetBrush("Bango.Flag.ShowOnce");
+	case Bango::GraphEntryFallback: return StyleSet->GetBrush("Bango.Flag.Fallback");
+	default:                        return nullptr;
+	}
+}
+
+const FSlateBrush* FBangoEditorStyle::GetThenIcon()
+{
+	return StyleSet.IsValid() ? StyleSet->GetBrush("Bango.Pin.Then") : nullptr;
 }
 
 const FSlateBrush* FBangoEditorStyle::GetScriptIcon()

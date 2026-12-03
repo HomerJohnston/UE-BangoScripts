@@ -288,7 +288,8 @@ namespace Bango
 	BANGOSCRIPTS_API int32 GetGraphNodeBranchCount(const FBangoGraphNode& Node);
 
 	/**
-	 * Display names: "Do"/"Else"/"Then" for If; "Do"/"Then" for loops; "Scope 0", "Scope 1", ... / "Then" for Sequence;
+	 * Display names: "Then"/"Else"/"After" for If (its main output, drawn as an icon in the graph editor, is named
+	 * "After" in words, since "Then" is its true block); "Do"/"Then" for loops; "Scope 0", "Scope 1", ... / "Then" for Sequence;
 	 * "Case 0", "Case 1", ... / "Then" for Switch (whose last output is "Default": see the node overload); empty for a
 	 * plain exec output.
 	 */

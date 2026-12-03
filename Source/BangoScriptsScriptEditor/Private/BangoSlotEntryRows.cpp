@@ -1,6 +1,7 @@
 #include "BangoSlotEntryRows.h"
 
 #include "BangoCommand.h"
+#include "BangoEditorStyle.h"
 #include "BangoGraph.h"
 #include "SBangoEntryDragRow.h"
 #include "Framework/Notifications/NotificationManager.h"
@@ -10,6 +11,7 @@
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SEditableText.h"
 #include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Images/SImage.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Notifications/SNotificationList.h"
@@ -59,10 +61,17 @@ namespace BangoSlotEntryRowsPrivate
 		return FCoreStyle::GetDefaultFontStyle("Regular", 8);
 	}
 
-	/** A flag's toggle: on or off, as one undoable change each. */
+	/**
+	 * A flag's toggle: its icon (FBangoEditorStyle::GetEntryFlagIcon), bright when it's on and dim when it's off (its
+	 * word if there's no icon), its name in its tooltip; on or off, as one undoable change each.
+	 */
 	static TSharedRef<SWidget> MakeFlagToggle(const FBangoNodeDecoratorContext& Context, int32 Entry, uint8 Flag, const FText& Label, const FText& ToolTip)
 	{
 		const bool bOn = Context.EntryFlags.IsValidIndex(Entry) && (Context.EntryFlags[Entry] & Flag) != 0;
+		const FSlateBrush* Icon = FBangoEditorStyle::GetEntryFlagIcon(Flag);
+		const TSharedRef<SWidget> Face = Icon
+			? StaticCastSharedRef<SWidget>(SNew(SImage).Image(Icon).ColorAndOpacity(FLinearColor(1.0f, 1.0f, 1.0f, bOn ? 1.0f : 0.3f)))
+			: StaticCastSharedRef<SWidget>(SNew(STextBlock).Text(Label).Font(SmallFont()));
 		const TFunction<bool(int32, uint8, bool, FString&)> SetFlag = Context.SetEntryFlag;
 		return SNew(SBox)
 			.Padding(FMargin(1.0f, 0.0f))
@@ -70,7 +79,7 @@ namespace BangoSlotEntryRowsPrivate
 				SNew(SCheckBox)
 				.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
 				.IsChecked(bOn ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
-				.ToolTipText(ToolTip)
+				.ToolTipText(FText::Format(LOCTEXT("FlagTip", "{0} ({1})\n{2}"), Label, bOn ? LOCTEXT("FlagOn", "on") : LOCTEXT("FlagOff", "off"), ToolTip))
 				.OnCheckStateChanged_Lambda([SetFlag, Entry, Flag](ECheckBoxState State)
 				{
 					FString Error;
@@ -80,9 +89,7 @@ namespace BangoSlotEntryRowsPrivate
 					}
 				})
 				[
-					SNew(STextBlock)
-					.Text(Label)
-					.Font(SmallFont())
+					Face
 				]
 			];
 	}
@@ -246,15 +253,15 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 		const TSharedRef<SWidget> Flags = SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
 			[
-				MakeFlagToggle(Context, Entry, Bango::GraphEntryOnce, LOCTEXT("Once", "once"), LOCTEXT("OnceTip", "<once>: used up when it runs (from the block's next opening)."))
+				MakeFlagToggle(Context, Entry, Bango::GraphEntryOnce, LOCTEXT("Once", "Once"), LOCTEXT("OnceTip", "<once>: used up when it runs (from the block's next opening)."))
 			]
 			+ SHorizontalBox::Slot().AutoWidth()
 			[
-				MakeFlagToggle(Context, Entry, Bango::GraphEntryShowOnce, LOCTEXT("ShowOnce", "show once"), LOCTEXT("ShowOnceTip", "<showOnce>: used up when it's shown (or runs)."))
+				MakeFlagToggle(Context, Entry, Bango::GraphEntryShowOnce, LOCTEXT("ShowOnce", "Show once"), LOCTEXT("ShowOnceTip", "<showOnce>: used up when it's shown (or runs)."))
 			]
 			+ SHorizontalBox::Slot().AutoWidth()
 			[
-				MakeFlagToggle(Context, Entry, Bango::GraphEntryFallback, LOCTEXT("Fallback", "fallback"), LOCTEXT("FallbackTip", "<fallback>: only when no other entry can be offered. Fallbacks go in the last slot."))
+				MakeFlagToggle(Context, Entry, Bango::GraphEntryFallback, LOCTEXT("Fallback", "Fallback"), LOCTEXT("FallbackTip", "<fallback>: only when no other entry can be offered. Fallbacks go in the last slot."))
 			];
 
 		// The entry's pin: placed here only when its command is drawn as nodes (else it's hidden: nothing's wired to it).

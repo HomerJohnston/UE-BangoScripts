@@ -91,8 +91,9 @@ bool FBangoEdGraphBuilderTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("if Then -> while"), LinkedNode(If->GetNextPin()) == While);
 	TestTrue(TEXT("while Body is empty"), While->GetBranchPin(0)->LinkedTo.Num() == 0);
 
-	TestEqual(TEXT("Then pin label"), If->GetPinDisplayName(If->GetNextPin()).ToString(), FString(TEXT("Then")));
-	TestEqual(TEXT("Do pin label"), If->GetPinDisplayName(If->GetBranchPin(0)).ToString(), FString(TEXT("Do")));
+	TestEqual(TEXT("an if's main output's name (its Then is its true block)"), If->GetPinDisplayName(If->GetNextPin()).ToString(), FString(TEXT("After")));
+	TestEqual(TEXT("an if's true block's pin label"), If->GetPinDisplayName(If->GetBranchPin(0)).ToString(), FString(TEXT("Then")));
+	TestEqual(TEXT("a loop's main output is Then"), While->GetPinDisplayName(While->GetNextPin()).ToString(), FString(TEXT("Then")));
 	TestEqual(TEXT("Else pin label"), If->GetPinDisplayName(If->GetBranchPin(1)).ToString(), FString(TEXT("Else")));
 	TestEqual(TEXT("plain exec out has no label"), SleepNode->GetPinDisplayName(SleepNode->GetNextPin()).ToString(), FString());
 	TestEqual(TEXT("if title"), If->GetNodeTitle(ENodeTitleType::FullTitle).ToString(), FString(TEXT("If")));

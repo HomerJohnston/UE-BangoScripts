@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="13" height="8" viewBox="0 0 12.8 8">
+  <!-- an entry's <once> flag: a play triangle beside a 1 (white: tinted when drawn) -->
+  <polygon points="0.8,1 6.2,4 0.8,7" fill="#FFFFFF"/>
+  <path d="M8.6 2.4 L10.3 1.2 L10.3 6.8 M8.8 6.8 L11.8 6.8" fill="none" stroke="#FFFFFF" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

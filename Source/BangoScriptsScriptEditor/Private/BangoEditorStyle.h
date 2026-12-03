@@ -36,6 +36,15 @@ public:
 	/** An exec pin's circle: filled when connected, a ring when not. Never null once the style is initialized. */
 	static const FSlateBrush* GetPinBrush(bool bConnected);
 
+	/** A Then output's label, in place of the word: a dot with an arrow pointing away from it, white (tint it). Null before the style is initialized. */
+	static const FSlateBrush* GetThenIcon();
+
+	/**
+	 * An entry flag's icon (Bango::GraphEntryOnce, GraphEntryShowOnce, GraphEntryFallback), 12 high, white (tint it);
+	 * null for any other. In the style set by name too: Bango.Flag.Once, Bango.Flag.ShowOnce, Bango.Flag.Fallback.
+	 */
+	static const FSlateBrush* GetEntryFlagIcon(uint8 Flag);
+
 	/** A Bango script's icon (Resources/ClassIcons/Icon_Script.svg), 16x16, in its own colours. Never null. */
 	static const FSlateBrush* GetScriptIcon();
 
