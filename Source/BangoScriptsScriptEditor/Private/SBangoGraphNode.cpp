@@ -297,7 +297,11 @@ private:
 
 void SBangoGraphNode::CreateOutputSideAddButton(TSharedPtr<SVerticalBox> OutputBox)
 {
-	// Nothing here: SGraphNode would put it under all the outputs, but it goes above Then (see AddPin).
+	// A sequence's or switch's Add pin goes under all its outputs (Then is the first of them).
+	if (!HasRowsArea())
+	{
+		AddAddPinButton(OutputBox);
+	}
 }
 
 void SBangoGraphNode::AddAddPinButton(const TSharedPtr<SVerticalBox>& OutputBox)
@@ -380,10 +384,6 @@ void SBangoGraphNode::AddPin(const TSharedRef<SGraphPin>& PinToAdd)
 		StatementPinWidgets.Add(PinToAdd->GetPinObj()->PinName, PinToAdd);
 		OutputPins.Add(PinToAdd);
 		return;
-	}
-	if (!HasRowsArea() && PinToAdd->GetDirection() == EGPD_Output && PinToAdd->GetPinObj() && PinToAdd->GetPinObj()->PinName == UBangoEdGraphNode::NextPinName)
-	{
-		AddAddPinButton(RightNodeBox); // a sequence's or switch's Add pin goes after its other outputs, above Then
 	}
 	if (PinToAdd->GetDirection() == EGPD_Output)
 	{

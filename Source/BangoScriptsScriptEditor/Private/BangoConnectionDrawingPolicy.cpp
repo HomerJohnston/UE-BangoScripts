@@ -2,11 +2,33 @@
 
 #include "BangoEdGraphSchema.h"
 #include "BangoEdGraphNode.h"
+#include "BangoEditorSettings.h"
 #include "BangoEditorStyle.h"
+#include "EdGraph/EdGraphNode.h"
+#include "EdGraph/EdGraphPin.h"
 #include "GraphEditorSettings.h"
+#include "Rendering/DrawElements.h"
+#include "SGraphPin.h"
 
 /** Wires are this fraction of the editor's exec wire thickness. */
 static constexpr float WireThicknessScale = 0.5f;
+
+namespace BangoConnectionDrawingPolicyPrivate
+{
+	/** Whether segments A1-A2 and B1-B2 cross (or touch). */
+	static bool SegmentsIntersect(const FVector2f& A1, const FVector2f& A2, const FVector2f& B1, const FVector2f& B2)
+	{
+		auto Cross = [](const FVector2f& O, const FVector2f& P, const FVector2f& Q)
+		{
+			return (P.X - O.X) * (Q.Y - O.Y) - (P.Y - O.Y) * (Q.X - O.X);
+		};
+		const float D1 = Cross(B1, B2, A1);
+		const float D2 = Cross(B1, B2, A2);
+		const float D3 = Cross(A1, A2, B1);
+		const float D4 = Cross(A1, A2, B2);
+		return ((D1 > 0.0f) != (D2 > 0.0f) || D1 == 0.0f || D2 == 0.0f) && ((D3 > 0.0f) != (D4 > 0.0f) || D3 == 0.0f || D4 == 0.0f);
+	}
+}
 
 FBangoConnectionDrawingPolicy::FBangoConnectionDrawingPolicy(int32 InBackLayerID, int32 InFrontLayerID, float InZoomFactor, const FSlateRect& InClippingRect, FSlateWindowElementList& InDrawElements)
 	: FConnectionDrawingPolicy(InBackLayerID, InFrontLayerID, InZoomFactor, InClippingRect, InDrawElements)
@@ -27,6 +49,261 @@ void FBangoConnectionDrawingPolicy::DetermineWiringStyle(UEdGraphPin* OutputPin,
 	if (From && From->IsUnreachableDefaultPin(OutputPin))
 	{
 		Params.WireColor = FLinearColor(0.9f, 0.15f, 0.15f);
+	}
+}
+
+float FBangoConnectionDrawingPolicy::GetKinkDistance(int32 Index, int32 Count, bool bPastLater, float Base, float Step)
+{
+	const int32 Last = FMath::Max(Count, 1) - 1;
+	const int32 Clamped = FMath::Clamp(Index, 0, Last);
+	const int32 PinsPassed = bPastLater ? Last - Clamped : Clamped;
+	return Base + Step * (float)PinsPassed;
+}
+
+void FBangoConnectionDrawingPolicy::MakeWirePath(const FVector2f& Start, const FVector2f& End, float OutKink, float InKink, float BackDrop, TArray<FVector2f>& OutPoints)
+{
+	OutPoints.Reset();
+	OutPoints.Add(Start);
+	const float Gap = End.X - Start.X;
+	if (Gap >= 0.0f && FMath::Abs(End.Y - Start.Y) < 0.5f)
+	{
+		OutPoints.Add(End); // level, and ahead: straight across
+		return;
+	}
+	const float OutX = Start.X + OutKink;
+	const float InX = End.X - InKink;
+	if (Gap > 0.0f)
+	{
+		if (InX >= OutX)
+		{
+			// Room for both kinks: across from the one to the other (straight down when they're in line).
+			OutPoints.Add(FVector2f(OutX, Start.Y));
+			OutPoints.Add(FVector2f(InX, End.Y));
+		}
+		else
+		{
+			// Too close for both: one turn down (or up), at the output's kink if the input leaves room for it.
+			const float X = FMath::Max(Start.X, FMath::Min(OutX, End.X - FMath::Min(InKink, Gap * 0.5f)));
+			OutPoints.Add(FVector2f(X, Start.Y));
+			OutPoints.Add(FVector2f(X, End.Y));
+		}
+	}
+	else
+	{
+		// Back to the left: out, down (or between the two, if they're far apart), across to the left, up (or down), in.
+		const float Rise = FMath::Abs(End.Y - Start.Y);
+		const float Y = Rise >= BackDrop * 2.0f ? (Start.Y + End.Y) * 0.5f : FMath::Max(Start.Y, End.Y) + BackDrop;
+		OutPoints.Add(FVector2f(OutX, Start.Y));
+		OutPoints.Add(FVector2f(OutX, Y));
+		OutPoints.Add(FVector2f(InX, Y));
+		OutPoints.Add(FVector2f(InX, End.Y));
+	}
+	OutPoints.Add(End);
+}
+
+void FBangoConnectionDrawingPolicy::GetPinPlace(const UEdGraphPin* Pin, int32& OutIndex, int32& OutCount) const
+{
+	OutIndex = 0;
+	OutCount = 1;
+	const UEdGraphNode* Node = Pin ? Pin->GetOwningNodeUnchecked() : nullptr;
+	if (!Node)
+	{
+		return;
+	}
+	// The node's pins on Pin's side that are drawn, in the order they're drawn from the top (where they are on screen;
+	// the node's pin order if some aren't on screen). A pin placed in a decorator's row counts where it's drawn.
+	struct FSibling
+	{
+		const UEdGraphPin* Pin;
+		float Y;
+	};
+	TArray<FSibling> Siblings;
+	bool bAllPlaced = true;
+	for (const UEdGraphPin* Each : Node->Pins)
+	{
+		if (!Each || Each->Direction != Pin->Direction || Each->bHidden)
+		{
+			continue;
+		}
+		float Y = 0.0f;
+		const TSharedPtr<SGraphPin>* Widget = PinToPinWidgetMap.Find(const_cast<UEdGraphPin*>(Each));
+		const FArrangedWidget* Arranged = nullptr;
+		if (Widget && Widget->IsValid())
+		{
+			if (!(*Widget)->GetVisibility().IsVisible())
+			{
+				continue; // collapsed: not drawn (an entry drawn in its row)
+			}
+			Arranged = PinGeometries ? PinGeometries->Find(StaticCastSharedRef<SWidget>(Widget->ToSharedRef())) : nullptr;
+		}
+		if (Arranged)
+		{
+			Y = Arranged->Geometry.GetAbsolutePosition().Y;
+		}
+		else
+		{
+			bAllPlaced = false;
+		}
+		Siblings.Add({ Each, Y });
+	}
+	if (bAllPlaced)
+	{
+		Siblings.StableSort([](const FSibling& A, const FSibling& B) { return A.Y < B.Y; });
+	}
+	const int32 Found = Siblings.IndexOfByPredicate([Pin](const FSibling& Each) { return Each.Pin == Pin; });
+	OutCount = FMath::Max(Siblings.Num(), 1);
+	OutIndex = FMath::Max(Found, 0);
+}
+
+void FBangoConnectionDrawingPolicy::DrawConnection(int32 LayerId, const FVector2f& Start, const FVector2f& End, const FConnectionParams& Params)
+{
+	// Which end is the output and which the input (dragging a new wire from a pin has only that pin).
+	const UEdGraphPin* OutputPin = nullptr;
+	const UEdGraphPin* InputPin = nullptr;
+	for (const UEdGraphPin* Each : { Params.AssociatedPin1, Params.AssociatedPin2 })
+	{
+		if (Each)
+		{
+			(Each->Direction == EGPD_Output ? OutputPin : InputPin) = Each;
+		}
+	}
+
+	const UBangoEditorSettings* Wires = GetDefault<UBangoEditorSettings>();
+	const bool bGoingDown = End.Y > Start.Y;
+	float OutKink = Wires->KinkDistance;
+	float InKink = Wires->KinkDistance;
+	if (OutputPin)
+	{
+		int32 Index = 0;
+		int32 Count = 1;
+		GetPinPlace(OutputPin, Index, Count);
+		OutKink = GetKinkDistance(Index, Count, /*bPastLater*/ bGoingDown, Wires->KinkDistance, Wires->KinkStep);
+	}
+	if (InputPin)
+	{
+		int32 Index = 0;
+		int32 Count = 1;
+		GetPinPlace(InputPin, Index, Count);
+		InKink = GetKinkDistance(Index, Count, /*bPastLater*/ !bGoingDown, Wires->KinkDistance, Wires->KinkStep);
+	}
+	TArray<FVector2f> Points;
+	MakeWirePath(Start, End, OutKink * ZoomFactor, InKink * ZoomFactor, Wires->BackWireDrop * ZoomFactor, Points);
+
+	bool bSliced = false;
+	CheckPathOverlap(Points, Params, bSliced);
+	FLinearColor WireColor = Params.WireColor;
+	if (bSliced)
+	{
+		// Faded where the slice line crosses it, as the default wires are.
+		WireColor.A *= SliceDeemphasisAlphaMultiplier;
+		ConnectionsIntersectingSliceLine.Emplace(Params.AssociatedPin1, Params.AssociatedPin2);
+	}
+
+	DrawWirePath(LayerId, Points, Wires->KinkRadius * ZoomFactor, Params.WireThickness, WireColor);
+}
+
+void FBangoConnectionDrawingPolicy::DrawWirePath(int32 LayerId, const TArray<FVector2f>& Points, float Radius, float Thickness, const FLinearColor& Color)
+{
+	// A straight piece is a spline whose tangents are its own direction.
+	auto DrawLine = [this, LayerId, Thickness, &Color](const FVector2f& From, const FVector2f& To)
+	{
+		const FVector2f Direction = To - From;
+		if (!Direction.IsNearlyZero())
+		{
+			FSlateDrawElement::MakeDrawSpaceSpline(DrawElementsList, LayerId, From, Direction, To, Direction, Thickness, ESlateDrawEffect::None, Color);
+		}
+	};
+	const int32 Last = Points.Num() - 1;
+	FVector2f From = Points.Num() > 0 ? Points[0] : FVector2f::ZeroVector;
+	for (int32 Corner = 1; Corner < Last; ++Corner)
+	{
+		const FVector2f In = Points[Corner] - Points[Corner - 1];
+		const FVector2f Out = Points[Corner + 1] - Points[Corner];
+		const float InLength = In.Size();
+		const float OutLength = Out.Size();
+		float Cut = 0.0f;
+		float Turn = 0.0f;
+		if (Radius > 0.0f && InLength > KINDA_SMALL_NUMBER && OutLength > KINDA_SMALL_NUMBER)
+		{
+			// How far the corner turns, and how much of each piece a curve of Radius takes (at most half a piece
+			// between two corners, all of one at a pin).
+			Turn = FMath::Acos(FMath::Clamp(FVector2f::DotProduct(In / InLength, Out / OutLength), -1.0f, 1.0f));
+			if (Turn > 0.01f && Turn < UE_PI - 0.01f)
+			{
+				const float MaxIn = Corner - 1 == 0 ? InLength : InLength * 0.5f;
+				const float MaxOut = Corner + 1 == Last ? OutLength : OutLength * 0.5f;
+				Cut = FMath::Min3(Radius * FMath::Tan(Turn * 0.5f), MaxIn, MaxOut);
+			}
+		}
+		if (Cut <= 0.0f)
+		{
+			DrawLine(From, Points[Corner]); // sharp
+			From = Points[Corner];
+			continue;
+		}
+		// A circular arc from where the curve leaves the piece coming in to where it joins the one going out: a cubic
+		// whose tangents are 4 tan(turn / 4) times the radius long (a close fit to the circle).
+		const FVector2f InDirection = In / InLength;
+		const FVector2f OutDirection = Out / OutLength;
+		const FVector2f ArcStart = Points[Corner] - InDirection * Cut;
+		const FVector2f ArcEnd = Points[Corner] + OutDirection * Cut;
+		const float FittedRadius = Cut / FMath::Tan(Turn * 0.5f);
+		const float TangentLength = 4.0f * FMath::Tan(Turn * 0.25f) * FittedRadius;
+		DrawLine(From, ArcStart);
+		FSlateDrawElement::MakeDrawSpaceSpline(DrawElementsList, LayerId, ArcStart, InDirection * TangentLength, ArcEnd, OutDirection * TangentLength,
+			Thickness, ESlateDrawEffect::None, Color);
+		From = ArcEnd;
+	}
+	if (Last > 0)
+	{
+		DrawLine(From, Points[Last]);
+	}
+}
+
+void FBangoConnectionDrawingPolicy::CheckPathOverlap(const TArray<FVector2f>& Points, const FConnectionParams& Params, bool& bOutSliced)
+{
+	bOutSliced = false;
+	if (!Settings->bTreatSplinesLikePins || Points.Num() < 2)
+	{
+		return; // as the default wires: no hovering, and no slicing
+	}
+	if (SliceLine.IsValid())
+	{
+		const FVector2f SliceStart(SliceLine.StartPoint);
+		const FVector2f SliceEnd(SliceLine.EndPoint);
+		for (int32 i = 0; i + 1 < Points.Num() && !bOutSliced; ++i)
+		{
+			bOutSliced = BangoConnectionDrawingPolicyPrivate::SegmentsIntersect(SliceStart, SliceEnd, Points[i], Points[i + 1]);
+		}
+	}
+
+	// The same distances as the default wires' (CheckSplineConnectionOverlapWithCursor).
+	const float TriggerSquared = FMath::Square(Settings->SplineHoverTolerance + Params.WireThickness * 0.5f);
+	const float CloseSquared = FMath::Square(FMath::Sqrt(TriggerSquared) + Settings->SplineCloseTolerance);
+	FVector2f Closest = Points[0];
+	float ClosestSquared = FLT_MAX;
+	for (int32 i = 0; i + 1 < Points.Num(); ++i)
+	{
+		const FVector2f OnSegment = FMath::ClosestPointOnSegment2D(AbsoluteMousePosition, Points[i], Points[i + 1]);
+		const float DistanceSquared = (AbsoluteMousePosition - OnSegment).SizeSquared();
+		if (DistanceSquared < ClosestSquared)
+		{
+			ClosestSquared = DistanceSquared;
+			Closest = OnSegment;
+		}
+	}
+	if (ClosestSquared < TriggerSquared)
+	{
+		if (ClosestSquared < SplineOverlapResult.GetDistanceSquared())
+		{
+			const float ToPin1Squared = Params.AssociatedPin1 ? (Points[0] - Closest).SizeSquared() : FLT_MAX;
+			const float ToPin2Squared = Params.AssociatedPin2 ? (Points.Last() - Closest).SizeSquared() : FLT_MAX;
+			SplineOverlapResult = FGraphSplineOverlapResult(Params.AssociatedPin1, Params.AssociatedPin2, ClosestSquared, ToPin1Squared, ToPin2Squared, true);
+		}
+	}
+	else if (ClosestSquared < CloseSquared)
+	{
+		SplineOverlapResult.SetCloseToSpline(true);
 	}
 }
 

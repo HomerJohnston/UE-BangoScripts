@@ -41,4 +41,26 @@ public:
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Autocomplete", meta = (DisplayName = "Accept With Enter"))
 	bool bAcceptCompletionWithEnter = true;
+
+	/**
+	 * The graph's wires are straight lines that turn at kinks near their pins. This rounds each corner to a curve of
+	 * this radius (graph units); 0 for sharp corners. A corner too tight for it gets the biggest curve that fits.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.0", ClampMax = "64.0"))
+	float KinkRadius = 6.0f;
+
+	/** How far from its pin the nearest kink is (graph units): the kink of a wire that runs past no other pin of its node. */
+	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.0", ClampMax = "128.0"))
+	float KinkDistance = 16.0f;
+
+	/**
+	 * How much further out a wire's kink is for each other pin of its node (on that side) it runs past after it turns,
+	 * so the wires leaving one node fan out without crossing (graph units).
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.0", ClampMax = "64.0"))
+	float KinkStep = 8.0f;
+
+	/** How far below the lower of its two nodes a wire going back to the left runs (graph units). */
+	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.0", ClampMax = "256.0"))
+	float BackWireDrop = 48.0f;
 };

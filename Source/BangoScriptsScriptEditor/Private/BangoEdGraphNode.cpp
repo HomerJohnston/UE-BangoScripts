@@ -372,9 +372,9 @@ void UBangoEdGraphNode::AddCaseRow()
 		Row.bInRow = WouldDrawEntryInRow(Case);
 	}
 	UEdGraphPin* Pin = CreatePin(EGPD_Output, UBangoEdGraphSchema::PC_BangoExec, GetBranchPinName(Case));
-	// After the other cases, above Default (an entry: after the other entries, above Then).
+	// After the other cases, above Default (an entry: after the other entries, last).
 	Pins.Remove(Pin);
-	const int32 DefaultIndex = Pins.IndexOfByKey(FindPin(IsEntries() ? NextPinName : DefaultPinName, EGPD_Output));
+	const int32 DefaultIndex = IsEntries() ? INDEX_NONE : Pins.IndexOfByKey(FindPin(DefaultPinName, EGPD_Output));
 	Pins.Insert(Pin, DefaultIndex == INDEX_NONE ? Pins.Num() : DefaultIndex);
 }
 
@@ -770,11 +770,8 @@ void UBangoEdGraphNode::AddSequenceOutput()
 	Modify();
 	const int32 Branch = GetBranchCount();
 	SequenceOutputs = Branch + 1;
-	UEdGraphPin* Pin = CreatePin(EGPD_Output, UBangoEdGraphSchema::PC_BangoExec, GetBranchPinName(Branch));
-	// Above Then, after the other outputs.
-	Pins.Remove(Pin);
-	const int32 NextIndex = Pins.IndexOfByKey(GetNextPin());
-	Pins.Insert(Pin, NextIndex == INDEX_NONE ? Pins.Num() : NextIndex);
+	// After the other outputs (CreatePin adds it last).
+	CreatePin(EGPD_Output, UBangoEdGraphSchema::PC_BangoExec, GetBranchPinName(Branch));
 	if (UEdGraph* Graph = GetGraph())
 	{
 		Graph->NotifyNodeChanged(this);
@@ -837,7 +834,10 @@ void UBangoEdGraphNode::AllocateDefaultPins()
 	{
 		CreatePin(EGPD_Input, UBangoEdGraphSchema::PC_BangoExec, InPinName);
 	}
-	// The outputs of statements drawn in rows come first, so the node has their pins ready when it draws the rows.
+	// Then is the first output, beside the input (as Blueprint's exec pins are); the node's other outputs follow it,
+	// in their order. (A reroute's two pins are In and Then: ShouldDrawNodeAsControlPointOnly.)
+	CreatePin(EGPD_Output, UBangoEdGraphSchema::PC_BangoExec, NextPinName);
+	// The outputs of statements drawn in rows come next, so the node has their pins ready when it draws the rows.
 	for (int32 Entry = 0; IsEntries() && Entry < EntryRows.Num(); ++Entry)
 	{
 		for (const FBangoEdStatement& Statement : EntryRows[Entry].bInRow ? EntryRows[Entry].Statements : TArray<FBangoEdStatement>())
@@ -853,7 +853,6 @@ void UBangoEdGraphNode::AllocateDefaultPins()
 		const bool bDefault = IsSwitch() && Branch == CaseValues.Num();
 		CreatePin(EGPD_Output, UBangoEdGraphSchema::PC_BangoExec, bDefault ? DefaultPinName : GetBranchPinName(Branch));
 	}
-	CreatePin(EGPD_Output, UBangoEdGraphSchema::PC_BangoExec, NextPinName);
 }
 
 void UBangoEdGraphNode::UpdateLayout()
@@ -1370,10 +1369,10 @@ void UBangoEdGraphNode::SetStatementError(int32 Entry, int32 Index, const FStrin
 UEdGraphPin* UBangoEdGraphNode::CreateStatementPin(int32 PinKey)
 {
 	UEdGraphPin* Pin = CreatePin(EGPD_Output, UBangoEdGraphSchema::PC_BangoExec, GetStatementPinName(PinKey));
-	// Statement outputs go just after the input (see AllocateDefaultPins).
+	// Statement outputs go just after the input and Then (see AllocateDefaultPins).
 	Pins.Remove(Pin);
 	int32 At = 0;
-	while (Pins.IsValidIndex(At) && (Pins[At]->Direction == EGPD_Input || Pins[At]->PinName.ToString().StartsWith(TEXT("Statement"))))
+	while (Pins.IsValidIndex(At) && (Pins[At]->Direction == EGPD_Input || Pins[At]->PinName == NextPinName || Pins[At]->PinName.ToString().StartsWith(TEXT("Statement"))))
 	{
 		++At;
 	}

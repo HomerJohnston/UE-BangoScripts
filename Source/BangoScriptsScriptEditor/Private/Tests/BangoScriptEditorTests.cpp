@@ -529,7 +529,7 @@ bool FBangoEdGraphEntriesTest::RunTest(const FString& Parameters)
 
 	// Adding, editing, moving, disabling and removing entries.
 	Talk->AddSwitchCase();
-	TestTrue(TEXT("Add Entry: a fourth, empty, above Then"), Talk->CaseValues.Num() == 4 && Talk->EntryDisabled.Num() == 4 && Talk->Pins.Num() == 6 && Talk->Pins.Last() == Talk->GetNextPin());
+	TestTrue(TEXT("Add Entry: a fourth, empty, last (Then is first)"), Talk->CaseValues.Num() == 4 && Talk->EntryDisabled.Num() == 4 && Talk->Pins.Num() == 6 && Talk->Pins[1] == Talk->GetNextPin());
 	FString EditError;
 	TestTrue(TEXT("a condition typed in"), Talk->SetCaseValues(3, TEXT("  1 > 0 "), EditError) && Talk->CaseValues[3] == TEXT("1 > 0"));
 	TestFalse(TEXT("one that doesn't read"), Talk->SetCaseValues(3, TEXT("1 == \"a"), EditError));
@@ -561,7 +561,7 @@ bool FBangoEdGraphEntriesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Add Default: offered when every entry has a condition"), Talk->CanAddDefaultEntry());
 	Talk->AddDefaultEntry();
 	TestTrue(TEXT("Add Default: a fourth row, the default"), Talk->CaseValues.Num() == 4 && Talk->HasDefaultEntry() && Talk->IsDefaultEntry(3) && !Talk->IsDefaultEntry(2)
-		&& Talk->Pins.Num() == 6 && Talk->Pins.Last() == Talk->GetNextPin() && !Talk->CanAddDefaultEntry());
+		&& Talk->Pins.Num() == 6 && Talk->Pins[1] == Talk->GetNextPin() && !Talk->CanAddDefaultEntry());
 	TestEqual(TEXT("decorator: the default"), Talk->MakeDecoratorContext().DefaultEntry, 3);
 	TestFalse(TEXT("the default takes no condition"), Talk->SetCaseValues(3, TEXT("true"), EditError));
 	{
@@ -852,7 +852,7 @@ bool FBangoNodeAreasTest::RunTest(const FString& Parameters)
 		return false;
 	}
 	using namespace Bango::NodePins;
-	TestTrue(TEXT("the pins' names"), Ask->MakeDecoratorContext().PinNames == TArray<FName>({ In, Statement(0, 0), Entry(0), Entry(1), Default, Then }));
+	TestTrue(TEXT("the pins' names"), Ask->MakeDecoratorContext().PinNames == TArray<FName>({ In, Then, Statement(0, 0), Entry(0), Entry(1), Default }));
 	TestTrue(TEXT("a name finds its pin"), Ask->FindDecoratorPin(Then) == Ask->GetNextPin() && Ask->FindDecoratorPin(Entry(1)) == Ask->GetBranchPin(1)
 		&& Ask->FindDecoratorPin(Statement(0, 0)) == Ask->GetStatementPin(0, 0) && !Ask->FindDecoratorPin(Statement(0, 1)) && !Ask->FindDecoratorPin(Body));
 

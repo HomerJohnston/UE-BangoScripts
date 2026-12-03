@@ -4,13 +4,49 @@
 #include "ConnectionDrawingPolicy.h"
 #include "EdGraphUtilities.h"
 
-/** Draws Bango wires like Blueprint exec wires: no arrowheads, exec thickness and colour. */
+/**
+ * Draws Bango wires: no arrowheads, thinner than Blueprint's exec wires, in the pins' grey. A wire is straight lines
+ * with sharp corners (spec section 12, Wires): it leaves its output going right, turns a short way out (its kink), runs
+ * straight to the kink before its input, and turns into the input. How far out each kink is depends on which way the
+ * wire goes (up or down), on the pin's place among its node's pins on that side, and on how many there are, so the
+ * wires leaving one node's outputs fan out without crossing.
+ */
 class FBangoConnectionDrawingPolicy : public FConnectionDrawingPolicy
 {
 public:
 	FBangoConnectionDrawingPolicy(int32 InBackLayerID, int32 InFrontLayerID, float InZoomFactor, const FSlateRect& InClippingRect, FSlateWindowElementList& InDrawElements);
 
 	virtual void DetermineWiringStyle(UEdGraphPin* OutputPin, UEdGraphPin* InputPin, /*inout*/ FConnectionParams& Params) override;
+	virtual void DrawConnection(int32 LayerId, const FVector2f& Start, const FVector2f& End, const FConnectionParams& Params) override;
+
+	/**
+	 * How far from its pin a wire's kink is: Base, and Step more for each of its node's pins on that side that the wire
+	 * runs past after it turns, so their wires turn inside it and none cross (UBangoEditorSettings::KinkDistance and
+	 * KinkStep). Index is the pin's place among Count pins on its side, from the top. bPastLater: it runs past the
+	 * later (lower) pins: from an output, going down; into an input, coming up from below. So going down, the top
+	 * output kinks furthest out and the bottom one nearest; coming down into a node, the top input kinks nearest.
+	 */
+	static float GetKinkDistance(int32 Index, int32 Count, bool bPastLater, float Base, float Step);
+
+	/**
+	 * The corners of a wire from Start (an output, left going right) to End (an input, entered going right): Start, the
+	 * kinks, End. OutKink and InKink are the kinks' distances from their pins, BackDrop how far below the lower end a
+	 * wire going back left runs (all in panel units, after zoom).
+	 */
+	static void MakeWirePath(const FVector2f& Start, const FVector2f& End, float OutKink, float InKink, float BackDrop, TArray<FVector2f>& OutPoints);
+
+	/**
+	 * Draws the wire through Points (MakeWirePath's), its corners rounded to Radius (panel units; 0: sharp). A corner
+	 * too tight for it gets the biggest curve that fits: the curve takes at most half of a piece between two corners,
+	 * and all of a piece at a pin.
+	 */
+	void DrawWirePath(int32 LayerId, const TArray<FVector2f>& Points, float Radius, float Thickness, const FLinearColor& Color);
+
+private:
+	/** Pin's place among its node's visible pins on its side (by where they're drawn, top first), and how many. */
+	void GetPinPlace(const UEdGraphPin* Pin, int32& OutIndex, int32& OutCount) const;
+	/** As CheckSplineConnectionOverlapWithCursor, for a wire of straight lines: hovering it, and the slice line. */
+	void CheckPathOverlap(const TArray<FVector2f>& Points, const FConnectionParams& Params, bool& bOutSliced);
 };
 
 /** Gives graphs that use the Bango schema the Bango wire drawer. */
