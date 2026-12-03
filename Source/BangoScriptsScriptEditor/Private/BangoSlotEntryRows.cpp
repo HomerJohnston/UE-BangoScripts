@@ -75,11 +75,13 @@ namespace BangoSlotEntryRowsPrivate
 		const TFunction<bool(int32, uint8, bool, FString&)> SetFlag = Context.SetEntryFlag;
 		return SNew(SBox)
 			.Padding(FMargin(1.0f, 0.0f))
+			.WidthOverride(24)
 			[
 				SNew(SCheckBox)
 				.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
 				.IsChecked(bOn ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
 				.ToolTipText(FText::Format(LOCTEXT("FlagTip", "{0} ({1})\n{2}"), Label, bOn ? LOCTEXT("FlagOn", "on") : LOCTEXT("FlagOff", "off"), ToolTip))
+				.Padding(2)
 				.OnCheckStateChanged_Lambda([SetFlag, Entry, Flag](ECheckBoxState State)
 				{
 					FString Error;
