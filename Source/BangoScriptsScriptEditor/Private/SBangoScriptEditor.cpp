@@ -3028,6 +3028,7 @@ void SBangoScriptEditor::LoadScript(const FString& Script)
 	}
 
 	ShowDocument(Document);
+	WarnOfMovedSections(Document);
 
 	// What's on disk, as the editor graphs read it back (so an untouched script isn't "changed").
 	FString BuildError;
@@ -4902,6 +4903,7 @@ bool SBangoScriptEditor::ApplyScriptText()
 	{
 		CloseScript();
 		ShowDocument(Document);
+		WarnOfMovedSections(Document);
 	});
 	SavedDocument = Saved;
 	SavedVerbatimText = SavedVerbatim;
@@ -5692,6 +5694,45 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeDebugMenu()
 	return Menu.MakeWidget();
 }
 
+void SBangoScriptEditor::WarnOfMovedSections(const FBangoGraphDocument& Document)
+{
+	const TArray<FString> Moved = Bango::FindMovedSections(Document);
+	if (Moved.Num() == 0)
+	{
+		return;
+	}
+	FString Names;
+	for (const FString& Name : Moved)
+	{
+		Names += (Names.IsEmpty() ? TEXT("") : TEXT(", ")) + Name;
+	}
+	Notify(FText::Format(LOCTEXT("SectionsMove", "When this script is saved from the graph, these labelled sections go in a different block than the text has them in, which changes what runs after them: {0}. A section goes in the innermost block that holds every goto and -> that targets it."),
+		FText::FromString(Names)), false);
+}
+
+void SBangoScriptEditor::UpdateSectionChainEnds(const FBangoGraphDocument& Document, const TArray<TArray<UBangoEdGraphNode*>>& Nodes)
+{
+	for (int32 GraphIndex = 0; GraphIndex < Nodes.Num() && GraphIndex <= Document.Functions.Num(); ++GraphIndex)
+	{
+		const FBangoGraph& Graph = GraphIndex == 0 ? Document.Main : Document.Functions[GraphIndex - 1];
+		TArray<bool> IsEnd;
+		IsEnd.Init(false, Graph.Nodes.Num());
+		for (const int32 End : Bango::FindSectionChainEnds(Graph))
+		{
+			IsEnd[End] = true;
+		}
+		for (int32 i = 0; i < Nodes[GraphIndex].Num() && i < Graph.Nodes.Num(); ++i)
+		{
+			UBangoEdGraphNode* Node = Nodes[GraphIndex][i];
+			// A statement drawn in an entry's row has no pins of its own: only a node's own entry counts.
+			if (Node && Node->NodeID == Graph.Nodes[i].NodeID && Node->GetKind() == Graph.Nodes[i].Kind)
+			{
+				Node->bSectionChainEnd = IsEnd[i];
+			}
+		}
+	}
+}
+
 EActiveTimerReturnType SBangoScriptEditor::OnPoll(double CurrentTime, float DeltaTime)
 {
 	// First, so a script whose text didn't read is reloaded once it's fixed elsewhere.
@@ -5728,10 +5769,12 @@ EActiveTimerReturnType SBangoScriptEditor::OnPoll(double CurrentTime, float Delt
 
 	FBangoGraphDocument Current;
 	FString Error;
-	if (!BuildCurrentDocument(Current, nullptr, Error))
+	TArray<TArray<UBangoEdGraphNode*>> CurrentNodes;
+	if (!BuildCurrentDocument(Current, &CurrentNodes, Error))
 	{
 		return EActiveTimerReturnType::Continue;
 	}
+	UpdateSectionChainEnds(Current, CurrentNodes);
 	bDirty = IsChangedSinceSaved(Current);
 	if (CompileStatus != ECompileStatus::Unknown && Current != CompiledDocument)
 	{

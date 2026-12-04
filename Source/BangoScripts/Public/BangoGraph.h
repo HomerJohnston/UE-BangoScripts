@@ -80,9 +80,14 @@ enum class EBangoGraphNodeKind : uint8
 	 * like a Call node's (`@john Speech(0, 1)`); Branches[0] ("Body") is its block, and Next (Then) what follows.
 	 * With bEntries, its block is an entry list: a row per entry (CaseValues, its condition), each with an output
 	 * (Branches), and no Body. With bEntryDefault, the last entry is `default:`.
-	 * (Last in the list: it was added last, and the editor keeps kinds as numbers.)
+	 * (Added after the others: the editor keeps kinds as numbers.)
 	 */
 	BlockCall,
+	/**
+	 * `done;`: goes to the end of the block it's in. An unwired chain end means the same, so a `done;` the writer adds
+	 * for one (in a block with labelled sections) is written without `//@` and has no node. No text.
+	 */
+	Done,
 };
 
 struct BANGOSCRIPTS_API FBangoGraphNode
@@ -262,6 +267,20 @@ struct BANGOSCRIPTS_API FBangoGraphDocument
 	 */
 	TArray<FBangoGraphDecl> GivenInputs;
 
+	/**
+	 * Where BuildGraph found each labelled section (a label chain with nothing wired in) in the text: its graph (-1:
+	 * the main one), its label node, and the node and output whose block it was in (both -1: the graph's own). Only
+	 * BuildGraph sets it, for Bango::FindMovedSections; not written or compared.
+	 */
+	struct FSectionHome
+	{
+		int32 Graph = INDEX_NONE;
+		int32 Label = INDEX_NONE;
+		int32 Owner = INDEX_NONE;
+		int32 Branch = INDEX_NONE;
+	};
+	TArray<FSectionHome> SectionHomes;
+
 	bool operator==(const FBangoGraphDocument& Other) const;
 	bool operator!=(const FBangoGraphDocument& Other) const { return !(*this == Other); }
 };
@@ -384,6 +403,20 @@ namespace Bango
 
 	/** The script's nodes, in all its graphs, not counting the entry nodes (what the project's Large Script Threshold counts). */
 	BANGOSCRIPTS_API int32 CountGraphNodes(const FBangoGraphDocument& Document);
+
+	/**
+	 * The labels of the sections WriteGraphText would write in a different block than the text had them in (by
+	 * Document.SectionHomes, from BuildGraph). A section goes in the innermost block that holds every goto and entry
+	 * `->` that targets it, and its end means the end of that block, so a move changes what happens after it.
+	 */
+	BANGOSCRIPTS_API TArray<FString> FindMovedSections(const FBangoGraphDocument& Document);
+
+	/**
+	 * The nodes of Graph whose unwired Then ends a chain in a block that has labelled sections (so it means `done;`),
+	 * not counting gotos and the like, which end it anyway. The entry node is one when the graph's own block has
+	 * sections and nothing is wired from it. The editor draws an end cap on those pins.
+	 */
+	BANGOSCRIPTS_API TArray<int32> FindSectionChainEnds(const FBangoGraph& Graph);
 
 	/**
 	 * Whether WriteGraphText writes Document compact: no section headings and no node metadata (so no reroutes).

@@ -191,6 +191,46 @@ namespace BangoGraphWriterPrivate
 			return true;
 		}
 
+		/** For FindMovedSections: where the graph's sections are written, as the node and output whose block each is in. */
+		void GetSectionBlocks(const FBangoGraph& Graph, TArray<int32>& OutLabels, TArray<int32>& OutOwners, TArray<int32>& OutBranches)
+		{
+			if (Graph.Nodes.Num() == 0)
+			{
+				return;
+			}
+			CountIncoming(Graph);
+			PlaceSections(Graph);
+			for (int32 Section = 0; Section < Sections.Num(); ++Section)
+			{
+				OutLabels.Add(Sections[Section]);
+				OutOwners.Add(SectionBlock[Section].Owner);
+				OutBranches.Add(SectionBlock[Section].Branch);
+			}
+		}
+
+		/** For FindSectionChainEnds. */
+		void GetSectionChainEnds(const FBangoGraph& Graph, TArray<int32>& OutNodes)
+		{
+			if (Graph.Nodes.Num() == 0)
+			{
+				return;
+			}
+			CountIncoming(Graph);
+			PlaceSections(Graph);
+			if (Graph.Nodes[0].Next == INDEX_NONE && SectionBlock.Contains(FBlockKey()))
+			{
+				OutNodes.Add(0);
+			}
+			for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
+			{
+				if (Reached[i] && Graph.Nodes[i].Next == INDEX_NONE && Graph.Nodes[i].Kind != EBangoGraphNodeKind::Reroute
+					&& !IsJumpAway(Graph, i) && SectionBlock.Contains(NodeBlock[i]))
+				{
+					OutNodes.Add(i);
+				}
+			}
+		}
+
 	private:
 		FString& Error;
 		/** No section headings and no node metadata (and so no reroutes): see FBangoGraphWriteOptions. */
@@ -204,6 +244,23 @@ namespace BangoGraphWriterPrivate
 		/** Per node of the graph being written. */
 		TArray<int32> Incoming;
 		TArray<bool> Written;
+
+		/** A block a chain is written in: the node whose output it's on, and which output (both -1: the graph's own). */
+		struct FBlockKey
+		{
+			int32 Owner = INDEX_NONE;
+			int32 Branch = INDEX_NONE;
+			bool operator==(const FBlockKey& Other) const { return Owner == Other.Owner && Branch == Other.Branch; }
+		};
+		/** Per node: whether it's written as part of the script (not //~), the block its chain is in, and the chain's first node. */
+		TArray<bool> Reached;
+		TArray<FBlockKey> NodeBlock;
+		TArray<int32> NodeHead;
+		/** Labelled sections: chains that start with a label and have nothing wired in, and the block each is written in. */
+		TArray<int32> Sections;
+		TArray<FBlockKey> SectionBlock;
+		/** The last node (not a reroute) of the chain WriteChain last finished, or -1 if it had none. */
+		int32 LastChainNode = INDEX_NONE;
 
 		bool Fail(const FString& Message)
 		{
@@ -376,7 +433,12 @@ namespace BangoGraphWriterPrivate
 				}
 			}
 
+			PlaceSections(Graph);
 			if (!WriteChain(Graph, Graph.Nodes[0].Next, Indent, -1, 0))
+			{
+				return false;
+			}
+			if (Graph.Nodes[0].Next == INDEX_NONE && !WriteSections(Graph, FBlockKey(), INDEX_NONE, Indent, 0))
 			{
 				return false;
 			}
@@ -403,6 +465,214 @@ namespace BangoGraphWriterPrivate
 			return true;
 		}
 
+		void MarkChain(const FBangoGraph& Graph, int32 Start, const FBlockKey& Block, int32 Depth)
+		{
+			if (Depth > MaxNestingDepth)
+			{
+				return; // WriteChain says so
+			}
+			for (int32 i = Start; Graph.Nodes.IsValidIndex(i) && !Reached[i]; i = Graph.Nodes[i].Next)
+			{
+				Reached[i] = true;
+				NodeBlock[i] = Block;
+				NodeHead[i] = Start;
+				const FBangoGraphNode& Node = Graph.Nodes[i];
+				const int32 Count = Bango::GetGraphNodeBranchCount(Node);
+				for (int32 Branch = 0; Branch < Count && Branch < Node.Branches.Num(); ++Branch)
+				{
+					FBlockKey Inner;
+					Inner.Owner = i;
+					Inner.Branch = Branch;
+					MarkChain(Graph, Node.Branches[Branch], Inner, Depth + 1);
+				}
+			}
+		}
+
+		/** Marks the graph's own chain and each section's, in the blocks the sections are in now. */
+		void MarkAll(const FBangoGraph& Graph)
+		{
+			Reached.Init(false, Graph.Nodes.Num());
+			NodeBlock.Init(FBlockKey(), Graph.Nodes.Num());
+			NodeHead.Init(INDEX_NONE, Graph.Nodes.Num());
+			MarkChain(Graph, Graph.Nodes[0].Next, FBlockKey(), 0);
+			for (int32 Section = 0; Section < Sections.Num(); ++Section)
+			{
+				MarkChain(Graph, Sections[Section], SectionBlock[Section], 0);
+			}
+		}
+
+		/** Whether Node is in the section that starts at Head (in its chain, or in a block inside it). */
+		bool IsInSection(int32 Node, int32 Head) const
+		{
+			for (int32 Steps = 0; Node != INDEX_NONE && Reached[Node] && Steps <= Reached.Num(); ++Steps)
+			{
+				if (NodeHead[Node] == Head)
+				{
+					return true;
+				}
+				Node = NodeBlock[Node].Owner;
+			}
+			return false;
+		}
+
+		/** The blocks Node is written in, innermost first, ending with the graph's own; false if it isn't written in one. */
+		bool GetBlocks(int32 Node, TArray<FBlockKey>& OutBlocks) const
+		{
+			for (int32 Steps = 0; Steps <= Reached.Num(); ++Steps)
+			{
+				if (!Reached[Node])
+				{
+					return false;
+				}
+				OutBlocks.Add(NodeBlock[Node]);
+				Node = NodeBlock[Node].Owner;
+				if (Node == INDEX_NONE)
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		/** Whether Node jumps to the label Name: a goto, or an entry's `->`. */
+		static bool TargetsLabel(const FBangoGraphNode& Node, const FString& Name)
+		{
+			if (Node.bDisabled)
+			{
+				return false;
+			}
+			if (Node.Kind == EBangoGraphNodeKind::Goto)
+			{
+				return Node.Text.TrimStartAndEnd() == Name;
+			}
+			if (Node.Kind == EBangoGraphNodeKind::BlockCall && Node.bEntries)
+			{
+				for (int32 Entry = 0; Entry < Node.EntryGotos.Num(); ++Entry)
+				{
+					if (!(Node.EntryDisabled.IsValidIndex(Entry) && Node.EntryDisabled[Entry]) && Node.EntryGotos[Entry].TrimStartAndEnd() == Name)
+					{
+						return true;
+					}
+				}
+			}
+			return false;
+		}
+
+		/**
+		 * Finds the labelled sections and the block each goes in: the innermost one that holds every goto and entry
+		 * `->` that targets its label (from outside the section itself), or the graph's own with none. Sections can go
+		 * in blocks of other sections, so this is repeated until nothing moves.
+		 */
+		void PlaceSections(const FBangoGraph& Graph)
+		{
+			Sections.Reset();
+			SectionBlock.Reset();
+			for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
+			{
+				if (Incoming[i] == 0 && Graph.Nodes[i].Kind == EBangoGraphNodeKind::Label && !Graph.Nodes[i].bDisabled)
+				{
+					Sections.Add(i);
+					SectionBlock.AddDefaulted();
+				}
+			}
+			for (int32 Pass = 0; Pass <= Sections.Num() + 1; ++Pass)
+			{
+				MarkAll(Graph);
+				bool bMoved = false;
+				for (int32 Section = 0; Section < Sections.Num(); ++Section)
+				{
+					const int32 Head = Sections[Section];
+					const FString Name = Graph.Nodes[Head].Text.TrimStartAndEnd();
+					TArray<FBlockKey> Common;
+					bool bFirst = true;
+					for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
+					{
+						TArray<FBlockKey> Blocks;
+						if (!Reached[i] || !TargetsLabel(Graph.Nodes[i], Name) || IsInSection(i, Head) || !GetBlocks(i, Blocks))
+						{
+							continue;
+						}
+						if (bFirst)
+						{
+							Common = Blocks;
+							bFirst = false;
+						}
+						else
+						{
+							Common.RemoveAll([&Blocks](const FBlockKey& Block) { return !Blocks.Contains(Block); });
+						}
+					}
+					const FBlockKey Block = Common.Num() > 0 ? Common[0] : FBlockKey();
+					if (!(Block == SectionBlock[Section]))
+					{
+						SectionBlock[Section] = Block;
+						bMoved = true;
+					}
+				}
+				if (!bMoved)
+				{
+					return;
+				}
+			}
+			MarkAll(Graph);
+		}
+
+		/** Whether nothing after Node runs (but by a goto): it's a goto, return, done, break or continue. */
+		static bool IsJumpAway(const FBangoGraph& Graph, int32 Node)
+		{
+			if (!Graph.Nodes.IsValidIndex(Node) || IsWrittenDisabled(Graph.Nodes[Node]))
+			{
+				return false;
+			}
+			const EBangoGraphNodeKind Kind = Graph.Nodes[Node].Kind;
+			return Kind == EBangoGraphNodeKind::Goto || Kind == EBangoGraphNodeKind::Return || Kind == EBangoGraphNodeKind::Done
+				|| Kind == EBangoGraphNodeKind::Break || Kind == EBangoGraphNodeKind::Continue;
+		}
+
+		/**
+		 * After a block's own chain (which ended with Last): the sections in the block, top to bottom (then left to
+		 * right) as they are in the graph. Each chain but the last that doesn't already jump away ends with a `done;`
+		 * without metadata (an unwired Then pin), so it doesn't run on into the next section.
+		 */
+		bool WriteSections(const FBangoGraph& Graph, const FBlockKey& Block, int32 Last, int32 Indent, int32 Depth)
+		{
+			TArray<int32> InBlock;
+			for (int32 Section = 0; Section < Sections.Num(); ++Section)
+			{
+				if (SectionBlock[Section] == Block)
+				{
+					InBlock.Add(Sections[Section]);
+				}
+			}
+			if (InBlock.Num() == 0)
+			{
+				return true;
+			}
+			InBlock.Sort([&Graph](int32 A, int32 B)
+			{
+				const FBangoGraphNode& NodeA = Graph.Nodes[A];
+				const FBangoGraphNode& NodeB = Graph.Nodes[B];
+				return NodeA.Y != NodeB.Y ? NodeA.Y < NodeB.Y : (NodeA.X != NodeB.X ? NodeA.X < NodeB.X : A < B);
+			});
+			if (!IsJumpAway(Graph, Last))
+			{
+				AddCode(Indent, -1, TEXT("done;"), nullptr);
+			}
+			for (int32 Index = 0; Index < InBlock.Num(); ++Index)
+			{
+				AddBlank();
+				if (!WriteChain(Graph, InBlock[Index], Indent, -1, Depth))
+				{
+					return false;
+				}
+				if (Index + 1 < InBlock.Num() && !IsJumpAway(Graph, LastChainNode))
+				{
+					AddCode(Indent, -1, TEXT("done;"), nullptr);
+				}
+			}
+			return true;
+		}
+
 		/**
 		 * Writes the chain starting at Start. For disconnected chains, Indent is the indent before
 		 * the //~ marker and Detached the indent after it; Detached is -1 for ordinary lines.
@@ -416,6 +686,7 @@ namespace BangoGraphWriterPrivate
 			bool bWroteStatement = false;
 			EBangoGraphNodeKind PreviousStatement = EBangoGraphNodeKind::Reroute;
 			int32 Previous = INDEX_NONE;
+			int32 Last = INDEX_NONE;
 			for (int32 i = Start; i != INDEX_NONE; i = Graph.Nodes[i].Next)
 			{
 				if (Written[i])
@@ -454,6 +725,10 @@ namespace BangoGraphWriterPrivate
 					PreviousStatement = Node.Kind;
 				}
 				Previous = i;
+				if (!bReroute)
+				{
+					Last = i;
+				}
 			}
 			if (!CarriedComment.IsEmpty())
 			{
@@ -462,6 +737,13 @@ namespace BangoGraphWriterPrivate
 				CarriedComment.Reset();
 				AddComment(Comment, Indent, Detached);
 			}
+			// A block's own chain (not a section's, and not //~): the sections in its block follow it.
+			if (Detached < 0 && Reached.IsValidIndex(Start) && Reached[Start] && NodeHead[Start] == Start && !Sections.Contains(Start)
+				&& !WriteSections(Graph, NodeBlock[Start], Last, Indent, Depth))
+			{
+				return false;
+			}
+			LastChainNode = Last;
 			return true;
 		}
 
@@ -608,6 +890,9 @@ namespace BangoGraphWriterPrivate
 				return true;
 			case EBangoGraphNodeKind::Continue:
 				AddCode(Indent, Detached, TEXT("continue;"), &Node);
+				return true;
+			case EBangoGraphNodeKind::Done:
+				AddCode(Indent, Detached, TEXT("done;"), &Node);
 				return true;
 			case EBangoGraphNodeKind::Return:
 				AddCode(Indent, Detached, Text.IsEmpty() ? FString(TEXT("return;")) : FString(TEXT("return ")) + Text + TEXT(";"), &Node);
@@ -953,6 +1238,45 @@ namespace BangoGraphWriterPrivate
 
 namespace Bango
 {
+	TArray<FString> FindMovedSections(const FBangoGraphDocument& Document)
+	{
+		TArray<FString> Moved;
+		for (int32 GraphIndex = -1; GraphIndex < Document.Functions.Num(); ++GraphIndex)
+		{
+			const FBangoGraph& Graph = GraphIndex < 0 ? Document.Main : Document.Functions[GraphIndex];
+			FString Unused;
+			BangoGraphWriterPrivate::FWriter Writer(Unused, false, true);
+			TArray<int32> Labels;
+			TArray<int32> Owners;
+			TArray<int32> Branches;
+			Writer.GetSectionBlocks(Graph, Labels, Owners, Branches);
+			for (const FBangoGraphDocument::FSectionHome& Home : Document.SectionHomes)
+			{
+				if (Home.Graph != GraphIndex)
+				{
+					continue;
+				}
+				for (int32 Index = 0; Index < Labels.Num(); ++Index)
+				{
+					if (Labels[Index] == Home.Label && (Owners[Index] != Home.Owner || Branches[Index] != Home.Branch))
+					{
+						Moved.Add(Graph.Nodes[Home.Label].Text.TrimStartAndEnd());
+					}
+				}
+			}
+		}
+		return Moved;
+	}
+
+	TArray<int32> FindSectionChainEnds(const FBangoGraph& Graph)
+	{
+		TArray<int32> Ends;
+		FString Unused;
+		BangoGraphWriterPrivate::FWriter Writer(Unused, false, true);
+		Writer.GetSectionChainEnds(Graph, Ends);
+		return Ends;
+	}
+
 	int32 CountGraphNodes(const FBangoGraphDocument& Document)
 	{
 		int32 Count = 0;

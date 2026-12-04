@@ -31,6 +31,7 @@ namespace BangoLexerPrivate
 		{ TEXT("return"), EBangoTokenKind::KwReturn },
 		{ TEXT("label"), EBangoTokenKind::KwLabel },
 		{ TEXT("goto"), EBangoTokenKind::KwGoto },
+		{ TEXT("done"), EBangoTokenKind::KwDone },
 		{ TEXT("function"), EBangoTokenKind::KwFunction },
 		{ TEXT("global"), EBangoTokenKind::KwGlobal },
 		{ TEXT("scriptVar"), EBangoTokenKind::KwScriptVar },

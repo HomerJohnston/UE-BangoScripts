@@ -277,6 +277,8 @@ namespace BangoDumpPrivate
 			return TEXT("(break)");
 		case EBangoStmtKind::Continue:
 			return TEXT("(continue)");
+		case EBangoStmtKind::Done:
+			return TEXT("(done)");
 		case EBangoStmtKind::Return:
 		{
 			const FBangoReturnStmt& S = *Stmt.As<FBangoReturnStmt>();

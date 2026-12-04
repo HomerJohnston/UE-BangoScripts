@@ -17,6 +17,8 @@ namespace BangoGraphPinStyle
 {
 	/** Space between the circle and its name. */
 	static constexpr float LabelGap = 3.0f;
+	/** Space between an unwired Then's circle and its end cap (SBangoGraphPin::OnPaint). */
+	static constexpr float EndCapGap = 2.0f;
 	/** How far the name sits above the wire, as a fraction of its height (a little over half: just clear of the wire). */
 	static constexpr float LabelRaise = 0.6f;
 	static const FLinearColor CircleColor(0.85f, 0.85f, 0.85f);
@@ -79,9 +81,24 @@ int32 SBangoGraphPin::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedG
 	FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
 {
 	using namespace BangoGraphPinStyle;
-	const int32 MaxLayer = SGraphPin::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+	int32 MaxLayer = SGraphPin::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
 
 	const UEdGraphPin* Pin = GetPinObj();
+
+	// An unwired Then that ends its chain in a block with labelled sections (it means done;): a short bar beside the
+	// circle, as an end cap, so it's clear the script doesn't run on into the next section.
+	const UBangoEdGraphNode* CapNode = Pin ? Cast<UBangoEdGraphNode>(Pin->GetOwningNodeUnchecked()) : nullptr;
+	if (CapNode && CapNode->bSectionChainEnd && Pin->PinName == UBangoEdGraphNode::NextPinName && GetDirection() == EGPD_Output && !IsConnected())
+	{
+		const FVector2f PinExtent = AllottedGeometry.GetLocalSize();
+		const FVector2f CapSize(2.0f, PinExtent.Y + 4.0f);
+		FSlateDrawElement::MakeBox(OutDrawElements, MaxLayer + 1,
+			AllottedGeometry.ToPaintGeometry(CapSize, FSlateLayoutTransform(FVector2f(PinExtent.X + EndCapGap, -2.0f))),
+			FAppStyle::GetBrush("WhiteBrush"), ESlateDrawEffect::None,
+			InWidgetStyle.GetColorAndOpacityTint() * FBangoEditorStyle::GetDisconnectedPinColor() * 2.0f);
+		MaxLayer = MaxLayer + 1;
+	}
+
 	if (!bPaintsLabel || !Pin || !Pin->GetOwningNodeUnchecked() || UseLowDetailPinNames() || !FSlateApplication::IsInitialized())
 	{
 		return MaxLayer;

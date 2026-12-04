@@ -1,8 +1,10 @@
-# Bango Language Spec (draft v0.171)
+# Bango Language Spec (draft v0.172)
 
 Bango is a text scripting language for Unreal Engine 5. It is meant for level and dialogue scripting, not heavy computation. Every script can also be shown and edited as a Blueprint-style node graph, so the text format is designed around that.
 
 **Guiding rule:** any mistake, big or small, stops the script immediately and shows an error on screen. Nothing is quietly handled. Level designers have to fix every error.
+
+**Changes in v0.172:** **`done;`** goes to the end of the block it's in (section 8, done): in the script itself that ends the script, in a void function it returns, in an `if`'s block it carries on after the `if`, in a loop's block it goes round again. It's a keyword now, so `done` can't be a name. **Labelled sections** (section 12): in the graph, a chain that starts with a Label and has nothing wired into it isn't disconnected any more: it's a **section**, part of the script, and goes in the innermost block that holds every `goto` and entry `->` that targets it (the script itself if none do), after that block's own chain, ordered top to bottom (then left to right) by where the sections are in the graph. So a prompt hub's Then pin and its choices' Label nodes don't need wiring: each choice's section sits wherever it's put. Each chain in a block with sections that doesn't end in `goto`, `return`, `done`, `break` or `continue` gets a `done;` without `//@` (but the last section), so nothing runs on into the next section; its Then pin shows an **end cap**. Reading text, a `done;` without `//@` that's followed by a label has no node, and a `label` after `goto`, `return`, `done`, `break` or `continue` starts a section rather than hanging off the jump's exec out. Opening a script whose sections saving would move to another block says which (*"When this script is saved from the graph, these labelled sections go in a different block..."*). A **Done** node is in the add-node menu, beside Return. **New in C++:** `EBangoStmtKind::Done`, `FBangoDoneStmt`, `EBangoGraphNodeKind::Done`, `FBangoGraphDocument::SectionHomes`, `Bango::FindMovedSections`, `Bango::FindSectionChainEnds`, `UBangoEdGraphNode::bSectionChainEnd`.
 
 **Changes in v0.171:** **entry flags declared by commands** (section 7, Commands with entries; section 15): `<once>` and `<fallback>` are every entry's flags, as before. **Any other flag is one the block command declares** (`.EntryFlag(Name, Label, ToolTip, IconStyle, IconBrush, Excludes)`), and the command decides what it means: `Call.IsEntryFlagSet(i, Name)` says an entry has it, and **`Call.UseUpEntry(i)` uses any entry up** (from the block's next opening, kept as a `<once>` that ran is). A flag the command doesn't declare is an error (*"'showOnce' isn't a flag of 'Speech' entries. Its entries' flags are once, fallback..."*), and so is a flag with one it excludes (*"An entry of 'Prompts' can't be both <showOnce> and <once>..."*). **`<showOnce>` is gone from the plugin**: a prompt declares it, and uses an entry with it up when it shows it. The graph's rows have once, the command's own flags (with its labels, tooltips and icons) and fallback; turning one on turns off those it excludes. **Gone:** `Call.EntryShown`, `Call.IsEntryShowOnce`, `Bango::EntryShowOnce`, `Bango::GraphEntryShowOnce`, `Bango::UsedUpShown` (now `UsedUpByCommand`), the `Bango.Flag.ShowOnce` icon. **New in C++:** `FBangoEntryFlagInfo`, `FBangoCommandSignature::EntryFlags`, `FBangoBlockInfo::EntryCustomFlags` and `EntryFlagNames`, `FBangoEntry::Flags` and `FlagLocs`, `FBangoGraphNode::EntryCustomFlags`, `FBangoNodeDecoratorContext::EntryFlagInfos`, `EntryCustomFlags` and `SetEntryCustomFlag`, `UBangoEdGraphNode::SetEntryCustomFlag`, `HasEntryCustomFlag`, `GetEntryFlagInfos`. Saves are unchanged: what a prompt's `<showOnce>` used up stays used up.
 
@@ -430,10 +432,11 @@ Bango is a text scripting language for Unreal Engine 5. It is meant for level an
 | `switch (value) { case ...: { } default: { } }` | exec in → Then, one output per case (beside a box with its values), Default |
 | `break;` / `continue;` | exec in → exec out |
 | `return [expr];` | exec in → exec out |
+| `done;` | exec in → exec out |
 | `label Name;` | exec in → exec out |
 | `goto Name;` | exec in → exec out |
 
-The exec out of `break`, `continue`, `return` and `goto` leads to whatever comes after them in their block. That code only runs if it's reached through a label (see section 12).
+The exec out of `break`, `continue`, `return`, `done` and `goto` leads to whatever comes after them in their block. That code only runs if it's reached through a label (see section 12). A `label` straight after one of them starts a labelled section instead (section 12, Labelled sections).
 
 Global and `scriptVar` declarations (section 4) aren't nodes: they're listed in the graph editor's side panel instead (section 12), so they can't have metadata. A local's declaration is a node (a **Local** node), like any other statement. Expressions are typed as text inside the node, not drawn as separate data nodes. The `init` and `step` parts of a `for` header are part of the for node, not separate nodes.
 
@@ -610,7 +613,7 @@ WriteScreen(ToString(TEXT_NS("Shared.UI", "Continue", "Continue")));
 - Calling a command or function with the wrong capitalisation is a compile error that suggests the right name: *"Unknown command or function 'writeScreen'. Did you mean 'WriteScreen'? Names are case-sensitive."*
 - A name is letters, digits and `_`, and doesn't start with a digit.
 - A **define**'s name (section 4, Defines) can't be used for anything a script declares: it always means the define.
-- Keywords and type names can't be used as names: `if else while for forEach in sequence next entry spawn waitUntil switch case default break continue return label goto function global scriptVar persistent call isNil player self true false nil bool int float string entity text vector2 vector3 void TEXT TEXT_NS TEXT_INV`, and the old text macros' names (`LOCTEXT`, `NSLOCTEXT`, `NOTELOCTEXT`, `NSNOTELOCTEXT`, `INVTEXT`), which say what they're called now. This doesn't apply to Bango ID names, since the `@` sets them apart.
+- Keywords and type names can't be used as names: `if else while for forEach in sequence next entry spawn waitUntil switch case default break continue return done label goto function global scriptVar persistent call isNil player self true false nil bool int float string entity text vector2 vector3 void TEXT TEXT_NS TEXT_INV`, and the old text macros' names (`LOCTEXT`, `NSLOCTEXT`, `NOTELOCTEXT`, `NSNOTELOCTEXT`, `INVTEXT`), which say what they're called now. This doesn't apply to Bango ID names, since the `@` sets them apart.
 
 ### Locals and script variables
 A graph (the main script, or a function) has two kinds of variables of its own, besides its parameters and loop variables. Both only exist inside the running script instance.
@@ -1722,6 +1725,32 @@ goto Hub;
 - It can't jump **into a command's block** (section 7, Commands with a block) from outside it: the command that opens the block wouldn't have run. It can jump out of one, and the block is closed on the way.
 - `goto` can't jump forward past a local's declaration to a label where that local is visible (section 4, Locals).
 
+### done
+`done;` goes to the end of the block it's in. It never leaves that block, so nothing is closed on the way:
+- in the script itself, that ends the script (as `return;` does);
+- in a function, it goes to the function's end: a void function returns, and a function that gives back a value stops with the missing-return error, as falling off its end does;
+- in an `if`'s, `else`'s or a `switch` case's block, the script carries on after the `if` or `switch`;
+- in a loop's block, it goes round again (a `for` runs its step first), like `continue` for that block;
+- in a command's block (section 7), the block's end, where it's closed as usual; in a `spawn` block, the spawned copy ends.
+
+It's what an unwired Then pin means in the graph, and the graph editor writes it for one in a block with labelled sections (section 12). A conversation's hub, for example:
+```
+label Hub;
+@wally Prompts()
+{
+	01 ID:000001 @wally Say("Ghosts?") -> Ghosts;
+	02 ID:000002 @wally Say("Bye.") -> Bye;
+}
+done;
+
+label Ghosts;
+@wally Speech(1);
+goto Hub;
+
+label Bye;
+SayGoodbye();
+```
+
 ---
 
 ## 9. Functions
@@ -2152,7 +2181,15 @@ The graph editor shows a script as nodes and wires and saves it back as text. Th
   ```
 - `//~` lines are written at the end of their graph: after the main graph's code, or at the end of a function's body. A blank line separates one disconnected chain from the next.
 - `//~` lines must read as valid statements (as if the `//~ ` were removed). Global and `scriptVar` declarations can't be in them; a Local node can. A broken `//~` line, a `#` line or a `function` in them, or a NodeID already used elsewhere in the file stops the graph editor from opening the file.
-- A disconnected `label` isn't part of the compiled script, so a `goto` to it is a compile error until it's wired in.
+- A chain that starts with an (enabled) **Label** isn't disconnected: it's a labelled section (below).
+
+### Labelled sections
+- A chain that starts with a Label node and has nothing wired into it is a **section**: part of the script, written as ordinary lines (not `//~`). Goto-shaped scripts like conversations need no wires between their parts: a hub's choices jump (`goto`, or an entry's `->`) to sections that sit wherever they're put in the graph.
+- **Where it's written:** in the innermost block that holds every `goto` and entry `->` that targets its label (those inside the section itself don't count), or in the graph's own block (the script, or the function) if none do. A section can go in a block inside another section; placing is repeated until nothing moves.
+- **Order:** a block's own chain first, then its sections, top to bottom by where their Label nodes are in the graph (then left to right).
+- **No running on:** in a block with sections, each chain that doesn't end in `goto`, `return`, `done`, `break` or `continue` (enabled) is followed by `done;` without `//@`, so it doesn't run into the next section; the last section's chain needs none. Such a chain's last node shows an **end cap** on its unwired Then pin (and so does the entry node, when nothing is wired from it and its graph has sections: the file then starts with `done;`). A section's end means the end of its block, so where it's written matters: falling off the end of a section in an `if`'s block carries on after the `if`.
+- **Reading text:** a `done;` without `//@` that's followed by a `label` (and isn't after another of those jumps) has no node; it ends its chain. A `label` after `goto`, `return`, `done`, `break` or `continue` starts a section. Any other `done;` is a **Done** node.
+- **Moves:** text can put a section somewhere else than saving from the graph would (a `label` reached only from inside an `if`, written after it). Opening such a script says which sections would move (*"When this script is saved from the graph, these labelled sections go in a different block than the text has them in, which changes what runs after them: Skip. ..."*); the text keeps them where they are until it's saved from the graph.
 
 ### Disabled nodes in the graph
 - Any node but an entry or a reroute can be disabled (section 1). It keeps its wires; when the script runs, execution passes through it to its Next pin, and a disabled If or loop never runs its branches.
@@ -2273,7 +2310,7 @@ This covers registered commands (the array commands are some of them) and this s
 
 **Set nodes know their variable's type** when they can see its declaration: the graph's parameters and locals, in a function the script's inputs and script variables, the file's globals, or the variable of a `for` or `forEach` loop the node is inside (For Each's typed from the array). The Var's `(x)` icon is then tinted for that type, an array element like `_grid[1]` takes off one `[]` per index, and the To (Add To and Subtract From's Value, Multiply and Divide's By) takes the same type: it gets that type's icon, and for a `string` or `text` variable it's typed as text. A variable it can't see (a global declared by another script, a loop variable outside its loop, a name being typed) stays grey. The same goes for For Each's Variable. Changing a local's or global's type, or renaming a Var, updates the types on every node within a moment.
 
-Anything that isn't a single call is a generic node: **Set** (Var, To), **Add To** / **Subtract From** (Var, Value), **Multiply** / **Divide** (Var, By), **Increment** / **Decrement** (Var), **If** / **While** (the condition, in one row with no label), **Wait Until** (the condition, with no label, and an optional Held For, Timeout and Ignore Hold), **For** (see below), **For Each** (Variable, Array), **Return** (see below), **Label** and **Go To** (a name). The **Script Start** node has a row per parameter (its name and type; defaults are in the Inputs list); a function's start node shows its return type and parameters.
+Anything that isn't a single call is a generic node: **Set** (Var, To), **Add To** / **Subtract From** (Var, Value), **Multiply** / **Divide** (Var, By), **Increment** / **Decrement** (Var), **If** / **While** (the condition, in one row with no label), **Wait Until** (the condition, with no label, and an optional Held For, Timeout and Ignore Hold), **For** (see below), **For Each** (Variable, Array), **Return** (see below), **Done** (no rows), **Label** and **Go To** (a name). The **Script Start** node has a row per parameter (its name and type; defaults are in the Inputs list); a function's start node shows its return type and parameters.
 
 **Return** nodes know where they are. In the main graph, Return ends the script and has no Value row. In a `void` function it ends the function, with no Value row. In a function with a return type, it has a **Value** row of that type (with its icon; for a `string` or `text` function it's typed as text). Changing the function's return type updates its Return nodes within a moment. A value where none belongs (`return 5;` in the main graph) still shows a Value row, so it can be cleared; compiling says why it's wrong.
 
@@ -2292,7 +2329,7 @@ Problems visible from the line alone show Blueprint's **ERROR!** banner on the n
     Which rows are open isn't saved.
   - A text field can hold a variable or expression instead: type it after a `=`, like `=_name` or `=Format("{0}", _n)`. Such a field shows `=` and the expression. To start the text itself with `=`, type `\=`. Clearing an optional text field removes it; type `=""` for an empty text.
 - **Adding nodes:** right-click the graph, or drag a wire off a pin and let go, for the **add-node menu**: Blueprint's searchable menu, with the nodes grouped by category and sorted by name in each.
-  - **Flow Control:** If, While, For, For Each, Sequence, Switch, Spawn, Wait Until, Break, Continue, Return, Label, Go To, Reroute.
+  - **Flow Control:** If, While, For, For Each, Sequence, Switch, Spawn, Wait Until, Break, Continue, Return, Done, Label, Go To, Reroute.
   - **Variables:** **Local Bool**, **Local Int**, **Local Float**, **Local String**, **Local Entity**, **Local Text**, **Local Vector2**, **Local Vector3** and an **Array** of each (like **Local Int Array**), each declaring a new local (named `_newInt` and the like, not clashing with the graph's names) with a **Name** row and a **Value** row of its type; then **Persistent Local Bool** and so on, and an **Array** of each, each declaring a new persistent local (`persistent int _newInt`, section 4) with a **Name** row and a **Value** row (its `?=` first value); then **Set Global Bool**, **Set Global Int** and so on, and an **Array** of each, each setting a new global (named `newBool` and the like) with a **Name** row and a **To** row, each with a **Set Persistent Global** one after it (`persistent bool newBool = ...`); then Set, Add To, Subtract From, Multiply, Divide, Increment, Decrement. (Globals declared at the top, and script variables, are added in the Global Vars and Script Vars lists.) A node's variable rows know a local's type only where the local is visible: after its Local node, in that chain and the blocks inside it.
   - **Arrays:** Push, InsertAt, Pop, RemoveAt. Then a group per command category (commands without one are under **Commands**), and **This Script** for the script's own functions. Commands whose value must be used aren't offered.
   - A new node's **fields start empty**, and it doesn't compile until they're filled in (section 5): nothing runs with a made-up value. The only things filled in are names a node needs to read at all, chosen not to clash with any name in the graph: a For's Var (`_i`) and For Each's Variable (`_item`). Compile puts the error on the first empty field.

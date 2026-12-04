@@ -942,6 +942,7 @@ namespace BangoParserPrivate
 			case EBangoTokenKind::KwScriptVar: Stmt = ParseVarDecl(false, true); break;
 			case EBangoTokenKind::KwBreak:    Advance(); Stmt = MakeUnique<FBangoBreakStmt>(); break;
 			case EBangoTokenKind::KwContinue: Advance(); Stmt = MakeUnique<FBangoContinueStmt>(); break;
+			case EBangoTokenKind::KwDone:     Advance(); Stmt = MakeUnique<FBangoDoneStmt>(); break;
 			case EBangoTokenKind::KwReturn:   Stmt = ParseReturn(); break;
 			case EBangoTokenKind::KwLabel:    Stmt = ParseLabelOrGoto(true); break;
 			case EBangoTokenKind::KwGoto:     Stmt = ParseLabelOrGoto(false); break;
@@ -997,6 +998,7 @@ namespace BangoParserPrivate
 			{
 			case EBangoStmtKind::Break:
 			case EBangoStmtKind::Continue:
+			case EBangoStmtKind::Done:
 				SetTextSpan(*Stmt, SemicolonTok, SemicolonTok);
 				break;
 			case EBangoStmtKind::Return:

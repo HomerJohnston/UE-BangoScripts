@@ -1357,6 +1357,7 @@ namespace BangoGraphLayoutPrivate
 
 		case EBangoGraphNodeKind::Break:
 		case EBangoGraphNodeKind::Continue:
+		case EBangoGraphNodeKind::Done:
 		case EBangoGraphNodeKind::Sequence: // no text: its outputs are its blocks
 		case EBangoGraphNodeKind::Reroute:
 			return;

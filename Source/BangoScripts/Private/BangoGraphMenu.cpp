@@ -189,6 +189,8 @@ namespace Bango
 			.Description = TEXT("Skips the rest of this pass through the loop it's in.");
 		Menu.Add(Flow, EBangoGraphNodeKind::Return, FString(), TEXT("end exit"))
 			.Description = TEXT("Ends the script, or the function it's in.");
+		Menu.Add(Flow, EBangoGraphNodeKind::Done, FString(), TEXT("end stop finish block section"))
+			.Description = TEXT("Goes to the end of the block it's in: in the script itself that ends the script, in an If's block it carries on after the If, and in a loop it goes round again. A Then pin left unwired means the same.");
 		Menu.Add(Flow, EBangoGraphNodeKind::Label, FString(), TEXT("jump"))
 			.Description = TEXT("A named place that a Go To node can jump to.");
 		Menu.Add(Flow, EBangoGraphNodeKind::Goto, FString(), TEXT("jump label"))

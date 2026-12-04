@@ -379,6 +379,7 @@ namespace Bango
 		case EBangoGraphNodeKind::Break:    return TEXT("Break");
 		case EBangoGraphNodeKind::Continue: return TEXT("Continue");
 		case EBangoGraphNodeKind::Return:   return TEXT("Return");
+		case EBangoGraphNodeKind::Done:     return TEXT("Done");
 		case EBangoGraphNodeKind::Label:    return TEXT("Label");
 		case EBangoGraphNodeKind::Goto:     return TEXT("Go To");
 		case EBangoGraphNodeKind::Reroute:  return TEXT("Reroute");
@@ -566,6 +567,7 @@ namespace BangoGraphPrivate
 		case EBangoStmtKind::Break:    return EBangoGraphNodeKind::Break;
 		case EBangoStmtKind::Continue: return EBangoGraphNodeKind::Continue;
 		case EBangoStmtKind::Return:   return EBangoGraphNodeKind::Return;
+		case EBangoStmtKind::Done:     return EBangoGraphNodeKind::Done;
 		case EBangoStmtKind::Label:    return EBangoGraphNodeKind::Label;
 		case EBangoStmtKind::Goto:     return EBangoGraphNodeKind::Goto;
 		case EBangoStmtKind::Params:   return EBangoGraphNodeKind::Entry;
@@ -848,22 +850,58 @@ namespace BangoGraphPrivate
 		}
 
 		/** Builds Block[Start...] as a chain in Graph and returns the index of its first node (or INDEX_NONE). */
-		int32 BuildChain(int32 Graph, const FBangoBlock& Block, int32 Start, TArray<FTarget>* Targets)
+		/** A statement nothing after it is reached from (but a goto): goto, return, done, break, continue. */
+		static bool IsJumpAway(const FBangoStmt& Stmt)
+		{
+			return !Stmt.bDisabled && (Stmt.Kind == EBangoStmtKind::Goto || Stmt.Kind == EBangoStmtKind::Return || Stmt.Kind == EBangoStmtKind::Done
+				|| Stmt.Kind == EBangoStmtKind::Break || Stmt.Kind == EBangoStmtKind::Continue);
+		}
+
+		/**
+		 * The block's chain, from Start. Labelled sections: a `done;` without `//@` that's followed by a label (and not
+		 * after another jump away) has no node: it's what the writer adds for an unwired chain end. A label after one,
+		 * or after any other jump away, starts a chain of its own with nothing wired into it.
+		 */
+		int32 BuildChain(int32 Graph, const FBangoBlock& Block, int32 Start, TArray<FTarget>* Targets, int32 Owner = INDEX_NONE, int32 Branch = INDEX_NONE)
 		{
 			int32 First = INDEX_NONE;
 			int32 Previous = INDEX_NONE;
+			bool bChainEnded = false;
+			bool bInBlockChain = true; // false once a section starts
 			for (int32 i = Start; i < Block.Num(); ++i)
 			{
-				const int32 Node = BuildNode(Graph, *Block[i], Targets);
-				if (Previous == INDEX_NONE)
+				const FBangoStmt& Stmt = *Block[i];
+				const bool bLabelNext = i + 1 < Block.Num() && Block[i + 1]->Kind == EBangoStmtKind::Label;
+				if (Stmt.Kind == EBangoStmtKind::Done && !Stmt.bDisabled && !Stmt.Node.bHasMetadata && bLabelNext && (i == Start || !IsJumpAway(*Block[i - 1])))
 				{
-					First = Node;
+					bChainEnded = true;
+					continue;
 				}
-				else
+				if (bChainEnded && Stmt.Kind == EBangoStmtKind::Label)
+				{
+					Previous = INDEX_NONE; // a section: nothing leads into it
+					bInBlockChain = false;
+				}
+				bChainEnded = false;
+				const int32 Node = BuildNode(Graph, Stmt, Targets);
+				if (Previous == INDEX_NONE && !bInBlockChain)
+				{
+					FBangoGraphDocument::FSectionHome& Home = Doc.SectionHomes.AddDefaulted_GetRef();
+					Home.Graph = Graph;
+					Home.Label = Node;
+					Home.Owner = Owner;
+					Home.Branch = Branch;
+				}
+				if (Previous != INDEX_NONE)
 				{
 					GraphAt(Graph).Nodes[Previous].Next = Node;
 				}
+				else if (bInBlockChain && First == INDEX_NONE)
+				{
+					First = Node;
+				}
 				Previous = Node;
+				bChainEnded = IsJumpAway(Stmt) && bLabelNext;
 			}
 			return First;
 		}
@@ -922,24 +960,24 @@ namespace BangoGraphPrivate
 
 			if (const FBangoIfStmt* If = Stmt.As<FBangoIfStmt>())
 			{
-				const int32 TrueNode = BuildChain(Graph, If->Then, 0, Targets);
-				const int32 FalseNode = BuildChain(Graph, If->Else, 0, Targets);
+				const int32 TrueNode = BuildChain(Graph, If->Then, 0, Targets, Index, 0);
+				const int32 FalseNode = BuildChain(Graph, If->Else, 0, Targets, Index, 1);
 				GraphAt(Graph).Nodes[Index].Branches[0] = TrueNode;
 				GraphAt(Graph).Nodes[Index].Branches[1] = FalseNode;
 			}
 			else if (const FBangoWhileStmt* While = Stmt.As<FBangoWhileStmt>())
 			{
-				const int32 Body = BuildChain(Graph, While->Body, 0, Targets);
+				const int32 Body = BuildChain(Graph, While->Body, 0, Targets, Index, 0);
 				GraphAt(Graph).Nodes[Index].Branches[0] = Body;
 			}
 			else if (const FBangoForStmt* For = Stmt.As<FBangoForStmt>())
 			{
-				const int32 Body = BuildChain(Graph, For->Body, 0, Targets);
+				const int32 Body = BuildChain(Graph, For->Body, 0, Targets, Index, 0);
 				GraphAt(Graph).Nodes[Index].Branches[0] = Body;
 			}
 			else if (const FBangoForEachStmt* ForEach = Stmt.As<FBangoForEachStmt>())
 			{
-				const int32 Body = BuildChain(Graph, ForEach->Body, 0, Targets);
+				const int32 Body = BuildChain(Graph, ForEach->Body, 0, Targets, Index, 0);
 				GraphAt(Graph).Nodes[Index].Branches[0] = Body;
 			}
 			else if (const FBangoSequenceStmt* Sequence = Stmt.As<FBangoSequenceStmt>())
@@ -947,13 +985,13 @@ namespace BangoGraphPrivate
 				TArray<int32> Outputs;
 				for (const FBangoBlock& Block : Sequence->Blocks)
 				{
-					Outputs.Add(BuildChain(Graph, Block, 0, Targets));
+					Outputs.Add(BuildChain(Graph, Block, 0, Targets, Index, Outputs.Num()));
 				}
 				GraphAt(Graph).Nodes[Index].Branches = MoveTemp(Outputs);
 			}
 			else if (const FBangoSpawnStmt* Spawn = Stmt.As<FBangoSpawnStmt>())
 			{
-				const int32 Body = BuildChain(Graph, Spawn->Body, 0, Targets);
+				const int32 Body = BuildChain(Graph, Spawn->Body, 0, Targets, Index, 0);
 				GraphAt(Graph).Nodes[Index].Branches[0] = Body;
 			}
 			else if (const FBangoBlockCallStmt* BlockCall = Stmt.As<FBangoBlockCallStmt>())
@@ -1011,7 +1049,7 @@ namespace BangoGraphPrivate
 				}
 				else
 				{
-					const int32 Body = BuildChain(Graph, BlockCall->Body, 0, Targets);
+					const int32 Body = BuildChain(Graph, BlockCall->Body, 0, Targets, Index, 0);
 					GraphAt(Graph).Nodes[Index].Branches[0] = Body;
 				}
 			}
@@ -1019,7 +1057,7 @@ namespace BangoGraphPrivate
 			{
 				if (Wait->bHasTimeout)
 				{
-					const int32 Body = BuildChain(Graph, Wait->TimeoutBlock, 0, Targets);
+					const int32 Body = BuildChain(Graph, Wait->TimeoutBlock, 0, Targets, Index, 0);
 					GraphAt(Graph).Nodes[Index].Branches[0] = Body;
 				}
 			}
@@ -1032,9 +1070,9 @@ namespace BangoGraphPrivate
 					const int32 LineIndex = Case.Loc.Line - 1;
 					Values.Add(Lines.IsValidIndex(LineIndex) && Case.ValuesEnd > Case.ValuesBegin
 						? Lines[LineIndex].Mid(Case.ValuesBegin - 1, Case.ValuesEnd - Case.ValuesBegin) : FString());
-					Outputs.Add(BuildChain(Graph, Case.Body, 0, Targets));
+					Outputs.Add(BuildChain(Graph, Case.Body, 0, Targets, Index, Outputs.Num()));
 				}
-				Outputs.Add(Switch->bHasDefault ? BuildChain(Graph, Switch->Default, 0, Targets) : INDEX_NONE);
+				Outputs.Add(Switch->bHasDefault ? BuildChain(Graph, Switch->Default, 0, Targets, Index, Outputs.Num()) : INDEX_NONE);
 				GraphAt(Graph).Nodes[Index].Branches = MoveTemp(Outputs);
 				GraphAt(Graph).Nodes[Index].CaseValues = MoveTemp(Values);
 			}

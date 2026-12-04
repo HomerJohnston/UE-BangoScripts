@@ -132,6 +132,7 @@ namespace Bango
 			break;
 		case EBangoGraphNodeKind::Break:
 		case EBangoGraphNodeKind::Continue:
+		case EBangoGraphNodeKind::Done:
 		case EBangoGraphNodeKind::Sequence:
 		case EBangoGraphNodeKind::Reroute:
 			if (!Text.IsEmpty())

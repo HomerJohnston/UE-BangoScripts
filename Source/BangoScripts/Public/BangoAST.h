@@ -284,6 +284,7 @@ enum class EBangoStmtKind : uint8
 	Params,
 	Reroute,
 	WaitUntil,
+	Done,
 };
 
 struct FBangoStmt
@@ -578,6 +579,13 @@ struct FBangoContinueStmt : FBangoStmt
 {
 	static constexpr EBangoStmtKind StaticKind = EBangoStmtKind::Continue;
 	FBangoContinueStmt() : FBangoStmt(StaticKind) {}
+};
+
+/** `done;`: goes to the end of the block it's in (what an unwired chain end means in the graph). */
+struct FBangoDoneStmt : FBangoStmt
+{
+	static constexpr EBangoStmtKind StaticKind = EBangoStmtKind::Done;
+	FBangoDoneStmt() : FBangoStmt(StaticKind) {}
 };
 
 struct FBangoReturnStmt : FBangoStmt

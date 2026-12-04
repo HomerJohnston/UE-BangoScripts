@@ -225,6 +225,10 @@ static const TCHAR* const GBangoGraphRoundTripSources[] =
 {
 	// Commands with entries (spec section 7): a row per entry; disabled ones; jumps, conditions and flags; in a function.
 	TEXT("global bool hasKey;\n@john Prompt()\n{\n\t01 ID:000001 \"guy\" Say(\"Key\") -> key if (hasKey) <once>;\n\t/* 01 ID:000002 Say(\"Later\"); */\n\t// bye\n\t02 ID:000003 Say(\"Bye\") <showOnce>;\n\t03 ID:000004 Say(\"Nothing\") <fallback>;\n}\nLog(\"after\");\nlabel key;\n"),
+	// Labelled sections (spec section 6, Labelled sections): a hub, its choices' sections, and the hidden done; between them.
+	TEXT("label firstPrompt;\n@wally Prompts()\n{\n\t01 ID:000001 @wally Say(\"Ghosts?\") -> first_uhHuh;\n\t02 ID:000002 @wally Say(\"Bye.\") -> first_goodBye;\n}\ndone;\n\nlabel first_uhHuh;\n@wally Speech(1);\nsaidGhostBusting = true;\ngoto firstPrompt;\n\nlabel first_goodBye;\nsay_goodBye();\n"),
+	TEXT("Talk(\"start\");\nif (x)\n{\n\tgoto inner;\n\tdone;\n\tlabel inner;\n\tTalk(\"in\");\n}\ngoto outer;\nlabel outer;\nTalk(\"end\");\n"),
+	TEXT("done;\nlabel a;\nTalk(\"a\");\ngoto b;\nlabel b;\nTalk(\"b\");\ndone; //@9(0, 0)\nTalk(\"c\");\n"),
 	// Entries keyed by their text (no ID:), beside numbered ones.
 	TEXT("#TEXT_NAMESPACE \"Q\"\n@john Prompt()\n{\n\t01 @guy Say(TEXT(\"EWB702\", \"Hi.\")) -> key if (hasKey) <once>;\n\t/* 01 Say(TEXT(\"HAA564\", \"Later\")); */\n\t02 ID:000003 Say(\"Bye\") <showOnce>;\n\t03;\n}\nlabel key;\n"),
 	TEXT("Ask(2);\n\nfunction void Ask(int _n)\n{\n\tSpeech(0)\n\t{\n\t\t01 ID:000010 Say(_n) if (_n > 1 && Ready());\n\t}\n\tSpeech(0)\n\t{\n\t\tSay(1);\n\t}\n\tSpeech(0)\n\t{\n\t}\n}\n"),
@@ -400,6 +404,55 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 			OutFailures.Add(What);
 		}
 	};
+
+	// ---- Labelled sections and done ----
+	{
+		FBangoGraphDocument Doc;
+		FBangoCompileError Error;
+		const FString Source = TEXT("Talk(\"hub\");    //@1(0, 0)\ngoto B;    //@2(1, 0)\nlabel A;    //@3(0, 5)\nTalk(\"a\");    //@4(1, 5)\ndone;\nlabel B;    //@5(0, 2)\nTalk(\"b\");    //@6(1, 2)\n");
+		const bool bBuilt = Bango::BuildGraph(Source, TEXT("sections.bango"), Doc, Error);
+		Expect(bBuilt && Doc.Main.Nodes.Num() == 7, FString(TEXT("sections: a node per statement but the hidden done: ")) + Error.ToString());
+		if (bBuilt && Doc.Main.Nodes.Num() == 7)
+		{
+			Expect(Doc.Main.Nodes[2].Next == INDEX_NONE && Doc.Main.Nodes[4].Next == INDEX_NONE, TEXT("sections: a goto and a hidden done end their chains"));
+			Expect(Doc.Main.Nodes[3].Kind == EBangoGraphNodeKind::Label && Doc.Main.Nodes[3].Next == 4 && Doc.Main.Nodes[5].Next == 6, TEXT("sections: each label heads its own chain"));
+			Expect(Doc.SectionHomes.Num() == 2 && Bango::FindMovedSections(Doc).Num() == 0, TEXT("sections: two sections, in the main script, not moved"));
+			const TArray<int32> Ends = Bango::FindSectionChainEnds(Doc.Main);
+			Expect(Ends.Num() == 2 && Ends.Contains(4) && Ends.Contains(6), TEXT("sections: end caps on the sections' last nodes, not on the goto"));
+			FString Text;
+			FString WriteError;
+			Expect(Bango::WriteGraphText(Doc, Text, WriteError), FString(TEXT("sections: write: ")) + WriteError);
+			// Ordered by where they are (B is above A), with a done; between them but not after the goto or the last.
+			const int32 AtB = Text.Find(TEXT("label B;"));
+			const int32 AtA = Text.Find(TEXT("label A;"));
+			Expect(AtB > 0 && AtA > AtB && Text.Contains(TEXT("//@6(1, 2)\ndone;\n\nlabel A;")) && !Text.Contains(TEXT("//@2(1, 0)\ndone;"))
+				&& Text.EndsWith(TEXT("//@4(1, 5)\n")), FString(TEXT("sections: unexpected text:\n")) + Text);
+		}
+
+		// A section is written in the innermost block holding its gotos: here the if's, so it moves there.
+		FBangoGraphDocument Moved;
+		const bool bMovedBuilt = Bango::BuildGraph(TEXT("while (true)\n{\n\tif (y)\n\t{\n\t\tgoto Skip;\n\t}\n\tcontinue;\n\tlabel Skip;\n\tTalk(\"2\");\n}\n"), TEXT("moved.bango"), Moved, Error);
+		const TArray<FString> MovedLabels = bMovedBuilt ? Bango::FindMovedSections(Moved) : TArray<FString>();
+		Expect(MovedLabels.Num() == 1 && MovedLabels[0] == TEXT("Skip"), TEXT("sections: a section moved into the if's block is reported"));
+		FString MovedText;
+		FString MovedError;
+		Expect(bMovedBuilt && Bango::WriteGraphText(Moved, MovedText, MovedError) && MovedText.Contains(TEXT("\t\tgoto Skip;")) && MovedText.Contains(TEXT("\t\tlabel Skip;")),
+			FString(TEXT("sections: the section goes in the if's block:\n")) + MovedText);
+
+		// No gotos at all, and nothing wired from Script Start: done; first, then the sections.
+		FBangoGraphDocument Empty;
+		FBangoGraphNode& Entry = Empty.Main.Nodes.AddDefaulted_GetRef();
+		Entry.Kind = EBangoGraphNodeKind::Entry;
+		FBangoGraphNode& Label = Empty.Main.Nodes.AddDefaulted_GetRef();
+		Label.Kind = EBangoGraphNodeKind::Label;
+		Label.Text = TEXT("Lonely");
+		Label.NodeID = 1;
+		FString EmptyText;
+		FString EmptyError;
+		FBangoGraphWriteOptions Compact;
+		Compact.bCompact = true;
+		Expect(Bango::WriteGraphText(Empty, EmptyText, EmptyError, Compact) && EmptyText == TEXT("done;\n\nlabel Lonely;\n"), FString(TEXT("sections: unwired Script Start:\n")) + EmptyText);
+	}
 
 	// ---- waitUntil: a Wait Until node, holding its condition ----
 	{
@@ -1539,7 +1592,7 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 		const int32 Loop = Add(EBangoGraphNodeKind::While, TEXT("true"), 2);
 		const int32 Body = Add(EBangoGraphNodeKind::Break, TEXT(""), 3);
 		const int32 Ret = Add(EBangoGraphNodeKind::Return, TEXT(""), 4);
-		const int32 Loose = Add(EBangoGraphNodeKind::Label, TEXT("Loose"), 5);
+		const int32 Loose = Add(EBangoGraphNodeKind::Call, TEXT("Wander(123)"), 5); // (a label would start a section)
 		Doc.Main.Nodes[0].Next = A;
 		Doc.Main.Nodes[A].Next = Loop;
 		Doc.Main.Nodes[Loop].Branches[0] = Body;
@@ -1560,7 +1613,7 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 			TEXT("\n")
 			TEXT("return;             //@4(4, 0)\n")
 			TEXT("\n")
-			TEXT("//~ label Loose;    //@5(5, 0)\n");
+			TEXT("//~ Wander(123);    //@5(5, 0)\n");
 		Expect(Text.Equals(Expected, ESearchCase::CaseSensitive), FString(TEXT("editor graph: unexpected text:\n")) + Text);
 
 		// A disconnected chain keeps its nodes together: the line between them is a bare //~, not a blank line

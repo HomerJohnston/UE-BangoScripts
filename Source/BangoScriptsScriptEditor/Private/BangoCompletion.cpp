@@ -228,6 +228,7 @@ void FBangoCompletion::GetKeywordItems(TArray<FBangoCompletionItem>& OutItems, b
 		{ TEXT("case"),     TEXT("flow"),        TEXT("In a switch: case 1, 2: { ... }."), false },
 		{ TEXT("default"),  TEXT("flow"),        TEXT("In a switch, last: default: { ... } runs when no case matches. Last in a block command's entries: default: { ... } passes when no other entry does."), false },
 		{ TEXT("break"),    TEXT("jump"),        TEXT("Leaves the loop it's in."), false },
+		{ TEXT("done"),     TEXT("jump"),        TEXT("Goes to the end of the block it's in."), false },
 		{ TEXT("continue"), TEXT("jump"),        TEXT("Skips the rest of this pass through the loop it's in."), false },
 		{ TEXT("return"),   TEXT("jump"),        TEXT("Ends the script, or the function it's in (with its result, if it has one)."), false },
 		{ TEXT("label"),    TEXT("jump"),        TEXT("label Name; marks a place that goto can jump to."), false },

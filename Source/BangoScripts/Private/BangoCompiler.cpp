@@ -347,6 +347,8 @@ namespace BangoCompilerPrivate
 		const FBangoFunction* FnAst = nullptr;
 		TArray<FScope> Scopes;
 		TArray<FLoop> Loops;
+		/** Per statement block being compiled (innermost last): its `done;` jumps, patched to the block's end. */
+		TArray<TArray<int32>> DoneJumps;
 		TArray<int32> BlockParents;
 		/** The blocks (BlockParents indexes) that are spawn blocks: a goto can't jump out of one, or into one. */
 		TArray<int32> SpawnBlockIds;
@@ -1293,12 +1295,9 @@ namespace BangoCompilerPrivate
 				}
 			}
 
-			for (const FBangoStmtPtr& Stmt : Body)
+			if (!CompileStatements(Body))
 			{
-				if (!CompileStmt(*Stmt))
-				{
-					return false;
-				}
+				return false;
 			}
 
 			CurrentStmt = nullptr;
@@ -1827,6 +1826,18 @@ namespace BangoCompilerPrivate
 		bool CompileBlock(const FBangoBlock& Block)
 		{
 			PushScope();
+			if (!CompileStatements(Block))
+			{
+				return false;
+			}
+			PopScope();
+			return true;
+		}
+
+		/** A block's statements, then its `done;` jumps patched to here (its end). */
+		bool CompileStatements(const FBangoBlock& Block)
+		{
+			DoneJumps.AddDefaulted();
 			for (const FBangoStmtPtr& Stmt : Block)
 			{
 				if (!CompileStmt(*Stmt))
@@ -1834,7 +1845,11 @@ namespace BangoCompilerPrivate
 					return false;
 				}
 			}
-			PopScope();
+			const TArray<int32> Jumps = DoneJumps.Pop();
+			for (const int32 Jump : Jumps)
+			{
+				PatchJump(Jump, Here());
+			}
 			return true;
 		}
 
@@ -1959,6 +1974,10 @@ namespace BangoCompilerPrivate
 			case EBangoStmtKind::Break:
 			case EBangoStmtKind::Continue: return CompileBreakContinue(Stmt);
 			case EBangoStmtKind::Return:   return CompileReturn(*Stmt.As<FBangoReturnStmt>());
+			case EBangoStmtKind::Done:
+				// To the end of the block it's in: it never leaves the block, so nothing needs closing.
+				DoneJumps.Last().Add(Emit(EBangoOp::Jump));
+				return true;
 			case EBangoStmtKind::WaitUntil: return CompileWaitUntil(*Stmt.As<FBangoWaitUntilStmt>());
 			case EBangoStmtKind::Label:    return CompileLabel(*Stmt.As<FBangoLabelStmt>());
 			case EBangoStmtKind::Goto:     return CompileGoto(*Stmt.As<FBangoGotoStmt>());

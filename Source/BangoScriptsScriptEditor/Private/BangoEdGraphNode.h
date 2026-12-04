@@ -232,6 +232,12 @@ public:
 	/** How the node is shown: title and fields (see BangoGraphLayout.h). Rebuilt whenever Text changes. */
 	FBangoNodeLayout Layout;
 
+	/**
+	 * Its unwired Then ends a chain in a block with labelled sections (Bango::FindSectionChainEnds): its pin gets an end
+	 * cap. Set by the script editor's poll; not saved.
+	 */
+	bool bSectionChainEnd = false;
+
 	/** Commands and this script's functions, for layouts. Shared by all nodes of the open script. */
 	TSharedPtr<const FBangoNodeLayoutContext> LayoutContext;
 

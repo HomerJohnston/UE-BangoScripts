@@ -2625,6 +2625,7 @@ FLinearColor UBangoEdGraphNode::GetNodeTitleColor() const
 	case EBangoGraphNodeKind::Goto:     return FLinearColor(0.45f, 0.20f, 0.60f);
 	case EBangoGraphNodeKind::Break:
 	case EBangoGraphNodeKind::Continue:
+	case EBangoGraphNodeKind::Done:
 	case EBangoGraphNodeKind::Return:   return FLinearColor(0.55f, 0.35f, 0.10f);
 	default: break;
 	}
