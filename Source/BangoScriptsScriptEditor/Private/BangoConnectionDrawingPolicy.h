@@ -18,6 +18,8 @@ public:
 
 	virtual void DetermineWiringStyle(UEdGraphPin* OutputPin, UEdGraphPin* InputPin, /*inout*/ FConnectionParams& Params) override;
 	virtual void DrawConnection(int32 LayerId, const FVector2f& Start, const FVector2f& End, const FConnectionParams& Params) override;
+	/** The wires, then the goto lines (DrawGotoLines). */
+	virtual void Draw(TMap<TSharedRef<SWidget>, FArrangedWidget>& InPinGeometries, FArrangedChildren& ArrangedNodes) override;
 
 	/**
 	 * Whether a wire from OutputPin is a Then wire (the script's main line, and a plain node's one output) rather than a
@@ -49,6 +51,23 @@ public:
 	 * and all of a piece at a pin.
 	 */
 	void DrawWirePath(int32 LayerId, const TArray<FVector2f>& Points, float Radius, float Thickness, const FLinearColor& Color);
+
+	/** Draws the path through Points as dashes Dash long with Gap between them (panel units), sharp at its corners. */
+	void DrawDashedPath(int32 LayerId, const TArray<FVector2f>& Points, float Dash, float Gap, float Thickness, const FLinearColor& Color);
+
+	/**
+	 * A faint dashed line from each enabled Go To node to each enabled Label node with its name, behind the nodes
+	 * (UBangoEditorSettings: Goto Lines). As a curve (bGotoLinesAsCurves): from the goto's Then pin to the label's
+	 * input pin, shaped as Blueprint's wires are (ComputeSplineTangent). Otherwise from the goto's right side to the
+	 * label's left, halfway down each, shaped as a Bango wire is (MakeWirePath).
+	 */
+	void DrawGotoLines(FArrangedChildren& ArrangedNodes);
+
+	/** Where Pin is drawn (as the wires' ends are: its right side's middle for an output, its left's for an input). */
+	bool GetPinPoint(const UEdGraphPin* Pin, FVector2f& OutPoint) const;
+
+	/** Points along the curve Slate draws for a spline from Start to End with those tangents, Start and End included. */
+	static void MakeSplinePoints(const FVector2f& Start, const FVector2f& StartTangent, const FVector2f& End, const FVector2f& EndTangent, TArray<FVector2f>& OutPoints);
 
 private:
 	/** Pin's place among its node's visible pins on its side (by where they're drawn, top first), and how many. */

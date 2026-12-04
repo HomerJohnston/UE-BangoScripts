@@ -8,6 +8,7 @@
 #include "EdGraph/EdGraphPin.h"
 #include "GraphEditorSettings.h"
 #include "Rendering/DrawElements.h"
+#include "SGraphNode.h"
 #include "SGraphPin.h"
 
 namespace BangoConnectionDrawingPolicyPrivate
@@ -277,6 +278,161 @@ void FBangoConnectionDrawingPolicy::DrawWirePath(int32 LayerId, const TArray<FVe
 	if (Last > 0)
 	{
 		DrawLine(From, Points[Last]);
+	}
+}
+
+void FBangoConnectionDrawingPolicy::DrawDashedPath(int32 LayerId, const TArray<FVector2f>& Points, float Dash, float Gap, float Thickness, const FLinearColor& Color)
+{
+	const float Period = Dash + Gap;
+	if (Dash <= 0.0f || Period <= 0.0f)
+	{
+		return;
+	}
+	// The dashes run on round the corners: dash K covers [K * Period, K * Period + Dash] of the whole path, and each
+	// piece draws the parts of the dashes that fall on it. Counting dashes (not stepping by distance) always ends,
+	// however the floats round; MaxDashes keeps a long line zoomed far out cheap.
+	constexpr int32 MaxDashes = 2048;
+	float Along = 0.0f;
+	int32 Drawn = 0;
+	for (int32 i = 0; i + 1 < Points.Num() && Drawn < MaxDashes; ++i)
+	{
+		const FVector2f Piece = Points[i + 1] - Points[i];
+		const float Length = Piece.Size();
+		if (Length <= KINDA_SMALL_NUMBER)
+		{
+			continue;
+		}
+		const FVector2f Direction = Piece / Length;
+		const int32 FirstDash = FMath::FloorToInt32(Along / Period);
+		const int32 LastDash = FMath::FloorToInt32((Along + Length) / Period);
+		for (int32 K = FirstDash; K <= LastDash && Drawn < MaxDashes; ++K)
+		{
+			const float DashStart = FMath::Max((float)K * Period - Along, 0.0f);
+			const float DashEnd = FMath::Min((float)K * Period + Dash - Along, Length);
+			if (DashEnd > DashStart)
+			{
+				const FVector2f From = Points[i] + Direction * DashStart;
+				const FVector2f To = Points[i] + Direction * DashEnd;
+				FSlateDrawElement::MakeDrawSpaceSpline(DrawElementsList, LayerId, From, To - From, To, To - From, Thickness, ESlateDrawEffect::None, Color);
+				++Drawn;
+			}
+		}
+		Along += Length;
+	}
+}
+
+bool FBangoConnectionDrawingPolicy::GetPinPoint(const UEdGraphPin* Pin, FVector2f& OutPoint) const
+{
+	const TSharedPtr<SGraphPin>* Widget = Pin ? PinToPinWidgetMap.Find(const_cast<UEdGraphPin*>(Pin)) : nullptr;
+	if (!Widget || !Widget->IsValid() || !(*Widget)->GetVisibility().IsVisible() || !PinGeometries)
+	{
+		return false;
+	}
+	const FArrangedWidget* Arranged = PinGeometries->Find(StaticCastSharedRef<SWidget>(Widget->ToSharedRef()));
+	if (!Arranged)
+	{
+		return false;
+	}
+	const FVector2f Position(Arranged->Geometry.GetAbsolutePosition());
+	const FVector2f Size(Arranged->Geometry.GetAbsoluteSize());
+	OutPoint = FVector2f(Pin->Direction == EGPD_Output ? Position.X + Size.X : Position.X, Position.Y + Size.Y * 0.5f);
+	return true;
+}
+
+void FBangoConnectionDrawingPolicy::MakeSplinePoints(const FVector2f& Start, const FVector2f& StartTangent, const FVector2f& End, const FVector2f& EndTangent, TArray<FVector2f>& OutPoints)
+{
+	// Slate draws a spline as the cubic Bezier through these control points.
+	const FVector2f P0 = Start;
+	const FVector2f P1 = Start + StartTangent / 3.0f;
+	const FVector2f P2 = End - EndTangent / 3.0f;
+	const FVector2f P3 = End;
+	// Enough pieces that it looks curved: about one per 8 units of its control polygon, 8 to 64.
+	const float Rough = (P1 - P0).Size() + (P2 - P1).Size() + (P3 - P2).Size();
+	const int32 Pieces = FMath::Clamp(FMath::CeilToInt32(Rough / 8.0f), 8, 64);
+	OutPoints.Reset(Pieces + 1);
+	for (int32 i = 0; i <= Pieces; ++i)
+	{
+		const float T = (float)i / (float)Pieces;
+		const float U = 1.0f - T;
+		OutPoints.Add(P0 * (U * U * U) + P1 * (3.0f * U * U * T) + P2 * (3.0f * U * T * T) + P3 * (T * T * T));
+	}
+}
+
+void FBangoConnectionDrawingPolicy::Draw(TMap<TSharedRef<SWidget>, FArrangedWidget>& InPinGeometries, FArrangedChildren& ArrangedNodes)
+{
+	FConnectionDrawingPolicy::Draw(InPinGeometries, ArrangedNodes);
+	DrawGotoLines(ArrangedNodes);
+}
+
+void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNodes)
+{
+	const UBangoEditorSettings* Wires = GetDefault<UBangoEditorSettings>();
+	if (!Wires->bDrawGotoLines)
+	{
+		return;
+	}
+	// Where each label and goto is: its name, and its box on screen.
+	struct FPlaced
+	{
+		FString Name;
+		FVector2f Position;
+		FVector2f Size;
+		const UBangoEdGraphNode* Node = nullptr;
+	};
+	TArray<FPlaced> Labels;
+	TArray<FPlaced> Gotos;
+	for (int32 i = 0; i < ArrangedNodes.Num(); ++i)
+	{
+		const FArrangedWidget& Arranged = ArrangedNodes[i];
+		const TSharedRef<SGraphNode> Widget = StaticCastSharedRef<SGraphNode>(Arranged.Widget);
+		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Widget->GetNodeObj());
+		if (!Node || Node->IsDisabledNode())
+		{
+			continue;
+		}
+		const bool bLabel = Node->GetKind() == EBangoGraphNodeKind::Label;
+		if (!bLabel && Node->GetKind() != EBangoGraphNodeKind::Goto)
+		{
+			continue;
+		}
+		FPlaced& Placed = (bLabel ? Labels : Gotos).AddDefaulted_GetRef();
+		Placed.Name = Node->Text.TrimStartAndEnd();
+		Placed.Position = FVector2f(Arranged.Geometry.GetAbsolutePosition());
+		Placed.Size = FVector2f(Arranged.Geometry.GetAbsoluteSize());
+		Placed.Node = Node;
+	}
+
+	const float Kink = Wires->KinkDistance * ZoomFactor;
+	TArray<FVector2f> Points;
+	for (const FPlaced& Goto : Gotos)
+	{
+		if (Goto.Name.IsEmpty())
+		{
+			continue;
+		}
+		FVector2f Start(Goto.Position.X + Goto.Size.X, Goto.Position.Y + Goto.Size.Y * 0.5f);
+		const bool bGotoPin = Wires->bGotoLinesAsCurves && GetPinPoint(Goto.Node->GetNextPin(), Start);
+		for (const FPlaced& Label : Labels)
+		{
+			if (Label.Name != Goto.Name)
+			{
+				continue;
+			}
+			FVector2f End(Label.Position.X, Label.Position.Y + Label.Size.Y * 0.5f);
+			if (Wires->bGotoLinesAsCurves)
+			{
+				// Pin to pin where they're drawn (else the node's side), curved as Blueprint's wires are.
+				GetPinPoint(Label.Node->GetInputPin(), End);
+				const FVector2f From = bGotoPin ? Start : FVector2f(Goto.Position.X + Goto.Size.X, Goto.Position.Y + Goto.Size.Y * 0.5f);
+				const FVector2f Tangent = ComputeSplineTangent(From, End);
+				MakeSplinePoints(From, Tangent, End, Tangent, Points);
+			}
+			else
+			{
+				MakeWirePath(Start, End, Kink, Kink, Wires->BackWireDrop * ZoomFactor, Points);
+			}
+			DrawDashedPath(WireLayerID, Points, Wires->GotoLineDash * ZoomFactor, Wires->GotoLineGap * ZoomFactor, Wires->GotoLineThickness, Wires->GotoLineColor);
+		}
 	}
 }
 

@@ -82,4 +82,32 @@ public:
 	/** How thick a wire from any other output is. */
 	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.5", ClampMax = "8.0"))
 	float BranchWireThickness = 1.0f;
+
+	/**
+	 * Draw a faint dashed line from each Go To node to the Label nodes it jumps to (in the same graph), shaped as the
+	 * wires are. Only a guide: it isn't a wire, and can't be clicked or cut.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (DisplayName = "Draw Goto Lines"))
+	bool bDrawGotoLines = true;
+
+	/**
+	 * Draw the goto lines as curves, as Blueprint's wires are, from the goto's Then pin to the label's input pin.
+	 * Off: shaped as Bango's wires are (straight lines with kinks), from the goto's side to the label's.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines"))
+	bool bGotoLinesAsCurves = true;
+
+	/** The goto lines' colour; its alpha is how faint they are. */
+	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines"))
+	FLinearColor GotoLineColor = FLinearColor(1.0f, 1.0f, 1.0f, 0.25f);
+
+	/** How thick a goto line is. */
+	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines", ClampMin = "0.5", ClampMax = "8.0"))
+	float GotoLineThickness = 1.0f;
+
+	/** How long each dash of a goto line is, and the gap after it, in graph units. */
+	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines", ClampMin = "1.0", ClampMax = "64.0"))
+	float GotoLineDash = 6.0f;
+	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines", ClampMin = "1.0", ClampMax = "64.0"))
+	float GotoLineGap = 5.0f;
 };
