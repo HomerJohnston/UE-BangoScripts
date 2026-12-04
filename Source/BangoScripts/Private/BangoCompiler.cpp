@@ -2367,6 +2367,10 @@ namespace BangoCompilerPrivate
 			if (bEntries)
 			{
 				Info.EntryCount = 0;
+				for (const FBangoEntryFlagInfo& Flag : Signature->EntryFlags)
+				{
+					Info.EntryFlagNames.Add(Flag.Name);
+				}
 				for (const FBangoEntry& Entry : BlockCall.Entries)
 				{
 					if (Entry.bDisabled)
@@ -2393,8 +2397,15 @@ namespace BangoCompilerPrivate
 						}
 					}
 					Info.EntryKeys.Add(EntryKey);
-					Info.EntryStatic.Add((Entry.bOnce ? Bango::EntryOnce : 0) | (Entry.bShowOnce ? Bango::EntryShowOnce : 0) | (Entry.bFallback ? Bango::EntryFallback : 0)
+					Info.EntryStatic.Add((Entry.bOnce ? Bango::EntryOnce : 0) | (Entry.bFallback ? Bango::EntryFallback : 0)
 						| (EntryCallExpr && EntryCallExpr->Target ? Bango::EntryHasTarget : 0));
+					// Its block command's own flags (checked in CheckEntries): bit i for EntryFlags[i].
+					uint32 CustomFlags = 0;
+					for (int32 Bit = 0; Bit < Signature->EntryFlags.Num(); ++Bit)
+					{
+						CustomFlags |= Entry.Flags.Contains(Signature->EntryFlags[Bit].Name) ? (1u << Bit) : 0u;
+					}
+					Info.EntryCustomFlags.Add(CustomFlags);
 					if (Signature->bReadsEntryArgs)
 					{
 						Info.EntryArgFirst.Add(-1);
@@ -2453,6 +2464,32 @@ namespace BangoCompilerPrivate
 					if (Stmt->Kind != EBangoStmtKind::Reroute)
 					{
 						return Fail(Stmt->Loc, FString::Printf(TEXT("The block of '%s' holds entries only, one per line: a slot number, the entry's ID, and one command, like '01 ID:000056 guybrush Say(\"Hi.\");'."), *Signature.Name));
+					}
+				}
+			}
+			// Its flags: <once> and <fallback>, and the ones the command declares (EntryFlag), each without those it excludes.
+			for (const FBangoEntry& Entry : BlockCall.Entries)
+			{
+				for (int32 Index = 0; Index < Entry.Flags.Num(); ++Index)
+				{
+					const FString& Name = Entry.Flags[Index];
+					const FBangoEntryFlagInfo* FlagInfo = Signature.EntryFlags.FindByPredicate([&Name](const FBangoEntryFlagInfo& Each) { return Each.Name == Name; });
+					if (!FlagInfo)
+					{
+						FString Known = TEXT("once, fallback");
+						for (const FBangoEntryFlagInfo& Each : Signature.EntryFlags)
+						{
+							Known += TEXT(", ") + Each.Name;
+						}
+						return Fail(Entry.FlagLocs[Index], FString::Printf(TEXT("'%s' isn't a flag of '%s' entries. Its entries' flags are %s."), *Name, *Signature.Name, *Known));
+					}
+					for (const FString& Excluded : FlagInfo->Excludes)
+					{
+						const bool bHas = Excluded == TEXT("once") ? Entry.bOnce : Excluded == TEXT("fallback") ? Entry.bFallback : Entry.Flags.Contains(Excluded);
+						if (bHas)
+						{
+							return Fail(Entry.FlagLocs[Index], FString::Printf(TEXT("An entry of '%s' can't be both <%s> and <%s>: keep one of them."), *Signature.Name, *Name, *Excluded));
+						}
 					}
 				}
 			}

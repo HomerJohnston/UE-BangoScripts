@@ -538,6 +538,18 @@ FBangoCommandSignature& FBangoCommandSignature::EntryIdFromTextKey(const FString
 	return *this;
 }
 
+FBangoCommandSignature& FBangoCommandSignature::EntryFlag(const FString& FlagName, const FText& Label, const FText& ToolTip, FName IconStyle, FName IconBrush, const TArray<FString>& Excludes)
+{
+	FBangoEntryFlagInfo& Flag = EntryFlags.AddDefaulted_GetRef();
+	Flag.Name = FlagName;
+	Flag.Label = Label;
+	Flag.ToolTip = ToolTip;
+	Flag.IconStyle = IconStyle;
+	Flag.IconBrush = IconBrush;
+	Flag.Excludes = Excludes;
+	return *this;
+}
+
 bool FBangoCommandCall::IsFallbackSlot(int32 Slot) const
 {
 	for (int32 Index = 0; Index < EntrySlotIndex.Num(); ++Index)
@@ -684,6 +696,42 @@ bool FBangoCommandTable::Add(const FBangoCommand& Command, FString& OutError)
 		{
 			OutError = FString::Printf(TEXT("'%s' takes its entries' IDs from a text key (EntryIdFromTextKey), so it's an entry's command, which can't take a block."), *Name);
 			return false;
+		}
+	}
+	const TArray<FBangoEntryFlagInfo>& EntryFlags = Command.Signature.EntryFlags;
+	if (EntryFlags.Num() > 0 && !Command.Signature.bEntries)
+	{
+		OutError = FString::Printf(TEXT("'%s' declares entry flags (EntryFlag), but doesn't take entries (Entries)."), *Name);
+		return false;
+	}
+	if (EntryFlags.Num() > 32)
+	{
+		OutError = FString::Printf(TEXT("'%s' declares %d entry flags (EntryFlag); at most 32."), *Name, EntryFlags.Num());
+		return false;
+	}
+	for (int32 Index = 0; Index < EntryFlags.Num(); ++Index)
+	{
+		const FBangoEntryFlagInfo& Flag = EntryFlags[Index];
+		if (!Bango::IsValidIdentifier(Flag.Name) || Flag.Name == TEXT("once") || Flag.Name == TEXT("fallback"))
+		{
+			OutError = FString::Printf(TEXT("'%s' declares the entry flag '%s' (EntryFlag): a flag's name is letters, digits and '_', and once and fallback are every entry's already."), *Name, *Flag.Name);
+			return false;
+		}
+		for (int32 Before = 0; Before < Index; ++Before)
+		{
+			if (EntryFlags[Before].Name == Flag.Name)
+			{
+				OutError = FString::Printf(TEXT("'%s' declares the entry flag '%s' twice (EntryFlag)."), *Name, *Flag.Name);
+				return false;
+			}
+		}
+		for (const FString& Excluded : Flag.Excludes)
+		{
+			if (Excluded != TEXT("once") && Excluded != TEXT("fallback") && !EntryFlags.ContainsByPredicate([&Excluded](const FBangoEntryFlagInfo& Other) { return Other.Name == Excluded; }))
+			{
+				OutError = FString::Printf(TEXT("'%s': its entry flag '%s' excludes '%s', which isn't once, fallback or one of its flags (EntryFlag)."), *Name, *Flag.Name, *Excluded);
+				return false;
+			}
 		}
 	}
 	if (Command.EntryEnded && !Command.Signature.bEntries)

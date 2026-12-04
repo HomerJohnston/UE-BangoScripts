@@ -7,6 +7,7 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
+#include "Styling/SlateStyleRegistry.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
 #include "Widgets/Input/SEditableText.h"
@@ -62,17 +63,14 @@ namespace BangoSlotEntryRowsPrivate
 	}
 
 	/**
-	 * A flag's toggle: its icon (FBangoEditorStyle::GetEntryFlagIcon), bright when it's on and dim when it's off (its
-	 * word if there's no icon), its name in its tooltip; on or off, as one undoable change each.
+	 * A flag's toggle: its icon, bright when it's on and dim when it's off (its word if there's no icon), its name in
+	 * its tooltip; Set turns it on or off, as one undoable change.
 	 */
-	static TSharedRef<SWidget> MakeFlagToggle(const FBangoNodeDecoratorContext& Context, int32 Entry, uint8 Flag, const FText& Label, const FText& ToolTip)
+	static TSharedRef<SWidget> MakeToggle(bool bOn, const FSlateBrush* Icon, const FText& Label, const FText& ToolTip, TFunction<bool(bool, FString&)> Set)
 	{
-		const bool bOn = Context.EntryFlags.IsValidIndex(Entry) && (Context.EntryFlags[Entry] & Flag) != 0;
-		const FSlateBrush* Icon = FBangoEditorStyle::GetEntryFlagIcon(Flag);
 		const TSharedRef<SWidget> Face = Icon
 			? StaticCastSharedRef<SWidget>(SNew(SImage).Image(Icon).ColorAndOpacity(FLinearColor(1.0f, 1.0f, 1.0f, bOn ? 1.0f : 0.3f)))
 			: StaticCastSharedRef<SWidget>(SNew(STextBlock).Text(Label).Font(SmallFont()));
-		const TFunction<bool(int32, uint8, bool, FString&)> SetFlag = Context.SetEntryFlag;
 		return SNew(SBox)
 			.Padding(FMargin(1.0f, 0.0f))
 			.WidthOverride(24)
@@ -82,10 +80,10 @@ namespace BangoSlotEntryRowsPrivate
 				.IsChecked(bOn ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
 				.ToolTipText(FText::Format(LOCTEXT("FlagTip", "{0} ({1})\n{2}"), Label, bOn ? LOCTEXT("FlagOn", "on") : LOCTEXT("FlagOff", "off"), ToolTip))
 				.Padding(2)
-				.OnCheckStateChanged_Lambda([SetFlag, Entry, Flag](ECheckBoxState State)
+				.OnCheckStateChanged_Lambda([Set](ECheckBoxState State)
 				{
 					FString Error;
-					if (SetFlag && !SetFlag(Entry, Flag, State == ECheckBoxState::Checked, Error))
+					if (Set && !Set(State == ECheckBoxState::Checked, Error))
 					{
 						Notify(Error);
 					}
@@ -94,6 +92,37 @@ namespace BangoSlotEntryRowsPrivate
 					Face
 				]
 			];
+	}
+
+	/** The toggle for <once> or <fallback> (Bango::GraphEntryOnce, GraphEntryFallback), with BangoScripts' icon. */
+	static TSharedRef<SWidget> MakeFlagToggle(const FBangoNodeDecoratorContext& Context, int32 Entry, uint8 Flag, const FText& Label, const FText& ToolTip)
+	{
+		const bool bOn = Context.EntryFlags.IsValidIndex(Entry) && (Context.EntryFlags[Entry] & Flag) != 0;
+		const TFunction<bool(int32, uint8, bool, FString&)> SetFlag = Context.SetEntryFlag;
+		return MakeToggle(bOn, FBangoEditorStyle::GetEntryFlagIcon(Flag), Label, ToolTip, [SetFlag, Entry, Flag](bool bOnNow, FString& OutError)
+		{
+			return SetFlag ? SetFlag(Entry, Flag, bOnNow, OutError) : true;
+		});
+	}
+
+	/** The toggle for a flag of the command's own (FBangoCommandSignature::EntryFlag), with the icon it names. */
+	static TSharedRef<SWidget> MakeCustomFlagToggle(const FBangoNodeDecoratorContext& Context, int32 Entry, const FBangoEntryFlagInfo& Info)
+	{
+		TArray<FString> Names;
+		if (Context.EntryCustomFlags.IsValidIndex(Entry))
+		{
+			Context.EntryCustomFlags[Entry].ParseIntoArray(Names, TEXT(" "));
+		}
+		const ISlateStyle* Style = Info.IconStyle.IsNone() ? nullptr : FSlateStyleRegistry::FindSlateStyle(Info.IconStyle);
+		const FSlateBrush* Icon = Style && !Info.IconBrush.IsNone() ? Style->GetOptionalBrush(Info.IconBrush, nullptr, nullptr) : nullptr;
+		const FText Label = Info.Label.IsEmpty() ? FText::FromString(Info.Name) : Info.Label;
+		const FText ToolTip = Info.ToolTip.IsEmpty() ? FText::FromString(FString::Printf(TEXT("<%s>"), *Info.Name)) : Info.ToolTip;
+		const TFunction<bool(int32, const FString&, bool, FString&)> SetFlag = Context.SetEntryCustomFlag;
+		const FString Name = Info.Name;
+		return MakeToggle(Names.Contains(Info.Name), Icon, Label, ToolTip, [SetFlag, Entry, Name](bool bOnNow, FString& OutError)
+		{
+			return SetFlag ? SetFlag(Entry, Name, bOnNow, OutError) : true;
+		});
 	}
 }
 
@@ -252,19 +281,23 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 				]
 			];
 
-		const TSharedRef<SWidget> Flags = SNew(SHorizontalBox)
+		// Once, then the command's own flags, then fallback (as they're written).
+		const TSharedRef<SHorizontalBox> Flags = SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
 			[
 				MakeFlagToggle(Context, Entry, Bango::GraphEntryOnce, LOCTEXT("Once", "Once"), LOCTEXT("OnceTip", "<once>: used up when it runs (from the block's next opening)."))
-			]
-			+ SHorizontalBox::Slot().AutoWidth()
-			[
-				MakeFlagToggle(Context, Entry, Bango::GraphEntryShowOnce, LOCTEXT("ShowOnce", "Show once"), LOCTEXT("ShowOnceTip", "<showOnce>: used up when it's shown (or runs)."))
-			]
-			+ SHorizontalBox::Slot().AutoWidth()
-			[
-				MakeFlagToggle(Context, Entry, Bango::GraphEntryFallback, LOCTEXT("Fallback", "Fallback"), LOCTEXT("FallbackTip", "<fallback>: only when no other entry can be offered. Fallbacks go in the last slot."))
 			];
+		for (const FBangoEntryFlagInfo& Info : Context.EntryFlagInfos)
+		{
+			Flags->AddSlot().AutoWidth()
+			[
+				MakeCustomFlagToggle(Context, Entry, Info)
+			];
+		}
+		Flags->AddSlot().AutoWidth()
+		[
+			MakeFlagToggle(Context, Entry, Bango::GraphEntryFallback, LOCTEXT("Fallback", "Fallback"), LOCTEXT("FallbackTip", "<fallback>: only when no other entry can be offered. Fallbacks go in the last slot."))
+		];
 
 		// The entry's pin: placed here only when its command is drawn as nodes (else it's hidden: nothing's wired to it).
 		const TSharedRef<SWidget> Pin = !bInRow && Context.MakePinWidget ? Context.MakePinWidget(Bango::NodePins::Entry(Entry)) : SNullWidget::NullWidget;

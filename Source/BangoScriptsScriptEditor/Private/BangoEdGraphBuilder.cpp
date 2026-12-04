@@ -103,6 +103,7 @@ namespace BangoScriptEditor
 				Node->EntryIds = Source.EntryIds;
 				Node->EntryGotos = Source.EntryGotos;
 				Node->EntryFlags = Source.EntryFlags;
+				Node->EntryCustomFlags = Source.EntryCustomFlags;
 				Node->SyncEntryData();
 				Node->EntryRows.SetNum(Node->CaseValues.Num());
 				if (const FBangoFoldedNode* FoldedNode = Folded.FindByPredicate([&Source](const FBangoFoldedNode& Each) { return Each.NodeID == Source.NodeID; }))
@@ -379,6 +380,7 @@ namespace BangoScriptEditor
 					Out.EntryIds = Node->EntryIds;
 					Out.EntryGotos = Node->EntryGotos;
 					Out.EntryFlags = Node->EntryFlags;
+					Out.EntryCustomFlags = Node->EntryCustomFlags;
 					Out.EntrySlots.SetNum(FMath::Min(Out.EntrySlots.Num(), Count));
 					Out.EntryIds.SetNum(FMath::Min(Out.EntryIds.Num(), Count));
 					while (Out.EntrySlots.Num() < Count)
@@ -393,6 +395,7 @@ namespace BangoScriptEditor
 					}
 					Out.EntryGotos.SetNum(Count);
 					Out.EntryFlags.SetNum(Count);
+					Out.EntryCustomFlags.SetNum(Count);
 					for (int32 Added = HadIds; bKeyed && Added < Count; ++Added)
 					{
 						Out.EntryFlags[Added] |= Bango::GraphEntryKeyed;

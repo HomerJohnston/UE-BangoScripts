@@ -236,6 +236,7 @@ UEdGraphNode* FBangoSchemaAction_NewNode::PerformAction(UEdGraph* ParentGraph, U
 			Node->EntryIds.Add(bKeyed ? 0 : Sibling->MakeNewEntryId()); // (this node isn't in the graph yet)
 			Node->EntryGotos.Add(FString());
 			Node->EntryFlags.Add(bKeyed ? Bango::GraphEntryKeyed : 0);
+			Node->EntryCustomFlags.Add(FString());
 		}
 	}
 	Node->NodeID = 0;

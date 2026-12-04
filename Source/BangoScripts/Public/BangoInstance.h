@@ -148,7 +148,7 @@ struct FBangoOpenEntries
 	int32 Running = -1;
 	/** Whether each entry is eligible (passed, not used up, and for a fallback, nothing else eligible). */
 	TArray<bool> Eligible;
-	/** Whether each entry was used up (<once>, <showOnce>) when the block opened. */
+	/** Whether each entry was used up (a <once> that ran, or UseUpEntry) when the block opened. */
 	TArray<bool> UsedUp;
 };
 
@@ -654,7 +654,7 @@ private:
 	void UpdateEntryEligibility(int32 Block, TArray<int64>& Values) const;
 	/** The global-store key a used-up entry (entry Entry of Info) is kept under, for this script's owner. */
 	FString GetUsedUpKey(const FBangoBlockInfo& Info, int32 Entry) const;
-	/** The entry ran (Bango::UsedUpRan) or was shown (Bango::UsedUpShown): kept, if that uses it up (<once>, <showOnce>). */
+	/** The entry ran (Bango::UsedUpRan: kept for a <once> one) or its command used it up (Bango::UsedUpByCommand). */
 	void UseUpEntry(int32 Block, int32 Entry, int64 How);
 	/** When the block opens: notes in its entry slot values which entries are used up. */
 	void ReadUsedUpEntries(int32 Block, TArray<int64>& Values, const FBangoGlobalStore& Globals) const;

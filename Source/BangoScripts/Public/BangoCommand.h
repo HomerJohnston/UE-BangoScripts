@@ -89,6 +89,23 @@ struct FBangoCommandParam
 };
 
 /**
+ * A flag a block command's entries may have, besides <once> and <fallback> (FBangoCommandSignature::EntryFlag):
+ * `<showOnce>`. The command decides what it means (FBangoCommandCall::IsEntryFlagSet, UseUpEntry).
+ */
+struct FBangoEntryFlagInfo
+{
+	/** As written between '<' and '>': a name (letters, digits and '_'). */
+	FString Name;
+	/** For the graph editor's toggle: its name ("Show once"), what it does (its tooltip), and its icon, a brush by name in a Slate style set (none: the label). */
+	FText Label;
+	FText ToolTip;
+	FName IconStyle;
+	FName IconBrush;
+	/** The flags it can't be on an entry with (`once`, `fallback`, or the command's other flags'); it works both ways. */
+	TArray<FString> Excludes;
+};
+
+/**
  * What the compiler needs to know about a C++ command (spec section 7):
  *   [Target] Name(Params...) -> ReturnType
  *
@@ -180,6 +197,8 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	TArray<FString> EntryOnlyOf;
 	/** As an entry's command, its entry's ID is the text key of this parameter's argument, not `ID:`. See EntryIdFromTextKey. */
 	FString EntryIdTextParam;
+	/** With bEntries: the flags its entries may have besides <once> and <fallback>, in order. See EntryFlag. */
+	TArray<FBangoEntryFlagInfo> EntryFlags;
 	/** What's wrong with how the signature was built (a type parameter that doesn't exist, ...): FBangoCommandTable::Add fails with it. */
 	FString BuildError;
 	/**
@@ -297,7 +316,7 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	FBangoCommandSignature& Inside(const FString& BlockCommand, bool bOptional = false);
 	/**
 	 * With Block: the block is a list of entries, one per line, and nothing else:
-	 * `<slot> ID:<number> [target] Command(args) [-> label] [if (condition)] [<once>|<showOnce>|<fallback>];`.
+	 * `<slot> ID:<number> [target] Command(args) [-> label] [if (condition)] [<once>|<fallback>|<a flag it declares>];`.
 	 * Every entry's condition is worked out when the block opens, after the arguments; each slot's candidate is its
 	 * first eligible entry; and the command chooses which entries run (FBangoCommandCall::RunEntry), and in what
 	 * order. At the end of each entry without a `->`, its EntryEnded handler is called. A condition must answer at
@@ -326,6 +345,15 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	 * have no `ID:`, and it isn't given an ID: its parameters are only its own. Anywhere else, it's an ordinary command.
 	 */
 	FBangoCommandSignature& EntryIdFromTextKey(const FString& ParamName);
+	/**
+	 * With Entries: a flag its entries may have besides <once> and <fallback>, written `<FlagName>` (`<showOnce>`). The
+	 * plugin keeps it and tells the command (FBangoCommandCall::IsEntryFlagSet); what it means is the command's, which
+	 * can use the entry up (UseUpEntry). Excludes: the flags it can't be with (`once`, `fallback`, or another of the
+	 * command's). The label, tooltip and icon (a brush in a Slate style set, by name) are for the graph editor's toggle.
+	 * At most 32.
+	 */
+	FBangoCommandSignature& EntryFlag(const FString& FlagName, const FText& Label, const FText& ToolTip, FName IconStyle = NAME_None, FName IconBrush = NAME_None,
+		const TArray<FString>& Excludes = TArray<FString>());
 	FBangoCommandSignature& InCategory(const FString& InCategory);
 	FBangoCommandSignature& Describe(const FString& InDescription);
 };
@@ -459,8 +487,12 @@ struct FBangoCommandCall
 	const FBangoValue* EntryArgValues = nullptr;
 	TArray<int32> EntryArgFirst;
 	TArray<int32> EntryArgNum;
-	/** Set by EntryShown. */
-	TArray<int32> ShownEntries;
+	/** Set by UseUpEntry. */
+	TArray<int32> UsedUpEntries;
+	/** Per entry: which of the command's own flags (FBangoCommandSignature::EntryFlags) it has, bit i for flag i. Set by the VM. */
+	TArray<uint32> EntryCustomFlags;
+	/** The names of the command's own entry flags, in order (FBangoCommandSignature::EntryFlags). Set by the VM. */
+	TArray<FString> EntryFlagNames;
 
 	/** True if the block is an entry list (a command with optional entries may have an ordinary block). */
 	bool HasEntries() const { return EntryCount >= 0; }
@@ -470,7 +502,7 @@ struct FBangoCommandCall
 	bool EntryPassed(int32 Index) const { return HasEntryFlag(Index, 1); }
 	/** False for an entry without a condition. */
 	bool EntryHasCondition(int32 Index) const { return HasEntryFlag(Index, 2); }
-	/** True if the entry was used up (<once> run, <showOnce> shown) before this block opened. */
+	/** True if the entry was used up (a <once> that ran, or UseUpEntry) before this block opened. */
 	bool IsEntryUsedUp(int32 Index) const { return HasEntryFlag(Index, 4); }
 	/**
 	 * True if the entry may be chosen now: its condition passed and it isn't used up (and, for a fallback, no other
@@ -478,7 +510,18 @@ struct FBangoCommandCall
 	 */
 	bool IsEntryEligible(int32 Index) const { return HasEntryFlag(Index, 8); }
 	bool IsEntryOnce(int32 Index) const { return HasEntryFlag(Index, 16); }
-	bool IsEntryShowOnce(int32 Index) const { return HasEntryFlag(Index, 32); }
+	/** True if entry Index has the flag Name, one the block command declares (FBangoCommandSignature::EntryFlag): `<showOnce>`. */
+	bool IsEntryFlagSet(int32 Index, const FString& Name) const
+	{
+		for (int32 Bit = 0; Bit < EntryFlagNames.Num(); ++Bit)
+		{
+			if (EntryFlagNames[Bit] == Name)
+			{
+				return EntryCustomFlags.IsValidIndex(Index) && (EntryCustomFlags[Index] & (1u << Bit)) != 0;
+			}
+		}
+		return false;
+	}
 	bool IsEntryFallback(int32 Index) const { return HasEntryFlag(Index, 64); }
 	/** The entry's slot (an index, 0 to GetSlotCount() - 1, in the order written), or -1. */
 	int32 GetEntrySlot(int32 Index) const { return EntrySlotIndex.IsValidIndex(Index) ? EntrySlotIndex[Index] : INDEX_NONE; }
@@ -508,8 +551,11 @@ struct FBangoCommandCall
 	BANGOSCRIPTS_API const FBangoValue* GetEntryTarget(int32 Index) const;
 	/** With ReadsEntryArgs: the entry's worked-out arguments (its ID first), as its command will get them. Empty otherwise. */
 	BANGOSCRIPTS_API TArray<FBangoValue> GetEntryArgs(int32 Index) const;
-	/** Uses up a <showOnce> entry: the command has shown it. Takes effect the next time the block opens. */
-	void EntryShown(int32 Index) { ShownEntries.AddUnique(Index); }
+	/**
+	 * Uses up entry Index, as a <once> entry is when it runs: from the block's next opening it isn't eligible, kept per
+	 * actor and entry ID (saved with the globals). For a flag of the command's own: a prompt's <showOnce>, when it shows it.
+	 */
+	void UseUpEntry(int32 Index) { UsedUpEntries.AddUnique(Index); }
 	bool HasEntryFlag(int32 Index, uint8 Bit) const { return EntryFlags.IsValidIndex(Index) && (EntryFlags[Index] & Bit) != 0; }
 	/** In Poll: a re-check (RecheckEntries) or the watch (WatchEntries) has changed an entry's answer since the last call. */
 	bool bEntriesChanged = false;
@@ -521,7 +567,7 @@ struct FBangoCommandCall
 	int32 RunEntryNumber = -1;
 	/**
 	 * From Start or EntryEnded (or Poll while waiting on either), when it returns Done: the script runs that entry's
-	 * command, eligible or not, and uses up a <once> or <showOnce> entry (taking effect the next time the block
+	 * command, eligible or not, and uses up a <once> entry (taking effect the next time the block
 	 * opens). Then, if it has a `-> label`, the block closes (Close, as at its closing brace) and the script goes to
 	 * the label; otherwise EntryEnded is called. Without RunEntry, the script goes on to the block's close.
 	 */
@@ -595,7 +641,9 @@ struct FBangoCommandCall
 		EntryArgValues = nullptr;
 		EntryArgFirst.Reset();
 		EntryArgNum.Reset();
-		ShownEntries.Reset();
+		UsedUpEntries.Reset();
+		EntryCustomFlags.Reset();
+		EntryFlagNames.Reset();
 		bEntriesChanged = false;
 		EntryNumber = -1;
 		bEntryEnding = false;

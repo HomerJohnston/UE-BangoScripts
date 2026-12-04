@@ -2087,7 +2087,7 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 
 		// Block commands with slot entries: `Talk(0) { 01 ID:000001 Line(5) -> there if (c) <once>; ... }`. The conditions
 		// are worked out when the block opens; each slot's candidate is its first eligible entry; the command runs the
-		// entries it chooses; <once>/<showOnce> use an entry up from the block's next opening; `->` closes, then jumps.
+		// entries it chooses; <once> (and the command's UseUpEntry) use an entry up from the block's next opening; `->` closes, then jumps.
 		{
 			TArray<FString> EntryLog;
 			FBangoCommandTable EntryTable;
@@ -2122,7 +2122,13 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					const int32 Candidate = Call.GetSlotCandidate(Slot);
 					Bits += Candidate < 0 ? FString(TEXT("-")) : FString::FromInt(Candidate);
 				}
-				return Bits;
+				// The entries with the command's own flag `tagged` (IsEntryFlagSet), if any.
+				FString Tagged;
+				for (int32 Index = 0; Index < Call.GetEntryCount(); ++Index)
+				{
+					Tagged += Call.IsEntryFlagSet(Index, TEXT("tagged")) ? FString::FromInt(Index) : FString();
+				}
+				return Tagged.IsEmpty() ? Bits : Bits + TEXT(" tagged ") + Tagged;
 			};
 			// The first candidate in a slot after the one AfterEntry is in (from the first slot for -1), or -1.
 			const auto NextCandidate = [](const FBangoCommandCall& Call, int32 AfterEntry) -> int32
@@ -2140,7 +2146,8 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				// Talk(Mode). 0: run all (each slot's candidate in turn); 1: the first slot's candidate; 2: run all, checking
 				// again at each entry's end; 3: entry 1, eligible or not; 4: entry 99; 5: check again from Start, then as 1.
 				FBangoCommand Talk;
-				Talk.Signature = FBangoCommandSignature::Make(TEXT("Talk")).Param(TEXT("Mode"), FBangoType::Int()).Block().Entries(/*bOptional*/ true);
+				Talk.Signature = FBangoCommandSignature::Make(TEXT("Talk")).Param(TEXT("Mode"), FBangoType::Int()).Block().Entries(/*bOptional*/ true)
+					.EntryFlag(TEXT("tagged"), FText::GetEmpty(), FText::GetEmpty()); // a flag of its own, which means nothing to it
 				Talk.Start = [&EntryLog, Describe, NextCandidate](FBangoCommandCall& Call)
 				{
 					const int64 Mode = Call.Args[0].GetInt();
@@ -2262,7 +2269,9 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				// Pick(): a prompt. It shows each slot's candidate, with the arguments read when it opened (its target/ID:N),
 				// watches, and runs the candidate of slot ChooseSlot once that's set. No EntryEnded: it closes after it.
 				FBangoCommand Pick;
-				Pick.Signature = FBangoCommandSignature::Make(TEXT("Pick")).Block().Entries().EntriesHold({ TEXT("Line"), TEXT("TLine"), TEXT("Only") }).ReadsEntryArgs();
+				// Its own flag <showOnce>: it uses an entry with it up when it shows it.
+				Pick.Signature = FBangoCommandSignature::Make(TEXT("Pick")).Block().Entries().EntriesHold({ TEXT("Line"), TEXT("TLine"), TEXT("Only") }).ReadsEntryArgs()
+					.EntryFlag(TEXT("showOnce"), FText::GetEmpty(), FText::GetEmpty(), NAME_None, NAME_None, { TEXT("once") });
 				const auto Shown = [](FBangoCommandCall& Call) -> FString
 				{
 					FString Text;
@@ -2273,7 +2282,10 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 						{
 							continue;
 						}
-						Call.EntryShown(Candidate);
+						if (Call.IsEntryFlagSet(Candidate, TEXT("showOnce")))
+						{
+							Call.UseUpEntry(Candidate);
+						}
 						const FBangoValue* Target = Call.GetEntryTarget(Candidate);
 						const TArray<FBangoValue> Args = Call.GetEntryArgs(Candidate);
 						Text += Text.IsEmpty() ? TEXT("") : TEXT(" ");
@@ -2480,9 +2492,9 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				{ TEXT("<once> isn't used up by running another entry"),
 					TEXT("global int out;\nfor (int _i = 0; _i < 2; _i++)\n{\n\tTalk(1)\n\t{\n\t\t1 ID:10 Line(1) if (_i > 0) <once>;\n\t\t1 ID:11 Line(2);\n\t}\n}\nout = 1;"),
 					TEXT("open 0E 1, line 11 2, end 1, close, open EE 0, line 10 1, end 0, close"), 1, -1 },
-				{ TEXT("<showOnce> is used up by running it"),
-					TEXT("global int out;\nfor (int _i = 0; _i < 2; _i++)\n{\n\tTalk(0)\n\t{\n\t\t1 ID:12 Line(1) <showOnce>;\n\t\t2 ID:13 Line(2);\n\t}\n}\nout = 1;"),
-					TEXT("open EE 01, line 12 1, end 0, line 13 2, end 1, close, open uE -1, line 13 2, end 1, close"), 1, -1 },
+				{ TEXT("a flag of the command's own: the command is told of it, and it uses up nothing by itself"),
+					TEXT("global int out;\nfor (int _i = 0; _i < 2; _i++)\n{\n\tTalk(0)\n\t{\n\t\t1 ID:12 Line(1) <tagged>;\n\t\t2 ID:13 Line(2) <once> <tagged>;\n\t}\n}\nout = 1;"),
+					TEXT("open EE 01 tagged 01, line 12 1, end 0, line 13 2, end 1, close, open Eu 0- tagged 01, line 12 1, end 0, close"), 1, -1 },
 				{ TEXT("<fallback>: only when no other entry is eligible"),
 					TEXT("global int out;\nTalk(1)\n{\n\t1 ID:1 Line(1) if (false);\n\t2 ID:2 Line(2) <fallback>;\n}\nTalk(1)\n{\n\t1 ID:3 Line(3);\n\t2 ID:4 Line(4) <fallback>;\n}\nout = 1;"),
 					TEXT("open 0E -1, line 2 2, end 1, close, open Ep 0-, line 3 3, end 0, close"), 1, -1 },
@@ -2655,6 +2667,8 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					{ TEXT("a keyed entry's text without a key"), TEXT("KTalk()\n{\n\t1 KSay(TEXT_INV(\"a\"), 1);\n}"), TEXT("An entry's line needs a keyed text for 'Line' of 'KSay'") },
 					{ TEXT("a keyed entry's text that isn't written out"), TEXT("text _t;\nKTalk()\n{\n\t1 KSay(_t, 1);\n}"), TEXT("An entry's line needs a keyed text") },
 					{ TEXT("two entries with one key, in different blocks"), TEXT("KTalk()\n{\n\t1 KSay(TEXT_NS(\"N\", \"K1\", \"a\"), 1);\n}\nKTalk()\n{\n\t1 KSay(TEXT_NS(\"Other\", \"K1\", \"b\"), 2);\n}"), TEXT("The key 'K1' is already the ID of the entry on line 3") },
+					{ TEXT("a flag the command doesn't declare"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) <showOnce>;\n}"), TEXT("'showOnce' isn't a flag of 'Talk' entries. Its entries' flags are once, fallback, tagged.") },
+					{ TEXT("a flag with one it excludes"), TEXT("Pick()\n{\n\t1 ID:1 Line(1) <once> <showOnce>;\n}"), TEXT("An entry of 'Pick' can't be both <showOnce> and <once>") },
 					{ TEXT("-> into a block"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) -> inside;\n}\nif (true)\n{\n\tfor (int _i = 0; _i < 1; _i++)\n\t{\n\t\tlabel inside;\n\t}\n}"), TEXT("jumps into a for or forEach loop") },
 				};
 				for (const FEntryCompileError& Case : EntryCompileErrors)

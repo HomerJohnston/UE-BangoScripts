@@ -144,6 +144,11 @@ struct BANGOSCRIPTS_API FBangoGraphNode
 	TArray<FString> EntryGotos;
 	TArray<uint8> EntryFlags;
 	/**
+	 * With bEntries: each entry's flags of its command's own (FBangoCommandSignature::EntryFlag), their names with a
+	 * space between, in the order written (`showOnce`); empty for none. Written after <once>, before <fallback>.
+	 */
+	TArray<FString> EntryCustomFlags;
+	/**
 	 * A Call that is an entry's command: its text doesn't write the entry's ID, its signature's first parameter (the
 	 * entry line gives it), so its layout (Bango::GetNodeLayout) leaves that parameter out: field i is argument i as
 	 * written. Set by BuildGraph; not compared or written (it follows from where the node is wired).
@@ -161,9 +166,8 @@ struct BANGOSCRIPTS_API FBangoGraphNode
  */
 namespace Bango
 {
-	/** FBangoGraphNode::EntryFlags bits: an entry's <once>, <showOnce> and <fallback>. */
+	/** FBangoGraphNode::EntryFlags bits: an entry's <once> and <fallback> (its command's own flags: EntryCustomFlags). */
 	constexpr uint8 GraphEntryOnce = 1;
-	constexpr uint8 GraphEntryShowOnce = 2;
 	constexpr uint8 GraphEntryFallback = 4;
 	/**
 	 * Not a flag the line writes: the entry has no `ID:`, as its command takes its ID from its line's text key

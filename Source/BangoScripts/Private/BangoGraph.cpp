@@ -14,7 +14,7 @@ bool FBangoGraphNode::operator==(const FBangoGraphNode& Other) const
 		&& Text.Equals(Other.Text, ESearchCase::CaseSensitive) && Comment.Equals(Other.Comment, ESearchCase::CaseSensitive) && Next == Other.Next
 		&& Branches == Other.Branches && bDisabled == Other.bDisabled && CaseValues.Num() == Other.CaseValues.Num()
 		&& bEntries == Other.bEntries && EntryDisabled == Other.EntryDisabled && bEntryDefault == Other.bEntryDefault
-		&& EntrySlots == Other.EntrySlots && EntryIds == Other.EntryIds && EntryFlags == Other.EntryFlags
+		&& EntrySlots == Other.EntrySlots && EntryIds == Other.EntryIds && EntryFlags == Other.EntryFlags && EntryCustomFlags == Other.EntryCustomFlags
 		&& EntryGotos.Num() == Other.EntryGotos.Num() && [&]()
 		{
 			for (int32 i = 0; i < EntryGotos.Num(); ++i)
@@ -968,6 +968,7 @@ namespace BangoGraphPrivate
 					TArray<int32> Ids;
 					TArray<FString> Gotos;
 					TArray<uint8> Flags;
+					TArray<FString> CustomFlags;
 					for (const FBangoEntry& Entry : BlockCall->Entries)
 					{
 						const int32 LineIndex = Entry.Loc.Line - 1;
@@ -977,8 +978,14 @@ namespace BangoGraphPrivate
 						Slots.Add(Entry.Slot);
 						Ids.Add(Entry.Id);
 						Gotos.Add(Entry.GotoLabel);
-						Flags.Add((Entry.bOnce ? Bango::GraphEntryOnce : 0) | (Entry.bShowOnce ? Bango::GraphEntryShowOnce : 0) | (Entry.bFallback ? Bango::GraphEntryFallback : 0)
+						Flags.Add((Entry.bOnce ? Bango::GraphEntryOnce : 0) | (Entry.bFallback ? Bango::GraphEntryFallback : 0)
 							| (Entry.bHasId ? 0 : Bango::GraphEntryKeyed));
+						FString EntryCustom;
+						for (const FString& Flag : Entry.Flags)
+						{
+							EntryCustom += (EntryCustom.IsEmpty() ? TEXT("") : TEXT(" ")) + Flag;
+						}
+						CustomFlags.Add(EntryCustom);
 						Outputs.Add(BuildChain(Graph, Entry.Body, 0, Targets));
 					}
 					// Each entry's command (its output's node) is laid out without the ID its entry line gives it (one
@@ -1000,6 +1007,7 @@ namespace BangoGraphPrivate
 					Node.EntryIds = MoveTemp(Ids);
 					Node.EntryGotos = MoveTemp(Gotos);
 					Node.EntryFlags = MoveTemp(Flags);
+					Node.EntryCustomFlags = MoveTemp(CustomFlags);
 				}
 				else
 				{

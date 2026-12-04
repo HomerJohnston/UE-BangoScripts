@@ -1760,7 +1760,7 @@ namespace BangoParserPrivate
 				}
 				else if (Tokens[At - 1].Kind == EBangoTokenKind::Greater && At - 2 >= Pos && Tokens[At - 2].Kind == EBangoTokenKind::Less)
 				{
-					return Fail(Tokens[At - 2].Loc, TEXT("An empty '<>' isn't a flag. The flags are <once>, <showOnce> and <fallback>, one in each '<' '>'."));
+					return Fail(Tokens[At - 2].Loc, TEXT("An empty '<>' isn't a flag. Write each flag in its own '<' '>', like <once>."));
 				}
 				else
 				{
@@ -1862,28 +1862,28 @@ namespace BangoParserPrivate
 			{
 				const FBangoToken& FlagTok = Advance();
 				Advance(); // its '>'
-				bool* Flag = FlagTok.Text == TEXT("once") ? &Entry.bOnce
-					: FlagTok.Text == TEXT("showOnce") ? &Entry.bShowOnce
-					: FlagTok.Text == TEXT("fallback") ? &Entry.bFallback : nullptr;
-				if (!Flag)
-				{
-					return Fail(FlagTok.Loc, FString::Printf(TEXT("Unknown entry flag '%s'. The flags are once, showOnce and fallback."), *FlagTok.Text));
-				}
-				if (*Flag)
+				// <once> and <fallback> are every entry's; any other is one its block command declares (the compiler checks).
+				bool* Flag = FlagTok.Text == TEXT("once") ? &Entry.bOnce : FlagTok.Text == TEXT("fallback") ? &Entry.bFallback : nullptr;
+				if (Flag ? *Flag : Entry.Flags.Contains(FlagTok.Text))
 				{
 					return Fail(FlagTok.Loc, FString::Printf(TEXT("The flag '%s' is on this entry twice."), *FlagTok.Text));
 				}
-				*Flag = true;
-				if (Entry.bOnce && Entry.bShowOnce)
+				if (Flag)
 				{
-					return Fail(FlagTok.Loc, TEXT("showOnce already covers once: an entry offered only once can't be used twice. Keep one of them."));
+					*Flag = true;
+				}
+				else
+				{
+					Entry.Flags.Add(FlagTok.Text);
+					Entry.FlagLocs.Add(FlagTok.Loc);
 				}
 			}
 
 			if (!Check(EBangoTokenKind::Semicolon))
 			{
-				const TCHAR* Next = !Entry.GotoLabel.IsEmpty() || Entry.Condition || Entry.bOnce || Entry.bShowOnce || Entry.bFallback ? TEXT("") : TEXT("'->', 'if', ");
-				if (!Stmt && Entry.GotoLabel.IsEmpty() && !Entry.Condition && !Entry.bOnce && !Entry.bShowOnce && !Entry.bFallback)
+				const bool bAnyFlag = Entry.bOnce || Entry.bFallback || Entry.Flags.Num() > 0;
+				const TCHAR* Next = !Entry.GotoLabel.IsEmpty() || Entry.Condition || bAnyFlag ? TEXT("") : TEXT("'->', 'if', ");
+				if (!Stmt && Entry.GotoLabel.IsEmpty() && !Entry.Condition && !bAnyFlag)
 				{
 					return Fail(Cur().Loc, FString::Printf(TEXT("Expected the entry's command after its ID, but found %s. An entry is written like '01 ID:000056 guybrush Say(\"Hi.\");'."), *Bango::DescribeToken(Cur())));
 				}

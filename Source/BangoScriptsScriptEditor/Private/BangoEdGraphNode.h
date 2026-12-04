@@ -5,6 +5,7 @@
 #include "BangoGraph.h"
 #include "BangoGraphEdit.h"
 #include "BangoGraphLayout.h"
+#include "BangoCommand.h"
 #include "BangoEdGraphNode.generated.h"
 
 /** What's wrong with a node's default, for a command that keeps its default itself (DefaultWhenAllConditional). */
@@ -190,6 +191,9 @@ public:
 	TArray<FString> EntryGotos;
 	UPROPERTY()
 	TArray<uint8> EntryFlags;
+	/** Each entry's flags of its command's own (FBangoGraphNode::EntryCustomFlags): their names, a space between. */
+	UPROPERTY()
+	TArray<FString> EntryCustomFlags;
 	/** An entry's command drawn as a node (FBangoGraphNode::bEntryCommand): laid out without the ID its entry line gives it. */
 	UPROPERTY()
 	bool bEntryCommand = false;
@@ -390,6 +394,12 @@ public:
 	bool SetEntrySlot(int32 Entry, int32 Slot, FString& OutError);
 	bool SetEntryGoto(int32 Entry, const FString& Label, FString& OutError);
 	bool SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString& OutError);
+	/** Turns a flag of the command's own (FBangoCommandSignature::EntryFlag) on or off; on turns off those it excludes. */
+	bool SetEntryCustomFlag(int32 Entry, const FString& Name, bool bOn, FString& OutError);
+	/** The command's own entry flags (FBangoCommandSignature::EntryFlags), or none. */
+	const TArray<FBangoEntryFlagInfo>& GetEntryFlagInfos() const;
+	/** Whether entry Entry has the command's own flag Name. */
+	bool HasEntryCustomFlag(int32 Entry, const FString& Name) const;
 	/** Whether entries with these slots and flags are in a right order: slots going up, fallbacks last in a slot of their own. */
 	static bool CheckEntryOrder(const TArray<int32>& Slots, const TArray<uint8>& Flags, FString& OutError);
 	/** The case (or entry) an output pin is for, or INDEX_NONE (Default, Then, the input, or neither kind of node). */

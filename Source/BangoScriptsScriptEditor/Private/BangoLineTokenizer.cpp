@@ -39,7 +39,7 @@ namespace BangoLineTokenizerPrivate
 	static const TCHAR* const PlayerWord[]     = { TEXT("player"), TEXT("self") }; // the first local player's pawn, and the script's owner: entities, coloured like @john
 	static const TCHAR* const OtherKeywords[]  = { TEXT("isNil"), TEXT("call") }; // keywords that aren't flow control: coloured like it
 	static const TCHAR* const VectorParts[]    = { TEXT("x"), TEXT("y"), TEXT("z") };
-	static const TCHAR* const EntryFlags[]     = { TEXT("once"), TEXT("showOnce"), TEXT("fallback") }; // an entry line's <once> ... (spec section 7)
+	static const TCHAR* const EntryFlags[]     = { TEXT("once"), TEXT("fallback") }; // an entry line's <once> ... (spec section 7); a command's own flags are any <name> before ';' or another flag
 
 	// Localized-text macros and the role of each string argument, by position. The notes are last and may be left
 	// out, so the roles by position are the same either way.
@@ -538,7 +538,13 @@ namespace BangoLineTokenizerPrivate
 				{
 					++I;
 				}
-				if (WordLen > 0 && At(I) == TEXT('>') && IsOneOf(Line, WordStart, WordLen, EntryFlags))
+				// <once>, <fallback>, or any <name> that a ';' or another '<' follows: a flag of the command's own.
+				int32 After = I + 1;
+				while (After < Len && IsSpace(Line[After]))
+				{
+					++After;
+				}
+				if (WordLen > 0 && At(I) == TEXT('>') && (IsOneOf(Line, WordStart, WordLen, EntryFlags) || At(After) == TEXT(';') || At(After) == TEXT('<')))
 				{
 					Emit(EBangoSyntaxKind::Keyword, Pos, I + 1 - Pos);
 					Pos = I + 1;

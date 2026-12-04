@@ -505,9 +505,14 @@ struct FBangoEntry
 	/** `-> label`: after its command, the block ends and the script goes to this label. Empty for none. */
 	FString GotoLabel;
 	FBangoSourceLocation GotoLoc;
-	/** Its flags: `<once>` (used up when it runs), `<showOnce>` (used up when it's shown), `<fallback>`. */
+	/** `<once>`: used up when it runs. */
 	bool bOnce = false;
-	bool bShowOnce = false;
+	/**
+	 * Its other flags, as written (`<showOnce>`), in order: flags its block command declares
+	 * (FBangoCommandSignature::EntryFlag; checked by the compiler), with where each is.
+	 */
+	TArray<FString> Flags;
+	TArray<FBangoSourceLocation> FlagLocs;
 	/** `<fallback>`: eligible only when no other entry of the block is. Fallbacks make up the block's last slot. */
 	bool bFallback = false;
 	/** Disabled (inside the disabled-code markers): left out, as a disabled statement is. */

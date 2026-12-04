@@ -24,6 +24,37 @@
 namespace BangoEdGraphNodePrivate
 {
 	/**
+	 * An entry's flags of its command's own (UBangoEdGraphNode::EntryCustomFlags) with Name turned on or off: the
+	 * command's flags in the order it declares them, then any it doesn't declare, as they were.
+	 */
+	static FString WithCustomFlag(const FString& Flags, const FString& Name, bool bOn, const TArray<FBangoEntryFlagInfo>& Infos)
+	{
+		TArray<FString> Names;
+		Flags.ParseIntoArray(Names, TEXT(" "));
+		Names.Remove(Name);
+		if (bOn)
+		{
+			Names.Add(Name);
+		}
+		FString Result;
+		for (const FBangoEntryFlagInfo& Info : Infos)
+		{
+			if (Names.Contains(Info.Name))
+			{
+				Result += (Result.IsEmpty() ? TEXT("") : TEXT(" ")) + Info.Name;
+			}
+		}
+		for (const FString& Each : Names)
+		{
+			if (!Infos.ContainsByPredicate([&Each](const FBangoEntryFlagInfo& Info) { return Info.Name == Each; }))
+			{
+				Result += (Result.IsEmpty() ? TEXT("") : TEXT(" ")) + Each;
+			}
+		}
+		return Result;
+	}
+
+	/**
 	 * An edit of a node's entries under way: when the outermost one ends (inside its transaction, declared after it),
 	 * the node's default rule is applied (UBangoEdGraphNode::ApplyDefaultRule), in the same undoable change.
 	 */
@@ -260,6 +291,7 @@ void UBangoEdGraphNode::SyncEntryData()
 		EntryIds.Reset();
 		EntryGotos.Reset();
 		EntryFlags.Reset();
+		EntryCustomFlags.Reset();
 		return;
 	}
 	EntrySlots.SetNum(FMath::Min(EntrySlots.Num(), Count));
@@ -276,6 +308,7 @@ void UBangoEdGraphNode::SyncEntryData()
 	}
 	EntryGotos.SetNum(Count);
 	EntryFlags.SetNum(Count);
+	EntryCustomFlags.SetNum(Count);
 	for (int32 Entry = Had; bKeyed && Entry < Count; ++Entry)
 	{
 		EntryFlags[Entry] |= Bango::GraphEntryKeyed;
@@ -439,6 +472,10 @@ void UBangoEdGraphNode::RemoveSwitchCase(int32 Case)
 		EntryIds.RemoveAt(Case);
 		EntryGotos.RemoveAt(Case);
 		EntryFlags.RemoveAt(Case);
+		if (EntryCustomFlags.IsValidIndex(Case))
+		{
+			EntryCustomFlags.RemoveAt(Case);
+		}
 	}
 	SyncEntryData();
 	for (int32 i = 0; i < Links.Num(); ++i)
@@ -586,15 +623,20 @@ bool UBangoEdGraphNode::SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString&
 	TArray<uint8> Flags = EntryFlags;
 	uint8& Bits = Flags[Entry];
 	Bits = bOn ? (Bits | Flag) : (Bits & ~Flag);
-	if (bOn && Flag == Bango::GraphEntryOnce)
+	// Turning it on turns off the command's own flags that exclude it (a prompt's showOnce, for once).
+	const FString FlagName = Flag == Bango::GraphEntryOnce ? TEXT("once") : Flag == Bango::GraphEntryFallback ? TEXT("fallback") : FString();
+	FString Custom = EntryCustomFlags[Entry];
+	if (bOn && !FlagName.IsEmpty())
 	{
-		Bits &= ~Bango::GraphEntryShowOnce; // showOnce already covers once: one or the other
+		for (const FBangoEntryFlagInfo& Info : GetEntryFlagInfos())
+		{
+			if (Info.Excludes.Contains(FlagName))
+			{
+				Custom = BangoEdGraphNodePrivate::WithCustomFlag(Custom, Info.Name, false, GetEntryFlagInfos());
+			}
+		}
 	}
-	if (bOn && Flag == Bango::GraphEntryShowOnce)
-	{
-		Bits &= ~Bango::GraphEntryOnce;
-	}
-	if (Flags[Entry] == EntryFlags[Entry])
+	if (Flags[Entry] == EntryFlags[Entry] && Custom == EntryCustomFlags[Entry])
 	{
 		return true;
 	}
@@ -605,6 +647,71 @@ bool UBangoEdGraphNode::SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString&
 	const FScopedTransaction Transaction(LOCTEXT("SetEntryFlag", "Set Entry Flag"));
 	Modify();
 	EntryFlags = MoveTemp(Flags);
+	EntryCustomFlags[Entry] = Custom;
+	UpdateLayout();
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
+	return true;
+}
+
+const TArray<FBangoEntryFlagInfo>& UBangoEdGraphNode::GetEntryFlagInfos() const
+{
+	static const TArray<FBangoEntryFlagInfo> None;
+	const FBangoCommandSignature* Signature = GetKind() == EBangoGraphNodeKind::BlockCall && LayoutContext.IsValid() && LayoutContext->Commands
+		? LayoutContext->Commands->FindCommand(Layout.CallName) : nullptr;
+	return Signature ? Signature->EntryFlags : None;
+}
+
+bool UBangoEdGraphNode::HasEntryCustomFlag(int32 Entry, const FString& Name) const
+{
+	TArray<FString> Names;
+	if (EntryCustomFlags.IsValidIndex(Entry))
+	{
+		EntryCustomFlags[Entry].ParseIntoArray(Names, TEXT(" "));
+	}
+	return Names.Contains(Name);
+}
+
+bool UBangoEdGraphNode::SetEntryCustomFlag(int32 Entry, const FString& Name, bool bOn, FString& OutError)
+{
+	SyncEntryData();
+	if (!IsEntries() || !EntryFlags.IsValidIndex(Entry))
+	{
+		OutError = TEXT("The node has no such entry.");
+		return false;
+	}
+	const TArray<FBangoEntryFlagInfo>& Infos = GetEntryFlagInfos();
+	const FBangoEntryFlagInfo* Info = Infos.FindByPredicate([&Name](const FBangoEntryFlagInfo& Each) { return Each.Name == Name; });
+	if (!Info)
+	{
+		OutError = FString::Printf(TEXT("'%s' isn't a flag of this command's entries."), *Name);
+		return false;
+	}
+	FString Custom = BangoEdGraphNodePrivate::WithCustomFlag(EntryCustomFlags[Entry], Name, bOn, Infos);
+	uint8 Bits = EntryFlags[Entry];
+	if (bOn)
+	{
+		// It turns off the flags it excludes, and those that exclude it, whichever kind.
+		for (const FBangoEntryFlagInfo& Other : Infos)
+		{
+			if (Other.Name != Name && (Info->Excludes.Contains(Other.Name) || Other.Excludes.Contains(Name)))
+			{
+				Custom = BangoEdGraphNodePrivate::WithCustomFlag(Custom, Other.Name, false, Infos);
+			}
+		}
+		Bits &= Info->Excludes.Contains(TEXT("once")) ? ~Bango::GraphEntryOnce : 0xFF;
+		Bits &= Info->Excludes.Contains(TEXT("fallback")) ? ~Bango::GraphEntryFallback : 0xFF;
+	}
+	if (Custom == EntryCustomFlags[Entry] && Bits == EntryFlags[Entry])
+	{
+		return true;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SetEntryCustomFlag", "Set Entry Flag"));
+	Modify();
+	EntryCustomFlags[Entry] = Custom;
+	EntryFlags[Entry] = Bits;
 	UpdateLayout();
 	if (UEdGraph* Graph = GetGraph())
 	{
@@ -689,6 +796,7 @@ void UBangoEdGraphNode::SwapEntryRows(int32 Entry, int32 Other)
 	EntryIds.Swap(Entry, Other);
 	EntryGotos.Swap(Entry, Other);
 	EntryFlags.Swap(Entry, Other);
+	EntryCustomFlags.Swap(Entry, Other);
 }
 
 void UBangoEdGraphNode::SetEntryDisabled(int32 Entry, bool bDisabled)
@@ -1664,6 +1772,7 @@ bool UBangoEdGraphNode::MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, 
 	const int32 MovedId = EntryIds[Entry];
 	const FString MovedGoto = EntryGotos[Entry];
 	const uint8 MovedFlags = EntryFlags[Entry];
+	const FString MovedCustomFlags = EntryCustomFlags[Entry]; // (the same command's, so the same flags)
 	ToNode->SyncEntryData();
 	const TArray<int32> ToOldSlots = ToNode->EntrySlots;
 	FBangoEdEntryRow Row = EntryRows.IsValidIndex(Entry) ? EntryRows[Entry] : FBangoEdEntryRow();
@@ -1701,6 +1810,7 @@ bool UBangoEdGraphNode::MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, 
 	ToNode->EntryIds[At] = MovedId;
 	ToNode->EntryGotos[At] = MovedGoto;
 	ToNode->EntryFlags[At] = MovedFlags;
+	ToNode->EntryCustomFlags[At] = MovedCustomFlags;
 	ToNode->EntrySlots = ToOldSlots; // the others keep theirs; it shares the slot of the one above it (or below, first)
 	ToNode->EntrySlots.Insert(At > 0 ? ToOldSlots[At - 1] : ToOldSlots.Num() > 0 ? ToOldSlots[0] : 1, At);
 	for (int32 Index = 0; Index < Row.Statements.Num(); ++Index)
@@ -2272,6 +2382,8 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 		Context.EntryIds = EntryIds;
 		Context.EntryGotos = EntryGotos;
 		Context.EntryFlags = EntryFlags;
+		Context.EntryCustomFlags = EntryCustomFlags;
+		Context.EntryFlagInfos = GetEntryFlagInfos();
 		Context.EntryKeys.SetNum(EntryIds.Num());
 		for (int32 Entry = 0; Entry < EntryIds.Num(); ++Entry)
 		{
@@ -2296,6 +2408,11 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 		{
 			UBangoEdGraphNode* Node = WeakNode.Get();
 			return Node ? Node->SetEntryFlag(Entry, Flag, bOn, OutError) : false;
+		};
+		Context.SetEntryCustomFlag = [WeakNode](int32 Entry, const FString& Name, bool bOn, FString& OutError)
+		{
+			UBangoEdGraphNode* Node = WeakNode.Get();
+			return Node ? Node->SetEntryCustomFlag(Entry, Name, bOn, OutError) : false;
 		};
 		Context.bHasEntryDebug = bHasEntryDebug;
 		Context.DebugEntryPassed = DebugEntryPassed;

@@ -40,8 +40,8 @@ public:
 	static const FSlateBrush* GetThenIcon();
 
 	/**
-	 * An entry flag's icon (Bango::GraphEntryOnce, GraphEntryShowOnce, GraphEntryFallback), 12 high, white (tint it);
-	 * null for any other. In the style set by name too: Bango.Flag.Once, Bango.Flag.ShowOnce, Bango.Flag.Fallback.
+	 * An entry flag's icon (Bango::GraphEntryOnce, GraphEntryFallback), 12 high, white (tint it); null for any other.
+	 * In the style set by name too: Bango.Flag.Once, Bango.Flag.Fallback.
 	 */
 	static const FSlateBrush* GetEntryFlagIcon(uint8 Flag);
 

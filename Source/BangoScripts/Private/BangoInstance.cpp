@@ -2555,7 +2555,7 @@ void FBangoInstance::FillCallEntries(FBangoCommandCall& Call, int32 Block) const
 	Call.EntryFlags.Init(0, Call.EntryCount);
 	for (int32 Entry = 0; Entry < Call.EntryCount; ++Entry)
 	{
-		// Bits 0-3 as in the entry slot (passed, has a condition, used up, eligible); 4-7 its once, showOnce, fallback, has a target.
+		// Bits 0-3 as in the entry slot (passed, has a condition, used up, eligible); 4-7 its once, (none), fallback, has a target.
 		const uint8 Static = Info.EntryStatic.IsValidIndex(Entry) ? Info.EntryStatic[Entry] : 0;
 		Call.EntryFlags[Entry] = (Values.IsValidIndex(Bango::EntryHeader + Entry) ? (uint8)(Values[Bango::EntryHeader + Entry] & 15) : 0) | (uint8)(Static << 4);
 	}
@@ -2563,6 +2563,8 @@ void FBangoInstance::FillCallEntries(FBangoCommandCall& Call, int32 Block) const
 	Call.SlotNumbers = Info.SlotNumbers;
 	Call.EntryIds = Info.EntryIds;
 	Call.EntryKeys = Info.EntryKeys;
+	Call.EntryCustomFlags = Info.EntryCustomFlags;
+	Call.EntryFlagNames = Info.EntryFlagNames;
 	Call.EntryArgFirst = Info.EntryArgFirst;
 	Call.EntryArgNum = Info.EntryArgNum;
 	Call.EntryArgValues = Info.EntryArgFirst.Num() > 0 ? Frames.Last().Slots.GetData() : nullptr;
@@ -2623,10 +2625,9 @@ void FBangoInstance::UseUpEntry(int32 Block, int32 Entry, int64 How)
 		return;
 	}
 	const FBangoBlockInfo& Info = Code->Blocks[Block];
-	const uint8 Static = Info.EntryStatic[Entry];
-	if ((Static & (Bango::EntryOnce | Bango::EntryShowOnce)) == 0 || ((Static & Bango::EntryShowOnce) == 0 && How != Bango::UsedUpRan))
+	if (How == Bango::UsedUpRan && (Info.EntryStatic[Entry] & Bango::EntryOnce) == 0)
 	{
-		return; // nothing to keep: only a <once> that ran, or a <showOnce> that ran or was shown, is used up
+		return; // nothing to keep: running uses up only a <once> entry (the command can use up any: UseUpEntry)
 	}
 	const FString Key = GetUsedUpKey(Info, Entry);
 	LastGlobals->DeclarePersistentLocal(Key, FBangoType::Int());
@@ -2647,14 +2648,11 @@ void FBangoInstance::ReadUsedUpEntries(int32 Block, TArray<int64>& Values, const
 	const FBangoBlockInfo& Info = Code->Blocks[Block];
 	for (int32 Entry = 0; Entry < Info.EntryStatic.Num() && Values.IsValidIndex(Bango::EntryHeader + Entry); ++Entry)
 	{
-		const uint8 Static = Info.EntryStatic[Entry];
-		if ((Static & (Bango::EntryOnce | Bango::EntryShowOnce)) == 0)
-		{
-			continue;
-		}
+		// Any entry can have been used up by its command (UseUpEntry); a run counts only while it's <once> (so taking
+		// <once> away re-arms it).
 		const FBangoValue* Value = Globals.Find(GetUsedUpKey(Info, Entry));
 		const int64 Bits = Value && !Value->IsNil() && IsScalar(*Value, EBangoBaseType::Int) ? Value->GetInt() : 0;
-		const bool bUsedUp = (Static & Bango::EntryShowOnce) != 0 ? Bits != 0 : (Bits & Bango::UsedUpRan) != 0;
+		const bool bUsedUp = (Bits & Bango::UsedUpByCommand) != 0 || ((Info.EntryStatic[Entry] & Bango::EntryOnce) != 0 && (Bits & Bango::UsedUpRan) != 0);
 		if (bUsedUp)
 		{
 			Values[Bango::EntryHeader + Entry] |= Bango::EntryUsedUp;
@@ -2672,7 +2670,7 @@ bool FBangoInstance::IsPendingArrowClose() const
 bool FBangoInstance::TakeEntryRequests(int32 Block, bool bOwnCall, FBangoCommandCall& Call, EBangoCommandResult Result, const FString& CommandName)
 {
 	const bool bAsked = Call.bRecheckEntries || Call.WatchEntriesRequest >= 0;
-	if (!bAsked && Call.RunEntryNumber < 0 && Call.ShownEntries.Num() == 0)
+	if (!bAsked && Call.RunEntryNumber < 0 && Call.UsedUpEntries.Num() == 0)
 	{
 		return true; // nearly every call
 	}
@@ -2688,17 +2686,17 @@ bool FBangoInstance::TakeEntryRequests(int32 Block, bool bOwnCall, FBangoCommand
 	const bool bHasEntries = Code && Code->Blocks.IsValidIndex(Block) && Code->Blocks[Block].EntryCount >= 0;
 	if (!bOwnCall || !bHasEntries)
 	{
-		return RuntimeFail(FString::Printf(TEXT("%s: only a block command with entries can run, show or check its entries (RunEntry, EntryShown, RecheckEntries, WatchEntries), from its own handlers."), *CommandName));
+		return RuntimeFail(FString::Printf(TEXT("%s: only a block command with entries can run, use up or check its entries (RunEntry, UseUpEntry, RecheckEntries, WatchEntries), from its own handlers."), *CommandName));
 	}
-	for (const int32 Shown : Call.ShownEntries)
+	for (const int32 UsedUp : Call.UsedUpEntries)
 	{
-		if (Shown < 0 || Shown >= Code->Blocks[Block].EntryCount)
+		if (UsedUp < 0 || UsedUp >= Code->Blocks[Block].EntryCount)
 		{
-			return RuntimeFail(FString::Printf(TEXT("%s: the command showed entry %d, but its block has %d (numbered from 0)."), *CommandName, Shown, Code->Blocks[Block].EntryCount));
+			return RuntimeFail(FString::Printf(TEXT("%s: the command used up entry %d, but its block has %d (numbered from 0)."), *CommandName, UsedUp, Code->Blocks[Block].EntryCount));
 		}
-		UseUpEntry(Block, Shown, Bango::UsedUpShown);
+		UseUpEntry(Block, UsedUp, Bango::UsedUpByCommand);
 	}
-	Call.ShownEntries.Reset();
+	Call.UsedUpEntries.Reset();
 	if (bRecheck && Result != EBangoCommandResult::Pending)
 	{
 		return RuntimeFail(FString::Printf(TEXT("%s: RecheckEntries needs the handler to return Pending: the entries are checked again before its next Poll."), *CommandName));

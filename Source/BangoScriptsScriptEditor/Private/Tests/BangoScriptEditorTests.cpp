@@ -370,7 +370,8 @@ bool FBangoSlotEntriesTest::RunTest(const FString& Parameters)
 	// entry's command drawn in its row; slots, IDs, jumps and flags kept on the node, edited, and written back.
 	FBangoCommandTable Table;
 	FString TableError;
-	TestTrue(TEXT("Talk"), Table.Add(FBangoCommandSignature::Make(TEXT("Talk")).Param(TEXT("Mode"), FBangoType::Int()).Block().Entries(/*bOptional*/ true), TableError));
+	TestTrue(TEXT("Talk"), Table.Add(FBangoCommandSignature::Make(TEXT("Talk")).Param(TEXT("Mode"), FBangoType::Int()).Block().Entries(/*bOptional*/ true)
+		.EntryFlag(TEXT("showOnce"), INVTEXT("Show once"), INVTEXT("Used up when it's shown."), NAME_None, NAME_None, { TEXT("once") }), TableError));
 	TestTrue(TEXT("Say"), Table.Add(FBangoCommandSignature::Make(TEXT("Say")).Param(TEXT("ID"), FBangoType::Int()).Param(TEXT("N"), FBangoType::Int()), TableError));
 	const TCHAR* Source =
 		TEXT("Talk(1)    //@1(10, 0)\n")
@@ -423,11 +424,15 @@ bool FBangoSlotEntriesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("why"), Reason.Contains(TEXT("would come after")));
 	TestTrue(TEXT("two entries in one slot"), Talk->SetEntrySlot(1, 1, Reason) && Talk->EntrySlots == TArray<int32>({ 1, 1 }));
 	TestFalse(TEXT("a fallback before an ordinary entry is refused"), Talk->SetEntryFlag(0, Bango::GraphEntryFallback, true, Reason));
-	TestTrue(TEXT("showOnce turns once off"), Talk->SetEntryFlag(0, Bango::GraphEntryShowOnce, true, Reason) && Talk->EntryFlags[0] == Bango::GraphEntryShowOnce);
+	TestFalse(TEXT("a flag the command doesn't declare is refused"), Talk->SetEntryCustomFlag(0, TEXT("twice"), true, Reason));
+	TestTrue(TEXT("the command's own flag turns off once, which it excludes"), Talk->SetEntryCustomFlag(0, TEXT("showOnce"), true, Reason)
+		&& Talk->EntryFlags[0] == 0 && Talk->HasEntryCustomFlag(0, TEXT("showOnce")));
 	TestFalse(TEXT("a jump that isn't a name is refused"), Talk->SetEntryGoto(0, TEXT("not a name"), Reason));
 	TestTrue(TEXT("a jump"), Talk->SetEntryGoto(0, TEXT("away"), Reason) && Talk->EntryGotos[0] == TEXT("away"));
 	Text = Write();
 	TestTrue(TEXT("edits written"), Text.Contains(TEXT("\t01 ID:000010 Say(1) -> away if (true) <showOnce>;")) && Text.Contains(TEXT("\t01 ID:000011 Say(2) -> away;")));
+	TestTrue(TEXT("once turns off the command's own flag that excludes it"), Talk->SetEntryFlag(0, Bango::GraphEntryOnce, true, Reason)
+		&& !Talk->HasEntryCustomFlag(0, TEXT("showOnce")) && Talk->SetEntryCustomFlag(0, TEXT("showOnce"), true, Reason));
 
 	// Adding, inserting and moving: a new entry in the next slot with a new ID; inserted, it shares the slot above;
 	// moved, IDs go with the entries, and the slot numbers stay with the places.

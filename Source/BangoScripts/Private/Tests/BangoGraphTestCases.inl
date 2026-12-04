@@ -987,7 +987,8 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 			Talk.EntrySlots.Add(4);
 			Talk.EntryIds.Add(123456);
 			Talk.EntryGotos.Add(FString());
-			Talk.EntryFlags.Add(Bango::GraphEntryShowOnce);
+			Talk.EntryFlags.Add(0);
+			Talk.EntryCustomFlags.Add(TEXT("showOnce"));
 			Expect(Bango::WriteGraphText(More, Text, WriteError) && Text.Contains(TEXT("\t04 ID:123456 Ready() if (_b) <showOnce>;")), FString(TEXT("entries: a fourth:\n")) + Text);
 			FBangoGraphDocument Mismatch = Doc;
 			Mismatch.Main.Nodes[1].CaseValues.Add(TEXT(""));

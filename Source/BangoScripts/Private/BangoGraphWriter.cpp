@@ -711,7 +711,16 @@ namespace BangoGraphWriterPrivate
 						Line += Goto.IsEmpty() ? FString() : TEXT(" -> ") + Goto;
 						Line += Condition.IsEmpty() ? FString() : TEXT(" if (") + Condition + TEXT(")");
 						Line += (Flags & Bango::GraphEntryOnce) ? TEXT(" <once>") : TEXT("");
-						Line += (Flags & Bango::GraphEntryShowOnce) ? TEXT(" <showOnce>") : TEXT("");
+						// Its command's own flags (none if the node doesn't say).
+						TArray<FString> CustomFlags;
+						if (Node.EntryCustomFlags.IsValidIndex(Branch))
+						{
+							Node.EntryCustomFlags[Branch].ParseIntoArray(CustomFlags, TEXT(" "));
+						}
+						for (const FString& CustomFlag : CustomFlags)
+						{
+							Line += TEXT(" <") + CustomFlag + TEXT(">");
+						}
 						Line += (Flags & Bango::GraphEntryFallback) ? TEXT(" <fallback>") : TEXT("");
 						Line += TEXT(";");
 						if (bEntryDisabled)

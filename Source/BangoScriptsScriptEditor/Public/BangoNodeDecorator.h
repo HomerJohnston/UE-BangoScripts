@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Textures/SlateIcon.h"
+#include "BangoCommand.h"
 
 class SWidget;
 class UEdGraphNode;
@@ -127,7 +128,7 @@ struct FBangoNodeDecoratorContext
 	TArray<bool> EntryDisabled;
 	/**
 	 * Each entry's slot number, ID (`ID:number`), `-> label` (empty for none) and flags (Bango::GraphEntryOnce,
-	 * GraphEntryShowOnce and GraphEntryFallback, in BangoGraph.h). One per entry.
+	 * GraphEntryFallback, in BangoGraph.h). One per entry.
 	 */
 	TArray<int32> EntrySlots;
 	TArray<int32> EntryIds;
@@ -148,6 +149,17 @@ struct FBangoNodeDecoratorContext
 	TFunction<bool(int32 Entry, int32 Slot, FString& OutError)> SetEntrySlot;
 	TFunction<bool(int32 Entry, const FString& Label, FString& OutError)> SetEntryGoto;
 	TFunction<bool(int32 Entry, uint8 Flag, bool bOn, FString& OutError)> SetEntryFlag;
+	/**
+	 * The command's own entry flags (FBangoCommandSignature::EntryFlag), in order: each one's name, label, tooltip,
+	 * icon and the flags it excludes. And each entry's of them, their names with a space between (empty for none).
+	 */
+	TArray<FBangoEntryFlagInfo> EntryFlagInfos;
+	TArray<FString> EntryCustomFlags;
+	/**
+	 * Turns a flag of the command's own on or off on entry Entry, one undoable change; on turns off the flags it
+	 * excludes and those that exclude it (once and fallback too). False, with why, if it can't.
+	 */
+	TFunction<bool(int32 Entry, const FString& Name, bool bOn, FString& OutError)> SetEntryCustomFlag;
 	/** The `default:` entry (the last; its condition is empty), which passes when none of the others does, or -1. */
 	int32 DefaultEntry = -1;
 	/**

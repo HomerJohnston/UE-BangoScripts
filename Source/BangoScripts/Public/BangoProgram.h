@@ -28,20 +28,19 @@ namespace Bango
 	constexpr int64 EntryAnyRun = 4;
 	constexpr int64 EntryPassed = 1;
 	constexpr int64 EntryHasCondition = 2;
-	/** Used up (a <once> that ran, a <showOnce> that was shown) when the block opened. */
+	/** Used up (a <once> that ran, or one the command used up: UseUpEntry) when the block opened. */
 	constexpr int64 EntryUsedUp = 4;
 	/** Eligible: passed, not used up, and for a fallback, no other entry eligible and none run. */
 	constexpr int64 EntryEligible = 8;
 	/** FBangoBlockInfo::EntryStatic bits. */
 	constexpr uint8 EntryOnce = 1;
-	constexpr uint8 EntryShowOnce = 2;
 	constexpr uint8 EntryFallback = 4;
 	constexpr uint8 EntryHasTarget = 8;
 	/** The global-store key a used-up entry is kept under (FBangoGlobalStore::DeclarePersistentLocal): this, the owner, '|', the ID. */
 	inline const TCHAR* UsedUpEntryPrefix = TEXT("%entry ");
-	/** In a used-up entry's value: it ran (<once>), it was shown (<showOnce>). */
+	/** In a used-up entry's value: it ran (counts for a <once> entry), the command used it up (FBangoCommandCall::UseUpEntry; counts for any). */
 	constexpr int64 UsedUpRan = 1;
-	constexpr int64 UsedUpShown = 2;
+	constexpr int64 UsedUpByCommand = 2;
 	/** The entry slot's elements before the entries' own: the entry running, and the flags. */
 	constexpr int32 EntryHeader = 2;
 	/** A WaitBegin instruction's B: which values it takes off the stack (pushed in this order). */
@@ -258,8 +257,12 @@ struct FBangoBlockInfo
 	TArray<int32> EntryIds;
 	/** Each entry's text key, for one keyed by its text (FBangoCommandSignature::EntryIdFromTextKey), else empty. */
 	TArray<FString> EntryKeys;
-	/** Each entry's Bango::EntryOnce, EntryShowOnce, EntryFallback and EntryHasTarget bits. */
+	/** Each entry's Bango::EntryOnce, EntryFallback and EntryHasTarget bits. */
 	TArray<uint8> EntryStatic;
+	/** Each entry's flags of its block command's own (FBangoCommandSignature::EntryFlags): bit i for flag i. */
+	TArray<uint32> EntryCustomFlags;
+	/** The block command's own entry flags' names, in order (bit i of EntryCustomFlags is EntryFlagNames[i]). */
+	TArray<FString> EntryFlagNames;
 	/** With ReadsEntryArgs: each entry's first argument slot (its target first, if it has one) and how many, else empty. */
 	TArray<int32> EntryArgFirst;
 	TArray<int32> EntryArgNum;
