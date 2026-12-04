@@ -661,7 +661,8 @@ TSharedRef<SWidget> SBangoGraphNode::MakeCaseValueBox(int32 Case, const FBangoCo
 					+ SWidgetSwitcher::Slot()
 					[
 						SNew(STextBlock)
-						.Text(bEmpty ? (bEntry ? LOCTEXT("EntryAlways", "Always") : LOCTEXT("CaseValueMissing", "value")) : FText::FromString(Values))
+						.Text(bEmpty ? (View && View->HintText.IsSet() ? View->HintText.GetValue() // the decorator's hint (empty: none)
+							: bEntry ? LOCTEXT("EntryAlways", "Always") : LOCTEXT("CaseValueMissing", "value")) : FText::FromString(Values))
 						.Font(bEmpty ? FCoreStyle::GetDefaultFontStyle("Italic", 8) : Font)
 						.ColorAndOpacity(bEmpty ? FSlateColor(EmptyColor) : FSlateColor::UseForeground())
 						.OverflowPolicy(ETextOverflowPolicy::Ellipsis)

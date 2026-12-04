@@ -46,6 +46,11 @@ struct FBangoConditionView
 	FString Shown;
 	/** The condition to write for the text typed, as SetEntryCondition takes it (empty: `entry:`); unbound: as typed. */
 	TFunction<FString(const FString& Typed)> Write;
+	/**
+	 * Shown in the box while it's empty (and not being typed in). Unset: the usual "Always". Set empty: no hint, the box
+	 * is blank (for a row that already says what an empty condition means, as a "Say:" button).
+	 */
+	TOptional<FText> HintText;
 };
 
 /** What a decorator is told about one node. */
@@ -157,7 +162,7 @@ struct FBangoNodeDecoratorContext
 	 */
 	TFunction<TSharedRef<SWidget>(int32 Entry)> MakeEntryConditionWidget;
 	/**
-	 * As MakeEntryConditionWidget, but the box shows and edits View.Shown (the hint "Always" when it's empty), and what's
+	 * As MakeEntryConditionWidget, but the box shows and edits View.Shown (when it's empty, View.HintText if set, else the hint "Always"), and what's
 	 * typed is written as View.Write(Typed) (unbound: as typed): for a row that stands for part of the condition
 	 * itself, as a "Skip if:" button for the `!( )` around it. Everything else about the box is as usual.
 	 */
