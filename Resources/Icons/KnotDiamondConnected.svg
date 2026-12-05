@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12">
+  <!-- a compact Go To node's knot, wired: a filled diamond (white: tinted when drawn) -->
+  <polygon points="6,0.5 11.5,6 6,11.5 0.5,6" fill="#FFFFFF"/>
+</svg>

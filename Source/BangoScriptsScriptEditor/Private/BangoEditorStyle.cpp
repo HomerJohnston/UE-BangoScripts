@@ -70,6 +70,10 @@ void FBangoEditorStyle::Initialize()
 	const FVector2D PinIconSize(SBangoGraphPin::PinSize, SBangoGraphPin::PinSize);
 	StyleSet->Set("Bango.Pin.Connected", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/PinConnected"), TEXT(".svg")), PinIconSize));
 	StyleSet->Set("Bango.Pin.Disconnected", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/PinDisconnected"), TEXT(".svg")), PinIconSize));
+	// A compact Go To node's knot: a diamond, a little bigger than a pin's circle so it reads as a diamond.
+	const FVector2D DiamondSize(SBangoGraphPin::PinSize + 2.0f, SBangoGraphPin::PinSize + 2.0f);
+	StyleSet->Set("Bango.Knot.Diamond.Connected", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/KnotDiamondConnected"), TEXT(".svg")), DiamondSize));
+	StyleSet->Set("Bango.Knot.Diamond.Disconnected", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/KnotDiamondDisconnected"), TEXT(".svg")), DiamondSize));
 	// A Then output's label: a dot, and an arrow pointing away from it (Resources/Icons/PinThen.svg, 14 by 8).
 	StyleSet->Set("Bango.Pin.Then", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/PinThen"), TEXT(".svg")), FVector2D(14.0f, 8.0f)));
 	// A Go To node's button that shows its label: an arrow into a ring (Resources/Icons/GotoLabel.svg, 12 by 12).
@@ -201,6 +205,15 @@ const FSlateBrush* FBangoEditorStyle::GetEntryFlagIcon(uint8 Flag)
 const FSlateBrush* FBangoEditorStyle::GetThenIcon()
 {
 	return StyleSet.IsValid() ? StyleSet->GetBrush("Bango.Pin.Then") : nullptr;
+}
+
+const FSlateBrush* FBangoEditorStyle::GetDiamondKnotBrush(bool bConnected)
+{
+	if (!StyleSet.IsValid())
+	{
+		return GetPinBrush(bConnected);
+	}
+	return StyleSet->GetBrush(bConnected ? "Bango.Knot.Diamond.Connected" : "Bango.Knot.Diamond.Disconnected");
 }
 
 const FSlateBrush* FBangoEditorStyle::GetGotoLabelIcon()

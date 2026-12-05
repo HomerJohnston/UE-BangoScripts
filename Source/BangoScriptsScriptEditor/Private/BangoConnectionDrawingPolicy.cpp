@@ -10,6 +10,7 @@
 #include "GraphEditorSettings.h"
 #include "Rendering/DrawElements.h"
 #include "SGraphNode.h"
+#include "SGraphPanel.h"
 #include "SGraphPin.h"
 
 namespace BangoConnectionDrawingPolicyPrivate
@@ -282,6 +283,64 @@ void FBangoConnectionDrawingPolicy::DrawWirePath(int32 LayerId, const TArray<FVe
 	}
 }
 
+void FBangoConnectionDrawingPolicy::MakeRoundedPoints(const TArray<FVector2f>& Points, float Radius, TArray<FVector2f>& OutPoints)
+{
+	// DrawWirePath's corners, the same cuts and arcs, sampled into points instead of drawn.
+	OutPoints.Reset();
+	const int32 Last = Points.Num() - 1;
+	if (Last < 0)
+	{
+		return;
+	}
+	OutPoints.Add(Points[0]);
+	for (int32 Corner = 1; Corner < Last; ++Corner)
+	{
+		const FVector2f In = Points[Corner] - Points[Corner - 1];
+		const FVector2f Out = Points[Corner + 1] - Points[Corner];
+		const float InLength = In.Size();
+		const float OutLength = Out.Size();
+		float Cut = 0.0f;
+		float Turn = 0.0f;
+		if (Radius > 0.0f && InLength > KINDA_SMALL_NUMBER && OutLength > KINDA_SMALL_NUMBER)
+		{
+			Turn = FMath::Acos(FMath::Clamp(FVector2f::DotProduct(In / InLength, Out / OutLength), -1.0f, 1.0f));
+			if (Turn > 0.01f && Turn < UE_PI - 0.01f)
+			{
+				const float MaxIn = Corner - 1 == 0 ? InLength : InLength * 0.5f;
+				const float MaxOut = Corner + 1 == Last ? OutLength : OutLength * 0.5f;
+				Cut = FMath::Min3(Radius * FMath::Tan(Turn * 0.5f), MaxIn, MaxOut);
+			}
+		}
+		if (Cut <= 0.0f)
+		{
+			OutPoints.Add(Points[Corner]);
+			continue;
+		}
+		const FVector2f InDirection = In / InLength;
+		const FVector2f OutDirection = Out / OutLength;
+		const FVector2f ArcStart = Points[Corner] - InDirection * Cut;
+		const FVector2f ArcEnd = Points[Corner] + OutDirection * Cut;
+		const float FittedRadius = Cut / FMath::Tan(Turn * 0.5f);
+		const float TangentLength = 4.0f * FMath::Tan(Turn * 0.25f) * FittedRadius;
+		// The arc as the cubic Slate would draw for that spline: control points a third of each tangent in.
+		const FVector2f P0 = ArcStart;
+		const FVector2f P1 = ArcStart + InDirection * (TangentLength / 3.0f);
+		const FVector2f P2 = ArcEnd - OutDirection * (TangentLength / 3.0f);
+		const FVector2f P3 = ArcEnd;
+		constexpr int32 ArcPieces = 8;
+		for (int32 i = 0; i <= ArcPieces; ++i)
+		{
+			const float T = (float)i / (float)ArcPieces;
+			const float U = 1.0f - T;
+			OutPoints.Add(P0 * (U * U * U) + P1 * (3.0f * U * U * T) + P2 * (3.0f * U * T * T) + P3 * (T * T * T));
+		}
+	}
+	if (Last > 0)
+	{
+		OutPoints.Add(Points[Last]);
+	}
+}
+
 void FBangoConnectionDrawingPolicy::DrawDashedPath(int32 LayerId, const TArray<FVector2f>& Points, float Dash, float Gap, float Thickness, const FLinearColor& Color)
 {
 	const float Period = Dash + Gap;
@@ -340,6 +399,22 @@ bool FBangoConnectionDrawingPolicy::GetPinPoint(const UEdGraphPin* Pin, FVector2
 	return true;
 }
 
+bool FBangoConnectionDrawingPolicy::GetPinCenter(const UEdGraphPin* Pin, FVector2f& OutPoint) const
+{
+	const TSharedPtr<SGraphPin>* Widget = Pin ? PinToPinWidgetMap.Find(const_cast<UEdGraphPin*>(Pin)) : nullptr;
+	if (!Widget || !Widget->IsValid() || !PinGeometries)
+	{
+		return false;
+	}
+	const FArrangedWidget* Arranged = PinGeometries->Find(StaticCastSharedRef<SWidget>(Widget->ToSharedRef()));
+	if (!Arranged)
+	{
+		return false;
+	}
+	OutPoint = FVector2f(Arranged->Geometry.GetAbsolutePosition()) + FVector2f(Arranged->Geometry.GetAbsoluteSize()) * 0.5f;
+	return true;
+}
+
 void FBangoConnectionDrawingPolicy::MakeSplinePoints(const FVector2f& Start, const FVector2f& StartTangent, const FVector2f& End, const FVector2f& EndTangent, TArray<FVector2f>& OutPoints)
 {
 	// Slate draws a spline as the cubic Bezier through these control points.
@@ -374,15 +449,22 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 	}
 	// Each label: its name, where its line ends. Each jump (a Go To node, or an entry's `->`): its label's name, where
 	// its line starts.
+	// Top and Bottom: the node's, for a line going back to the left to pass above, below or between them.
 	struct FLabelEnd
 	{
 		FString Name;
 		FVector2f End;
+		float Top = 0.0f;
+		float Bottom = 0.0f;
+		bool bSelected = false;
 	};
 	struct FJumpStart
 	{
 		FString Name;
 		FVector2f Start;
+		float Top = 0.0f;
+		float Bottom = 0.0f;
+		bool bSelected = false;
 	};
 	TArray<FLabelEnd> Labels;
 	TArray<FJumpStart> Jumps;
@@ -391,6 +473,9 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 		const FArrangedWidget& Arranged = ArrangedNodes[i];
 		const TSharedRef<SGraphNode> Widget = StaticCastSharedRef<SGraphNode>(Arranged.Widget);
 		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Widget->GetNodeObj());
+		// A selected end draws its lines light blue (Goto Line Selected Color).
+		const TSharedPtr<SGraphPanel> Panel = Widget->GetOwnerPanel();
+		const bool bNodeSelected = Node && Panel.IsValid() && Panel->SelectionManager.IsNodeSelected(const_cast<UBangoEdGraphNode*>(Node));
 		if (!Node || Node->IsDisabledNode())
 		{
 			continue;
@@ -401,22 +486,38 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 		const EBangoGraphNodeKind Kind = Node->GetKind();
 		if (Kind == EBangoGraphNodeKind::Label)
 		{
-			// Its input pin, as a curve (where it's drawn); else its left side, halfway down.
+			// Its input pin, where a wire into it ends (else its left side, halfway down); a compact label's knot.
 			FLabelEnd& Label = Labels.AddDefaulted_GetRef();
+			Label.bSelected = bNodeSelected;
+			Label.Top = Position.Y;
+			Label.Bottom = Position.Y + Size.Y;
 			Label.Name = Node->Text.TrimStartAndEnd();
 			Label.End = FVector2f(Position.X, Position.Y + Size.Y * 0.5f);
-			if (Wires->bGotoLinesAsCurves)
+			if (Node->IsCompactJump())
+			{
+				Label.End = Position + Size * 0.5f;
+				GetPinCenter(Node->GetInputPin(), Label.End);
+			}
+			else
 			{
 				GetPinPoint(Node->GetInputPin(), Label.End);
 			}
 		}
 		else if (Kind == EBangoGraphNodeKind::Goto)
 		{
-			// Its Then pin, as a curve (where it's drawn); else its right side, halfway down.
+			// Its Then pin, where a wire from it starts (else its right side, halfway down); a compact goto's knot.
 			FJumpStart& Jump = Jumps.AddDefaulted_GetRef();
+			Jump.bSelected = bNodeSelected;
+			Jump.Top = Position.Y;
+			Jump.Bottom = Position.Y + Size.Y;
 			Jump.Name = Node->Text.TrimStartAndEnd();
 			Jump.Start = RightMiddle;
-			if (Wires->bGotoLinesAsCurves)
+			if (Node->IsCompactJump())
+			{
+				Jump.Start = Position + Size * 0.5f;
+				GetPinCenter(Node->GetInputPin(), Jump.Start);
+			}
+			else
 			{
 				GetPinPoint(Node->GetNextPin(), Jump.Start);
 			}
@@ -433,6 +534,9 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 					continue;
 				}
 				FJumpStart& Jump = Jumps.AddDefaulted_GetRef();
+				Jump.bSelected = bNodeSelected;
+				Jump.Top = Position.Y;
+				Jump.Bottom = Position.Y + Size.Y;
 				Jump.Name = Name;
 				Jump.Start = RightMiddle;
 				if (Node->EntryGotoAnchors.IsValidIndex(Entry) && GFrameCounter - Node->EntryGotoAnchors[Entry].Frame <= 1)
@@ -445,6 +549,8 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 
 	const float Kink = Wires->KinkDistance * ZoomFactor;
 	TArray<FVector2f> Points;
+	// Two passes: the lines of selected gotos and labels (light blue) last, so they're drawn over the others.
+	for (int32 Pass = 0; Pass < 2; ++Pass)
 	for (const FJumpStart& Jump : Jumps)
 	{
 		if (Jump.Name.IsEmpty())
@@ -453,21 +559,59 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 		}
 		for (const FLabelEnd& Label : Labels)
 		{
-			if (Label.Name != Jump.Name)
+			const bool bSelected = Jump.bSelected || Label.bSelected;
+			if (Label.Name != Jump.Name || bSelected != (Pass == 1))
 			{
 				continue;
 			}
-			if (Wires->bGotoLinesAsCurves)
+			// Far apart (more than Goto Line Curve Distance, in graph units): curved as Blueprint's wires are. Near:
+			// shaped as Bango's wires are.
+			const float GraphDistance = FVector2f::Distance(Jump.Start, Label.End) / FMath::Max(ZoomFactor, KINDA_SMALL_NUMBER);
+			const bool bCurved = GraphDistance > Wires->GotoLineCurveDistance;
+			if (Label.End.X < Jump.Start.X + Kink * 2.0f)
 			{
-				// Curved as Blueprint's wires are.
+				// The label is to the left (back): out of the goto to the right, sharply up or down, across clear of
+				// both nodes, and down or up into the label from its left. Between the nodes when there's room;
+				// otherwise above them both. Curved lines turn wider, so they still read as curves.
+				const float Turn = bCurved ? Kink * 2.0f : Kink;
+				float Y;
+				if (Jump.Bottom + Kink * 2.0f <= Label.Top)
+				{
+					Y = (Jump.Bottom + Label.Top) * 0.5f;
+				}
+				else if (Label.Bottom + Kink * 2.0f <= Jump.Top)
+				{
+					Y = (Label.Bottom + Jump.Top) * 0.5f;
+				}
+				else
+				{
+					Y = FMath::Min(Jump.Top, Label.Top) - Kink;
+				}
+				TArray<FVector2f> Corners;
+				Corners.Add(Jump.Start);
+				Corners.Add(FVector2f(Jump.Start.X + Turn, Jump.Start.Y));
+				Corners.Add(FVector2f(Jump.Start.X + Turn, Y));
+				Corners.Add(FVector2f(Label.End.X - Turn, Y));
+				Corners.Add(FVector2f(Label.End.X - Turn, Label.End.Y));
+				Corners.Add(Label.End);
+				const float Radius = bCurved ? Turn : Wires->KinkRadius * ZoomFactor;
+				MakeRoundedPoints(Corners, Radius, Points);
+			}
+			else if (bCurved)
+			{
 				const FVector2f Tangent = ComputeSplineTangent(Jump.Start, Label.End);
 				MakeSplinePoints(Jump.Start, Tangent, Label.End, Tangent, Points);
 			}
 			else
 			{
-				MakeWirePath(Jump.Start, Label.End, Kink, Kink, Wires->BackWireDrop * ZoomFactor, Points);
+				// Shaped as a wire is (DrawConnection): its kinks and its rounded corners.
+				TArray<FVector2f> Corners;
+				MakeWirePath(Jump.Start, Label.End, Kink, Kink, Wires->BackWireDrop * ZoomFactor, Corners);
+				MakeRoundedPoints(Corners, Wires->KinkRadius * ZoomFactor, Points);
 			}
-			DrawDashedPath(WireLayerID, Points, Wires->GotoLineDash * ZoomFactor, Wires->GotoLineGap * ZoomFactor, Wires->GotoLineThickness, Wires->GotoLineColor);
+			// Light blue while the goto (or the entry's node) or the label is selected.
+			DrawDashedPath(WireLayerID, Points, Wires->GotoLineDash * ZoomFactor, Wires->GotoLineGap * ZoomFactor,
+				Wires->GotoLineThickness, bSelected ? Wires->GotoLineSelectedColor : Wires->GotoLineColor);
 		}
 	}
 }

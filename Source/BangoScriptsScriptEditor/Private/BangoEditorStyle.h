@@ -36,6 +36,9 @@ public:
 	/** An exec pin's circle: filled when connected, a ring when not. Never null once the style is initialized. */
 	static const FSlateBrush* GetPinBrush(bool bConnected);
 
+	/** A compact Go To node's knot (names that start with _): a diamond, filled when wired, an outline when not. Never null once the style is initialized. */
+	static const FSlateBrush* GetDiamondKnotBrush(bool bConnected);
+
 	/** A Then output's label, in place of the word: a dot with an arrow pointing away from it, white (tint it). Null before the style is initialized. */
 	static const FSlateBrush* GetThenIcon();
 

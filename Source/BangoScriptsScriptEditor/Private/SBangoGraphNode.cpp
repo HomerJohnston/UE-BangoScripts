@@ -42,6 +42,9 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/SNullWidget.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Widgets/Text/SInlineEditableTextBlock.h"
+#include "Widgets/SOverlay.h"
+#include "SCommentBubble.h"
 
 #define LOCTEXT_NAMESPACE "SBangoGraphNode"
 
@@ -104,7 +107,20 @@ FReply SBangoGraphNode::OnPreviewMouseButtonDown(const FGeometry& MyGeometry, co
 
 void SBangoGraphNode::UpdateGraphNode()
 {
-	SGraphNode::UpdateGraphNode();
+	// The form is picked each time the node is built: renaming a label or goto to or from a name with _ switches it.
+	bCompact = BangoNode && BangoNode->IsCompactJump();
+	if (bCompact)
+	{
+		UpdateCompactGraphNode();
+	}
+	else
+	{
+		RemoveSlot(ENodeZone::BottomCenter); // the compact form's name
+		CompactName.Reset();
+		CompactNameBox.Reset();
+		CompactComment.Reset();
+		SGraphNode::UpdateGraphNode();
+	}
 	if (bConstructed)
 	{
 		// With the same layout scale (the graph's zoom) the node was last laid out with.
@@ -410,6 +426,28 @@ void SBangoGraphNode::AddPin(const TSharedRef<SGraphPin>& PinToAdd)
 {
 	using namespace BangoGraphNodeStyle;
 	PinToAdd->SetOwner(SharedThis(this));
+	if (bCompact)
+	{
+		// As a reroute's (SGraphNodeKnot::AddPin): the input and the output one on top of the other. A goto's output
+		// is there only while something is wired from it.
+		PinToAdd->SetShowLabel(false);
+		if (PinToAdd->GetDirection() == EGPD_Input)
+		{
+			LeftNodeBox->AddSlot().AutoHeight().HAlign(HAlign_Left).VAlign(VAlign_Center)[ PinToAdd ];
+			InputPins.Add(PinToAdd);
+		}
+		else
+		{
+			const TWeakObjectPtr<UBangoEdGraphNode> WeakNode = BangoNode;
+			PinToAdd->SetVisibility(TAttribute<EVisibility>::CreateLambda([WeakNode]()
+			{
+				return SBangoJumpKnotPin::ShowsOutput(WeakNode.Get()) ? EVisibility::Visible : EVisibility::Collapsed;
+			}));
+			RightNodeBox->AddSlot().AutoHeight().HAlign(HAlign_Right).VAlign(VAlign_Center)[ PinToAdd ];
+			OutputPins.Add(PinToAdd);
+		}
+		return;
+	}
 	const FMargin BodyInset = GetDefault<UGraphEditorSettings>()->GetNonPinNodeBodyPadding();
 	const float HalfPin = SBangoGraphPin::PinSize * 0.5f;
 	if (const TSharedPtr<SBox>* PinSlot = PinToAdd->GetPinObj() ? PinSlots.Find(PinToAdd->GetPinObj()->PinName) : nullptr)
@@ -1608,6 +1646,226 @@ TSharedRef<SWidget> SBangoGraphNode::CreateTitleWidget(TSharedPtr<SNodeTitle> No
 		[
 			MakeExpressionToggle()
 		];
+}
+
+TSharedPtr<SGraphPin> SBangoGraphNode::CreatePinWidget(UEdGraphPin* Pin) const
+{
+	if (bCompact)
+	{
+		return SNew(SBangoJumpKnotPin, Pin);
+	}
+	return SGraphNode::CreatePinWidget(Pin);
+}
+
+const FSlateBrush* SBangoGraphNode::GetShadowBrush(bool bSelected) const
+{
+	if (bCompact)
+	{
+		return bSelected ? FAppStyle::GetBrush(TEXT("Graph.Node.ShadowSelected")) : FAppStyle::GetNoBrush();
+	}
+	return SGraphNode::GetShadowBrush(bSelected);
+}
+
+void SBangoGraphNode::UpdateCompactGraphNode()
+{
+	// SBangoRerouteNode::UpdateGraphNode, with the name above the knot and the statement as the tooltip.
+	InputPins.Empty();
+	OutputPins.Empty();
+	RightNodeBox.Reset();
+	LeftNodeBox.Reset();
+	EditBoxes.Reset();
+	EditingField = INDEX_NONE;
+	SetupErrorReporting();
+
+	const TWeakObjectPtr<UBangoEdGraphNode> WeakNode = BangoNode;
+	const float Size = SBangoRerouteNode::GetSize();
+	GetOrAddSlot(ENodeZone::Center)
+		.HAlign(HAlign_Center)
+		.VAlign(VAlign_Center)
+		[
+			SNew(SOverlay)
+			.ToolTipText(this, &SBangoGraphNode::GetCompactToolTip)
+			+ SOverlay::Slot()
+			[
+				// The area to grab to move the node: two grid squares, so the knot in its middle is on a grid line.
+				SNew(SBox)
+				.WidthOverride(Size)
+				.HeightOverride(Size)
+				.Visibility(EVisibility::Visible)
+				.Cursor(EMouseCursor::CardinalCross)
+			]
+			+ SOverlay::Slot()
+			.HAlign(HAlign_Center)
+			.VAlign(VAlign_Center)
+			[
+				SNew(SOverlay)
+				+ SOverlay::Slot()[ SAssignNew(LeftNodeBox, SVerticalBox) ]
+				+ SOverlay::Slot()[ SAssignNew(RightNodeBox, SVerticalBox) ]
+			]
+		];
+
+	// The name, centred just above the knot, as written (with its _): a goto's after an arrow. It takes no room in
+	// the node (a slot of its own, placed by GetCompactNameOffset), so the knot stays on the grid. Double-click it to
+	// rename the label or goto.
+	SAssignNew(CompactName, SInlineEditableTextBlock)
+		.Text_Lambda([WeakNode]()
+		{
+			const UBangoEdGraphNode* Node = WeakNode.Get();
+			return Node ? FText::FromString(Node->Text.TrimStartAndEnd()) : FText::GetEmpty();
+		})
+		.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
+		.ColorAndOpacity_Lambda([WeakNode]()
+		{
+			const UBangoEdGraphNode* Node = WeakNode.Get();
+			const bool bError = Node && Node->bHasCompilerMessage && Node->ErrorType <= EMessageSeverity::Error;
+			FLinearColor Color = bError ? FLinearColor(0.95f, 0.35f, 0.3f) : FLinearColor(0.75f, 0.75f, 0.75f);
+			if (Node && Node->IsDisabledNode())
+			{
+				Color.A *= 0.35f;
+			}
+			return FSlateColor(Color);
+		})
+		.OnVerifyTextChanged(this, &SBangoGraphNode::OnCompactNameVerify)
+		.OnTextCommitted(this, &SBangoGraphNode::OnCompactNameCommitted)
+		.IsReadOnly_Lambda([this]() { return !IsEditable.Get(); });
+	const bool bGoto = BangoNode->GetKind() == EBangoGraphNodeKind::Goto;
+	CompactNameBox = SNew(SBorder)
+			.BorderImage(FAppStyle::GetNoBrush())
+			.Padding(0.0f)
+			.ToolTipText(this, &SBangoGraphNode::GetCompactToolTip)
+			.OnMouseDoubleClick_Lambda([this](const FGeometry&, const FPointerEvent&)
+			{
+				if (CompactName.IsValid() && IsEditable.Get())
+				{
+					CompactName->EnterEditingMode();
+				}
+				return FReply::Handled();
+			})
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.Visibility(bGoto ? EVisibility::Visible : EVisibility::Collapsed)
+					.Text(FText::AsCultureInvariant(TEXT("\u2192 ")))
+					.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
+					.ColorAndOpacity(FLinearColor(0.75f, 0.75f, 0.75f, 0.8f))
+				]
+				+ SHorizontalBox::Slot()
+				.AutoWidth()
+				.VAlign(VAlign_Center)
+				[
+					CompactName.ToSharedRef()
+				]
+			];
+	GetOrAddSlot(ENodeZone::BottomCenter)
+		.SlotOffset2f(TAttribute<FVector2f>(this, &SBangoGraphNode::GetCompactNameOffset))
+		.SlotSize2f(TAttribute<FVector2f>(this, &SBangoGraphNode::GetCompactNameSize))
+		[
+			CompactNameBox.ToSharedRef()
+		];
+
+	SAssignNew(CompactComment, SCommentBubble)
+		.GraphNode(GraphNode)
+		.Text(this, &SBangoGraphNode::GetNodeComment)
+		.OnTextCommitted(this, &SBangoGraphNode::OnCommentTextCommitted)
+		.EnableTitleBarBubble(true)
+		.EnableBubbleCtrls(true)
+		.AllowPinning(true)
+		.ColorAndOpacity(GetDefault<UGraphEditorSettings>()->DefaultCommentNodeTitleColor)
+		.GraphLOD(this, &SBangoGraphNode::GetCurrentLOD)
+		.IsGraphNodeHovered(this, &SBangoGraphNode::IsHovered)
+		.OnToggled(this, &SBangoGraphNode::OnCommentBubbleToggled);
+	GetOrAddSlot(ENodeZone::TopCenter)
+		.SlotOffset2f(TAttribute<FVector2f>(this, &SBangoGraphNode::GetCompactCommentOffset))
+		.SlotSize2f(TAttribute<FVector2f>(CompactComment.Get(), &SCommentBubble::GetSize2f))
+		.AllowScaling(TAttribute<bool>(CompactComment.Get(), &SCommentBubble::IsScalingAllowed))
+		.VAlign(VAlign_Top)
+		[
+			CompactComment.ToSharedRef()
+		];
+
+	CreatePinWidgets();
+}
+
+FVector2f SBangoGraphNode::GetCompactNameSize() const
+{
+	return CompactNameBox.IsValid() ? FVector2f(CompactNameBox->GetDesiredSize()) : FVector2f::ZeroVector;
+}
+
+FVector2f SBangoGraphNode::GetCompactNameOffset() const
+{
+	// Centred on the knot, its bottom a little above the knot's top.
+	const float Size = SBangoRerouteNode::GetSize();
+	const FVector2f NameSize = GetCompactNameSize();
+	const float KnotTop = Size * 0.5f - SBangoGraphPin::PinSize * 0.5f;
+	return FVector2f((Size - NameSize.X) * 0.5f, KnotTop - 2.0f - NameSize.Y);
+}
+
+FVector2f SBangoGraphNode::GetCompactCommentOffset() const
+{
+	const FVector2f Bubble = CompactComment.IsValid() ? CompactComment->GetSize2f() : FVector2f::ZeroVector;
+	const float Size = SBangoRerouteNode::GetSize();
+	return FVector2f((Size - Bubble.X) * 0.5f, GetCompactNameOffset().Y - 2.0f - Bubble.Y);
+}
+
+FText SBangoGraphNode::GetCompactToolTip() const
+{
+	if (!BangoNode)
+	{
+		return FText::GetEmpty();
+	}
+	FString Tip = FString::Printf(TEXT("%s %s;"), BangoNode->GetKind() == EBangoGraphNodeKind::Goto ? TEXT("goto") : TEXT("label"), *BangoNode->Text.TrimStartAndEnd());
+	if (!BangoNode->NodeComment.IsEmpty())
+	{
+		Tip += TEXT("\n\n") + BangoNode->NodeComment;
+	}
+	if (BangoNode->bHasCompilerMessage && !BangoNode->ErrorMsg.IsEmpty())
+	{
+		Tip += TEXT("\n\n") + BangoNode->ErrorMsg;
+	}
+	return FText::FromString(Tip);
+}
+
+bool SBangoGraphNode::OnCompactNameVerify(const FText& NewText, FText& OutError)
+{
+	// A name: letters, digits and _, not starting with a digit (the same check as typing it in a full node's field).
+	const FString Name = NewText.ToString().TrimStartAndEnd();
+	bool bValid = !Name.IsEmpty() && !FChar::IsDigit(Name[0]);
+	for (const TCHAR Char : Name)
+	{
+		bValid = bValid && (FChar::IsAlnum(Char) || Char == TEXT('_'));
+	}
+	if (!bValid)
+	{
+		OutError = LOCTEXT("CompactNameInvalid", "A label's name is letters, digits and _, and doesn't start with a digit.");
+	}
+	return bValid;
+}
+
+void SBangoGraphNode::OnCompactNameCommitted(const FText& NewText, ETextCommit::Type CommitType)
+{
+	if (!BangoNode || CommitType == ETextCommit::OnCleared)
+	{
+		return;
+	}
+	// As editing a full node's field: one undoable change. A name without _ turns the node back into a full one (the
+	// node is built again, and picks its form).
+	FString Error;
+	if (!BangoNode->SetFieldValue(0, NewText.ToString().TrimStartAndEnd(), Error) && !Error.IsEmpty())
+	{
+		FNotificationInfo Info(FText::FromString(Error));
+		Info.ExpireDuration = 6.0f;
+		Info.bUseSuccessFailIcons = true;
+		if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+		{
+			Item->SetCompletionState(SNotificationItem::CS_Fail);
+		}
+		return;
+	}
+	RefreshSoon();
 }
 
 TSharedRef<SWidget> SBangoGraphNode::MakeGotoLabelButton()

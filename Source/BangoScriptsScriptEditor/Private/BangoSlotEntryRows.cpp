@@ -2,7 +2,11 @@
 
 #include "BangoCommand.h"
 #include "BangoEditorStyle.h"
+#include "BangoEdGraphNode.h"
 #include "BangoGraph.h"
+#include "Containers/Ticker.h"
+#include "HAL/PlatformTime.h"
+#include "Framework/Application/SlateApplication.h"
 #include "SBangoEntryDragRow.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Styling/AppStyle.h"
@@ -135,6 +139,15 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 	}
 	const TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
 	const int32 Count = Context.EntryConditions.Num();
+	// Enter in a slot box moves on to the next entry's: the boxes are kept on the node, as the rows are built again
+	// after an edit, and the one waiting for focus gets it once it's drawn.
+	UBangoEdGraphNode* const BangoNode = Cast<UBangoEdGraphNode>(Context.GraphNode);
+	const TWeakObjectPtr<UBangoEdGraphNode> WeakNode = BangoNode;
+	if (BangoNode)
+	{
+		BangoNode->SlotEntryBoxes.Reset();
+		BangoNode->SlotEntryBoxes.SetNum(Count);
+	}
 	for (int32 Entry = 0; Entry < Count; ++Entry)
 	{
 		const int32 Slot = Context.EntrySlots.IsValidIndex(Entry) ? Context.EntrySlots[Entry] : 0;
@@ -153,28 +166,71 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 
 		// Its slot: a whole number; the slots go up (the node checks).
 		const TFunction<bool(int32, int32, FString&)> SetSlot = Context.SetEntrySlot;
+		const TSharedRef<SEditableTextBox> SlotEdit = SNew(SEditableTextBox)
+			.Text(FText::FromString(FString::Printf(TEXT("%02d"), Slot)))
+			.Font(SmallFont())
+			.SelectAllTextWhenFocused(true)
+			.ToolTipText(LOCTEXT("SlotTip", "Its slot. Each slot offers its first entry whose condition passes and that isn't used up; the entries' slots go up. Enter moves on to the next entry's slot."))
+			.OnTextCommitted_Lambda([SetSlot, Entry, Slot, Count, WeakNode](const FText& Text, ETextCommit::Type CommitType)
+			{
+				const FString Typed = Text.ToString().TrimStartAndEnd();
+				if (!IsWholeNumber(Typed))
+				{
+					Notify(TEXT("A slot is a whole number, like 1 or 02."));
+					return;
+				}
+				// Enter: the next entry's slot box gets focus (the one drawn after this edit, if the rows are built
+				// again, or the one there now, if they aren't), on the next frame, once this commit is over.
+				UBangoEdGraphNode* Node = WeakNode.Get();
+				if (CommitType == ETextCommit::OnEnter && Node && Entry + 1 < Count)
+				{
+					Node->PendingSlotFocusEntry = Entry + 1;
+					Node->PendingSlotFocusTime = FPlatformTime::Seconds();
+					FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakNode](float)
+					{
+						UBangoEdGraphNode* Waiting = WeakNode.Get();
+						if (Waiting && Waiting->SlotEntryBoxes.IsValidIndex(Waiting->PendingSlotFocusEntry))
+						{
+							if (const TSharedPtr<SWidget> Box = Waiting->SlotEntryBoxes[Waiting->PendingSlotFocusEntry].Pin())
+							{
+								FSlateApplication::Get().SetKeyboardFocus(Box, EFocusCause::Navigation);
+							}
+						}
+						return false; // once
+					}));
+				}
+				FString Error;
+				const int32 NewSlot = FCString::Atoi(*Typed);
+				if (NewSlot != Slot && SetSlot && !SetSlot(Entry, NewSlot, Error))
+				{
+					Notify(Error);
+				}
+			});
+		if (BangoNode)
+		{
+			BangoNode->SlotEntryBoxes[Entry] = SlotEdit;
+			if (BangoNode->PendingSlotFocusEntry == Entry && FPlatformTime::Seconds() - BangoNode->PendingSlotFocusTime < 1.0)
+			{
+				// Built again after the edit: this box gets focus once it's drawn.
+				const TWeakPtr<SEditableTextBox> WeakEdit = SlotEdit;
+				SlotEdit->RegisterActiveTimer(0.0f, FWidgetActiveTimerDelegate::CreateLambda([WeakEdit, WeakNode](double, float)
+				{
+					if (const TSharedPtr<SEditableTextBox> Edit = WeakEdit.Pin())
+					{
+						FSlateApplication::Get().SetKeyboardFocus(Edit, EFocusCause::Navigation);
+					}
+					if (UBangoEdGraphNode* Waiting = WeakNode.Get())
+					{
+						Waiting->PendingSlotFocusEntry = INDEX_NONE;
+					}
+					return EActiveTimerReturnType::Stop;
+				}));
+			}
+		}
 		const TSharedRef<SWidget> SlotBox = SNew(SBox)
 			.MinDesiredWidth(24.0f)
 			[
-				SNew(SEditableTextBox)
-				.Text(FText::FromString(FString::Printf(TEXT("%02d"), Slot)))
-				.Font(SmallFont())
-				.ToolTipText(LOCTEXT("SlotTip", "Its slot. Each slot offers its first entry whose condition passes and that isn't used up; the entries' slots go up."))
-				.OnTextCommitted_Lambda([SetSlot, Entry, Slot](const FText& Text, ETextCommit::Type)
-				{
-					const FString Typed = Text.ToString().TrimStartAndEnd();
-					if (!IsWholeNumber(Typed))
-					{
-						Notify(TEXT("A slot is a whole number, like 1 or 02."));
-						return;
-					}
-					FString Error;
-					const int32 NewSlot = FCString::Atoi(*Typed);
-					if (NewSlot != Slot && SetSlot && !SetSlot(Entry, NewSlot, Error))
-					{
-						Notify(Error);
-					}
-				})
+				SlotEdit
 			];
 
 		// Its ID: faint, and selectable to copy.

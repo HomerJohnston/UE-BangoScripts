@@ -52,19 +52,27 @@ public:
 	 */
 	void DrawWirePath(int32 LayerId, const TArray<FVector2f>& Points, float Radius, float Thickness, const FLinearColor& Color);
 
+	/**
+	 * Points along the path through Points with its corners rounded as DrawWirePath rounds them (Radius), so a dashed
+	 * line (DrawDashedPath) has the wires' shape.
+	 */
+	static void MakeRoundedPoints(const TArray<FVector2f>& Points, float Radius, TArray<FVector2f>& OutPoints);
+
 	/** Draws the path through Points as dashes Dash long with Gap between them (panel units), sharp at its corners. */
 	void DrawDashedPath(int32 LayerId, const TArray<FVector2f>& Points, float Dash, float Gap, float Thickness, const FLinearColor& Color);
 
 	/**
 	 * A faint dashed line from each enabled Go To node to each enabled Label node with its name, behind the nodes
-	 * (UBangoEditorSettings: Goto Lines). As a curve (bGotoLinesAsCurves): from the goto's Then pin to the label's
-	 * input pin, shaped as Blueprint's wires are (ComputeSplineTangent). Otherwise from the goto's right side to the
-	 * label's left, halfway down each, shaped as a Bango wire is (MakeWirePath).
+	 * (UBangoEditorSettings: Goto Lines), from the goto's Then pin to the label's input pin (a compact one's knot). Longer
+	 * than GotoLineCurveDistance, a curve as Blueprint's wires are (ComputeSplineTangent); shorter, shaped as a Bango
+	 * wire is (MakeWirePath, MakeRoundedPoints).
 	 */
 	void DrawGotoLines(FArrangedChildren& ArrangedNodes);
 
 	/** Where Pin is drawn (as the wires' ends are: its right side's middle for an output, its left's for an input). */
 	bool GetPinPoint(const UEdGraphPin* Pin, FVector2f& OutPoint) const;
+	/** The middle of where Pin is drawn: a compact label's or goto's knot (its input pin, under its output). */
+	bool GetPinCenter(const UEdGraphPin* Pin, FVector2f& OutPoint) const;
 
 	/** Points along the curve Slate draws for a spline from Start to End with those tangents, Start and End included. */
 	static void MakeSplinePoints(const FVector2f& Start, const FVector2f& StartTangent, const FVector2f& End, const FVector2f& EndTangent, TArray<FVector2f>& OutPoints);

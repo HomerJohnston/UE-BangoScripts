@@ -2634,11 +2634,12 @@ FLinearColor UBangoEdGraphNode::GetNodeTitleColor() const
 
 bool UBangoEdGraphNode::ShouldDrawNodeAsControlPointOnly(int32& OutInputPinIndex, int32& OutOutputPinIndex) const
 {
-	if (!IsReroute())
+	if (!IsReroute() && !IsCompactJump())
 	{
 		return false;
 	}
-	// AllocateDefaultPins makes In first, then Next (a reroute has no branches).
+	// AllocateDefaultPins makes In first, then Next (a reroute, a label and a goto have no branches). A compact label's
+	// or goto's knot is drawn as a reroute's is, and dragging from it picks the side as a reroute's does.
 	OutInputPinIndex = 0;
 	OutOutputPinIndex = 1;
 	return Pins.Num() == 2;

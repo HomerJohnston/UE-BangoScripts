@@ -52,6 +52,10 @@ protected:
 	 */
 	virtual void UpdateGraphNode() override;
 	virtual void AddPin(const TSharedRef<SGraphPin>& PinToAdd) override;
+	/** A compact label's or goto's knot pins (SBangoJumpKnotPin); else as usual. */
+	virtual TSharedPtr<SGraphPin> CreatePinWidget(UEdGraphPin* Pin) const override;
+	/** A compact label or goto: a reroute's selection glow; else as usual. */
+	virtual const FSlateBrush* GetShadowBrush(bool bSelected) const override;
 	/** Does nothing: a sequence's or switch's Add pin goes above Then instead (AddAddPinButton, from AddPin). */
 	virtual void CreateOutputSideAddButton(TSharedPtr<SVerticalBox> OutputBox) override;
 	/** A sequence's or switch's Add pin (a "+" pin-like button), as a row of OutputBox. Nothing for other nodes. */
@@ -169,6 +173,27 @@ private:
 	FReply OnToggleTextExpanded(int32 FieldIndex);
 	/** A For node's Simple / Complex toggle, shown after its title. */
 	TSharedRef<SWidget> MakeExpressionToggle();
+
+	// ---- The compact form: a label or goto whose name starts with _ (UBangoEdGraphNode::IsCompactJump) ----
+
+	/** Whether the node is drawn compact now (set by UpdateGraphNode, which picks the form each time it builds). */
+	bool bCompact = false;
+	/** The compact form's name above the knot, edited in place by double-clicking it. */
+	TSharedPtr<class SInlineEditableTextBlock> CompactName;
+	/** What holds the name (its size places it), and the comment bubble over it. */
+	TSharedPtr<SWidget> CompactNameBox;
+	TSharedPtr<class SCommentBubble> CompactComment;
+	/** Builds the compact form: a reroute-sized grab area with the knot in its middle, the name above it. */
+	void UpdateCompactGraphNode();
+	/** The name's place above the knot (relative to the node), and its size. */
+	FVector2f GetCompactNameOffset() const;
+	FVector2f GetCompactNameSize() const;
+	/** The comment bubble's place: above the name. */
+	FVector2f GetCompactCommentOffset() const;
+	/** What hovering the knot shows: the statement, the comment, and any error. */
+	FText GetCompactToolTip() const;
+	void OnCompactNameCommitted(const FText& NewText, ETextCommit::Type CommitType);
+	bool OnCompactNameVerify(const FText& NewText, FText& OutError);
 	/** A Go To node's title button: selects its label's node and brings it into view (the next one, each click, if there are several). */
 	TSharedRef<SWidget> MakeGotoLabelButton();
 	FReply OnGotoLabelClicked();

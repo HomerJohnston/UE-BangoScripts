@@ -91,15 +91,20 @@ public:
 	bool bDrawGotoLines = true;
 
 	/**
-	 * Draw the goto lines as curves, as Blueprint's wires are, from the goto's Then pin to the label's input pin.
-	 * Off: shaped as Bango's wires are (straight lines with kinks), from the goto's side to the label's.
+	 * A goto line longer than this (from end to end, in graph units) is drawn as a curve, as Blueprint's wires are; a
+	 * shorter one is shaped as Bango's own wires are, straight lines with kinks and rounded corners (Kink Distance,
+	 * Kink Radius, Back Wire Drop). 0: always curves. Either way they run from the goto's Then pin to the label's input pin.
 	 */
-	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines"))
-	bool bGotoLinesAsCurves = true;
+	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines", ClampMin = "0.0"))
+	float GotoLineCurveDistance = 400.0f;
 
 	/** The goto lines' colour; its alpha is how faint they are. */
 	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines"))
 	FLinearColor GotoLineColor = FLinearColor(1.0f, 1.0f, 1.0f, 0.25f);
+
+	/** A goto line's colour while its goto (or the node whose entry jumps) or its label is selected. */
+	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines"))
+	FLinearColor GotoLineSelectedColor = FLinearColor(0.45f, 0.75f, 1.0f, 0.9f);
 
 	/** How thick a goto line is. */
 	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines", ClampMin = "0.5", ClampMax = "8.0"))

@@ -249,6 +249,15 @@ public:
 	};
 	TArray<FEntryGotoAnchor> EntryGotoAnchors;
 
+	/**
+	 * BangoScripts' slot entry rows (FBangoSlotEntryRows): each entry's slot box as last built, and the entry whose box
+	 * gets keyboard focus once it's drawn (Enter in a slot box moves on to the next entry's), or INDEX_NONE. Not saved.
+	 */
+	TArray<TWeakPtr<SWidget>> SlotEntryBoxes;
+	int32 PendingSlotFocusEntry = INDEX_NONE;
+	/** When it was asked for (FPlatformTime::Seconds): a rebuild much later (an edit with no rebuild, then another) doesn't take focus. */
+	double PendingSlotFocusTime = 0.0;
+
 	/** Commands and this script's functions, for layouts. Shared by all nodes of the open script. */
 	TSharedPtr<const FBangoNodeLayoutContext> LayoutContext;
 
@@ -381,6 +390,15 @@ public:
 	bool IsEntry() const { return GetKind() == EBangoGraphNodeKind::Entry; }
 	/** A bend in a wire: shown as a small dot with an input and an output, no title and no fields. */
 	bool IsReroute() const { return GetKind() == EBangoGraphNodeKind::Reroute; }
+	/**
+	 * A Label, or a Go To, whose name starts with `_`: drawn as a small knot with its name above it, as a reroute is
+	 * (SBangoGraphNode's compact form), not as a full node. Only the drawing differs.
+	 */
+	bool IsCompactJump() const
+	{
+		const EBangoGraphNodeKind Kind = GetKind();
+		return (Kind == EBangoGraphNodeKind::Label || Kind == EBangoGraphNodeKind::Goto) && Text.TrimStart().StartsWith(TEXT("_"));
+	}
 
 	/** Every node but an entry or a reroute can be turned off (Disable Node). It's kept in UEdGraphNode's EnabledState. */
 	bool CanBeDisabled() const { return !IsEntry() && !IsReroute(); }
