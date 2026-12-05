@@ -19,6 +19,13 @@ public:
 
 	void Construct(const FArguments& InArgs, UEdGraphPin* InPin);
 
+	/**
+	 * Space between the Then pin and its jump tag (SBangoJumpTag): just right of an unwired Then pin that can carry a
+	 * jump (UBangoEdGraphNode::ThenGoto). FBangoConnectionDrawingPolicy starts the jump's goto line at its right side
+	 * (UBangoEdGraphNode::ThenGotoAnchor).
+	 */
+	static constexpr float JumpTagGap = 3.0f;
+
 	/** Whether its name is painted beside it (not for a pin a node decorator placed: it draws its own, if any). */
 	void SetPaintsLabel(bool bInPaintsLabel) { bPaintsLabel = bInPaintsLabel; }
 
@@ -29,6 +36,17 @@ public:
 
 private:
 	const FSlateBrush* GetCircleBrush() const;
+	/** Its node's Then jump, if this is the Then pin of a node with one; else empty. */
+	FString GetJumpLabel() const;
+
+	/** Its node, if this is an unwired Then pin that can carry a jump (it shows the jump tag); else null. */
+	class UBangoEdGraphNode* GetJumpTagNode() const;
+	TSharedRef<SWidget> MakeJumpTag();
+	EVisibility GetJumpTagVisibility() const;
+	FVector2D GetJumpTagPosition() const;
+	FVector2D GetJumpTagSlotSize() const;
+
+	TSharedPtr<SWidget> JumpTag;
 	FSlateColor GetCircleColor() const;
 
 	bool bPaintsLabel = true;

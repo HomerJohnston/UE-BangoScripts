@@ -84,6 +84,7 @@ namespace BangoScriptEditor
 			Node->NodeID = Source.NodeID;
 			Node->Text = Source.Text;
 			Node->bEntryCommand = Source.bEntryCommand;
+			Node->ThenGoto = Source.ThenGoto;
 			if (Source.Kind == EBangoGraphNodeKind::Sequence)
 			{
 				Node->SequenceOutputs = FMath::Max(Source.Branches.Num(), 1);
@@ -361,6 +362,8 @@ namespace BangoScriptEditor
 				Out.Comment = Node->NodeComment;
 				Out.bDisabled = Node->IsDisabledNode();
 				Out.Next = Target(Node->GetNextPin(), Index);
+				// A Then jump only while its pin is free (wiring it takes the jump off; this is in case it's still on).
+				Out.ThenGoto = Out.Next == INDEX_NONE && Node->CanHaveThenJump() ? Node->ThenGoto.TrimStartAndEnd() : FString();
 				if (Node->IsSequence() || Node->HasCaseRows())
 				{
 					Out.Branches.Init(INDEX_NONE, Node->GetBranchCount());

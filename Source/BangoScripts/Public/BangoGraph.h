@@ -160,6 +160,13 @@ struct BANGOSCRIPTS_API FBangoGraphNode
 	 */
 	bool bEntryCommand = false;
 
+	/**
+	 * A Then jump: the label its Then pin (Next) goes to, written `-> label` at the end of its statement
+	 * (`WriteLog("Hi.") -> _next;`, or `} -> _next;` after a block). Empty for none. Next is INDEX_NONE with one.
+	 * Not on an entry's command (the entry has its own `->`), or on a node that already jumps away.
+	 */
+	FString ThenGoto;
+
 	bool operator==(const FBangoGraphNode& Other) const;
 	bool operator!=(const FBangoGraphNode& Other) const { return !(*this == Other); }
 };

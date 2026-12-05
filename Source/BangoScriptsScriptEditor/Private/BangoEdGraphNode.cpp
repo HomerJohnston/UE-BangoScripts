@@ -16,6 +16,9 @@
 #include "BangoNodeDecorator.h"
 #include "Dialog/SCustomDialog.h"
 #include "Widgets/Text/STextBlock.h"
+#include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SBox.h"
+#include "Framework/Application/SlateApplication.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BangoEdGraphNode)
 
@@ -612,6 +615,180 @@ bool UBangoEdGraphNode::SetEntryGoto(int32 Entry, const FString& Label, FString&
 	return true;
 }
 
+namespace BangoEdGraphNodePrivate
+{
+	static UBangoEdGraphNode* MakeNodeLike(const UBangoEdGraphNode& From, UEdGraph* Graph, EBangoGraphNodeKind Kind, const FString& Text, const FVector2f& Position);
+}
+
+bool UBangoEdGraphNode::CanHaveThenJump() const
+{
+	switch (GetKind())
+	{
+	case EBangoGraphNodeKind::Entry:
+	case EBangoGraphNodeKind::Reroute:
+	case EBangoGraphNodeKind::Label:
+	case EBangoGraphNodeKind::Goto:
+	case EBangoGraphNodeKind::Return:
+	case EBangoGraphNodeKind::Done:
+	case EBangoGraphNodeKind::Break:
+	case EBangoGraphNodeKind::Continue:
+		return false;
+	default:
+		return !bEntryCommand && GetNextPin() != nullptr;
+	}
+}
+
+bool UBangoEdGraphNode::SetThenGoto(const FString& Label, FString& OutError)
+{
+	const FString Trimmed = Label.TrimStartAndEnd();
+	if (!Trimmed.IsEmpty() && !CanHaveThenJump())
+	{
+		OutError = TEXT("This node's Then can't have a jump.");
+		return false;
+	}
+	bool bName = !Trimmed.IsEmpty() && (FChar::IsAlpha(Trimmed[0]) || Trimmed[0] == TEXT('_'));
+	for (const TCHAR Char : Trimmed)
+	{
+		bName &= FChar::IsAlnum(Char) || Char == TEXT('_');
+	}
+	if (!Trimmed.IsEmpty() && (!bName || Bango::IsReservedWord(Trimmed)))
+	{
+		OutError = FString::Printf(TEXT("'%s' isn't a label's name: '->' goes to a label, like '-> say_hello'."), *Trimmed);
+		return false;
+	}
+	UEdGraphPin* Next = GetNextPin();
+	if (Trimmed.Equals(ThenGoto, ESearchCase::CaseSensitive) && (Trimmed.IsEmpty() || !Next || Next->LinkedTo.Num() == 0))
+	{
+		return true;
+	}
+	const FScopedTransaction Transaction(Trimmed.IsEmpty() ? LOCTEXT("RemoveThenJump", "Remove Jump") : LOCTEXT("SetThenJump", "Jump to Label"));
+	Modify();
+	ThenGoto = Trimmed;
+	if (!Trimmed.IsEmpty() && Next && Next->LinkedTo.Num() > 0)
+	{
+		// Nothing after a jump runs: the wire comes off (in this change, so undo puts it back).
+		for (UEdGraphPin* Linked : Next->LinkedTo)
+		{
+			if (Linked && Linked->GetOwningNodeUnchecked())
+			{
+				Linked->GetOwningNodeUnchecked()->Modify();
+			}
+		}
+		Next->BreakAllPinLinks(/*bNotifyNodes*/ true);
+		ThenGoto = Trimmed; // (in case the link change cleared it)
+	}
+	if (UEdGraph* Graph = GetGraph())
+	{
+		Graph->NotifyNodeChanged(this);
+	}
+	return true;
+}
+
+bool UBangoEdGraphNode::GraphHasLabel(const FString& Name) const
+{
+	const FString Trimmed = Name.TrimStartAndEnd();
+	const UEdGraph* Graph = GetGraph();
+	if (!Graph || Trimmed.IsEmpty())
+	{
+		return false;
+	}
+	for (const UEdGraphNode* Each : Graph->Nodes)
+	{
+		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Each);
+		if (Node && Node->GetKind() == EBangoGraphNodeKind::Label && Node->Text.TrimStartAndEnd() == Trimmed)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+UBangoEdGraphNode* UBangoEdGraphNode::GetMergeableJumpSource() const
+{
+	// A Go To node with a name, wired into from exactly one pin, a node's Then that can carry a jump, and with
+	// nothing wired out of it.
+	const UEdGraphPin* Input = GetKind() == EBangoGraphNodeKind::Goto ? GetInputPin() : nullptr;
+	if (!Input || Input->LinkedTo.Num() != 1 || Text.TrimStartAndEnd().IsEmpty())
+	{
+		return nullptr;
+	}
+	if (const UEdGraphPin* Out = GetNextPin(); Out && Out->LinkedTo.Num() > 0)
+	{
+		return nullptr;
+	}
+	const UEdGraphPin* From = Input->LinkedTo[0];
+	UBangoEdGraphNode* Source = From ? Cast<UBangoEdGraphNode>(From->GetOwningNodeUnchecked()) : nullptr;
+	if (!Source || From != Source->GetNextPin() || !Source->CanHaveThenJump() || Source->IsDisabledNode() != IsDisabledNode())
+	{
+		return nullptr;
+	}
+	return Source;
+}
+
+bool UBangoEdGraphNode::MergeIntoJump(FString& OutError)
+{
+	UBangoEdGraphNode* Source = GetMergeableJumpSource();
+	UEdGraph* Graph = GetGraph();
+	if (!Source || !Graph)
+	{
+		OutError = TEXT("Only a Go To node wired from one node's Then (and with nothing after it) can be merged into that node's jump.");
+		return false;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("MergeIntoJump", "Merge into Jump"));
+	Graph->Modify();
+	Modify();
+	Source->Modify();
+	const FString Label = Text.TrimStartAndEnd();
+	BreakAllNodeLinks();
+	DestroyNode();
+	Source->ThenGoto = Label;
+	Graph->NotifyNodeChanged(Source);
+	return true;
+}
+
+UBangoEdGraphNode* UBangoEdGraphNode::SplitThenJump(FString& OutError)
+{
+	using namespace BangoEdGraphNodePrivate;
+	UEdGraph* Graph = GetGraph();
+	const FString Label = ThenGoto.TrimStartAndEnd();
+	if (!Graph || Label.IsEmpty())
+	{
+		OutError = TEXT("This node's Then has no jump.");
+		return nullptr;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SplitThenJump", "Split into Go To Node"));
+	Graph->Modify();
+	Modify();
+	ThenGoto.Reset();
+	// Right of the node (its width isn't known here: far enough for most), level with it.
+	const FVector2f Position((float)NodePosX + 18.0f * BangoGraphGridSize, (float)NodePosY);
+	UBangoEdGraphNode* Node = MakeNodeLike(*this, Graph, EBangoGraphNodeKind::Goto, Label, Position);
+	Node->UpdateLayout();
+	Node->AllocateDefaultPins();
+	if (IsDisabledNode())
+	{
+		Node->SetEnabledState(ENodeEnabledState::Disabled, /*bUserAction*/ false);
+	}
+	Graph->AddNode(Node, /*bUserAction*/ true, /*bSelectNewNode*/ false);
+	if (UEdGraphPin* Next = GetNextPin(); Next && Node->GetInputPin())
+	{
+		Next->MakeLinkTo(Node->GetInputPin());
+	}
+	Graph->NotifyNodeChanged(this);
+	return Node;
+}
+
+void UBangoEdGraphNode::PinConnectionListChanged(UEdGraphPin* Pin)
+{
+	Super::PinConnectionListChanged(Pin);
+	if (Pin && Pin == GetNextPin() && Pin->LinkedTo.Num() > 0 && !ThenGoto.IsEmpty())
+	{
+		// Wired: what follows runs instead of the jump.
+		Modify();
+		ThenGoto.Reset();
+	}
+}
+
 bool UBangoEdGraphNode::SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString& OutError)
 {
 	SyncEntryData();
@@ -1164,6 +1341,110 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 	if (!Menu || !Context)
 	{
 		return;
+	}
+	// Then jumps (`-> label`): set one from the Then pin; remove or split one; merge a Go To node into its node's jump.
+	{
+		UBangoEdGraphNode* MutableThis = const_cast<UBangoEdGraphNode*>(this);
+		const TWeakObjectPtr<UBangoEdGraphNode> Weak(MutableThis);
+		const bool bOnThen = Context->Pin && Context->Pin == GetNextPin();
+		const bool bHasJump = !ThenGoto.TrimStartAndEnd().IsEmpty();
+		const bool bMergeable = GetMergeableJumpSource() != nullptr;
+		if ((bOnThen && CanHaveThenJump()) || bHasJump || bMergeable)
+		{
+			FToolMenuSection& Section = Menu->AddSection(TEXT("BangoThenJump"), LOCTEXT("ThenJumpSection", "Jump"));
+			if (bOnThen && CanHaveThenJump())
+			{
+				Section.AddSubMenu(TEXT("JumpToLabel"), LOCTEXT("JumpToLabelItem", "Jump to Label..."),
+					LOCTEXT("JumpToLabelTooltip", "After this node, go to a label (written '-> label' at the end of its line). Its Then wire, if any, comes off: nothing after a jump runs."),
+					FNewToolMenuDelegate::CreateLambda([Weak](UToolMenu* SubMenu)
+					{
+						UBangoEdGraphNode* Node = Weak.Get();
+						const UEdGraph* Graph = Node ? Node->GetGraph() : nullptr;
+						if (!SubMenu || !Graph)
+						{
+							return;
+						}
+						FToolMenuSection& Labels = SubMenu->AddSection(TEXT("BangoLabels"), LOCTEXT("LabelsSection", "Labels"));
+						TArray<FString> Names;
+						for (const UEdGraphNode* Each : Graph->Nodes)
+						{
+							const UBangoEdGraphNode* Label = Cast<UBangoEdGraphNode>(Each);
+							const FString Name = Label && Label->GetKind() == EBangoGraphNodeKind::Label ? Label->Text.TrimStartAndEnd() : FString();
+							if (!Name.IsEmpty() && !Names.Contains(Name))
+							{
+								Names.Add(Name);
+							}
+						}
+						Names.Sort();
+						for (const FString& Name : Names)
+						{
+							Labels.AddMenuEntry(FName(*(TEXT("JumpTo_") + Name)), FText::FromString(Name), FText::Format(LOCTEXT("JumpToNamedTooltip", "-> {0}"), FText::FromString(Name)), FSlateIcon(),
+								FUIAction(FExecuteAction::CreateLambda([Weak, Name]()
+								{
+									FString Error;
+									if (UBangoEdGraphNode* Target = Weak.Get())
+									{
+										Target->SetThenGoto(Name, Error);
+									}
+								})));
+						}
+						const TSharedRef<SWidget> NameBox = SNew(SBox)
+							.MinDesiredWidth(160.0f)
+							[
+								SNew(SEditableTextBox)
+								.Text(FText::FromString(Node->ThenGoto))
+								.HintText(LOCTEXT("JumpToLabelHint", "label name"))
+								.SelectAllTextWhenFocused(true)
+								.OnTextCommitted_Lambda([Weak](const FText& Typed, ETextCommit::Type Commit)
+								{
+									UBangoEdGraphNode* Target = Weak.Get();
+									FString Error;
+									if (Commit == ETextCommit::OnEnter && Target && Target->SetThenGoto(Typed.ToString(), Error) && FSlateApplication::IsInitialized())
+									{
+										FSlateApplication::Get().DismissAllMenus();
+									}
+								})
+							];
+						Labels.AddEntry(FToolMenuEntry::InitWidget(TEXT("JumpToTyped"), NameBox, LOCTEXT("JumpToTypedLabel", "Name")));
+					}));
+			}
+			if (bHasJump)
+			{
+				Section.AddMenuEntry(TEXT("RemoveThenJump"), LOCTEXT("RemoveThenJumpItem", "Remove Jump"),
+					LOCTEXT("RemoveThenJumpTooltip", "Takes this node's '-> label' off: its Then is free to wire again."), FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([Weak]()
+					{
+						FString Error;
+						if (UBangoEdGraphNode* Target = Weak.Get())
+						{
+							Target->SetThenGoto(FString(), Error);
+						}
+					})));
+				Section.AddMenuEntry(TEXT("SplitThenJump"), LOCTEXT("SplitThenJumpItem", "Split into Go To Node"),
+					LOCTEXT("SplitThenJumpTooltip", "Turns this node's '-> label' into a Go To node wired after it (written 'goto label;' on a line of its own)."), FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([Weak]()
+					{
+						FString Error;
+						if (UBangoEdGraphNode* Target = Weak.Get())
+						{
+							Target->SplitThenJump(Error);
+						}
+					})));
+			}
+			if (bMergeable)
+			{
+				Section.AddMenuEntry(TEXT("MergeIntoJump"), LOCTEXT("MergeIntoJumpItem", "Merge into Jump"),
+					LOCTEXT("MergeIntoJumpTooltip", "Removes this Go To node and puts its jump on the Then of the node before it (written '-> label' at the end of that node's line)."), FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([Weak]()
+					{
+						FString Error;
+						if (UBangoEdGraphNode* Target = Weak.Get())
+						{
+							Target->MergeIntoJump(Error);
+						}
+					})));
+			}
+		}
 	}
 	if (IsSequence())
 	{
@@ -1930,6 +2211,11 @@ bool UBangoEdGraphNode::CanMoveNodeIntoEntry(const UBangoEdGraphNode* Node, int3
 	if (Node->GetKind() != EBangoGraphNodeKind::Call && !(Node->GetKind() == EBangoGraphNodeKind::BlockCall && !Node->bEntries))
 	{
 		OutError = FString::Printf(TEXT("A %s's entries hold only calls of %s."), *Layout.CallName, *FString::Join(Hold.Commands, TEXT(", ")));
+		return false;
+	}
+	if (!Node->ThenGoto.IsEmpty())
+	{
+		OutError = TEXT("A node with a jump ('-> label') can't go into an entry: a line in an entry has no Then of its own. Remove the jump first.");
 		return false;
 	}
 	// The statement as an entry would hold it (one with a block, with an empty one).

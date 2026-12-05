@@ -649,6 +649,11 @@ struct FBangoGotoStmt : FBangoStmt
 	/** Empty for `goto ;` (a new node not filled in yet), which doesn't compile. */
 	FString Name;
 	FBangoSourceLocation NameLoc;
+	/**
+	 * Written as `-> Name` at the end of the statement before it (a Then jump: `WriteLog("Hi.") -> _next;`), not as a
+	 * statement of its own. It means the same; the graph puts it on that statement's node's Then pin.
+	 */
+	bool bThenJump = false;
 };
 
 /**

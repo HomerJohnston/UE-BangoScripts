@@ -534,12 +534,16 @@ namespace BangoGraphWriterPrivate
 			return false;
 		}
 
-		/** Whether Node jumps to the label Name: a goto, or an entry's `->`. */
+		/** Whether Node jumps to the label Name: a goto, a Then jump (`-> label`), or an entry's `->`. */
 		static bool TargetsLabel(const FBangoGraphNode& Node, const FString& Name)
 		{
 			if (Node.bDisabled)
 			{
 				return false;
+			}
+			if (!Node.ThenGoto.IsEmpty() && Node.ThenGoto.TrimStartAndEnd() == Name)
+			{
+				return true;
 			}
 			if (Node.Kind == EBangoGraphNodeKind::Goto)
 			{
@@ -617,7 +621,7 @@ namespace BangoGraphWriterPrivate
 			MarkAll(Graph);
 		}
 
-		/** Whether nothing after Node runs (but by a goto): it's a goto, return, done, break or continue. */
+		/** Whether nothing after Node runs (but by a goto): it's a goto, return, done, break or continue, or has a Then jump. */
 		static bool IsJumpAway(const FBangoGraph& Graph, int32 Node)
 		{
 			if (!Graph.Nodes.IsValidIndex(Node) || IsWrittenDisabled(Graph.Nodes[Node]))
@@ -625,7 +629,7 @@ namespace BangoGraphWriterPrivate
 				return false;
 			}
 			const EBangoGraphNodeKind Kind = Graph.Nodes[Node].Kind;
-			return Kind == EBangoGraphNodeKind::Goto || Kind == EBangoGraphNodeKind::Return || Kind == EBangoGraphNodeKind::Done
+			return !Graph.Nodes[Node].ThenGoto.IsEmpty() || Kind == EBangoGraphNodeKind::Goto || Kind == EBangoGraphNodeKind::Return || Kind == EBangoGraphNodeKind::Done
 				|| Kind == EBangoGraphNodeKind::Break || Kind == EBangoGraphNodeKind::Continue;
 		}
 
@@ -865,8 +869,39 @@ namespace BangoGraphWriterPrivate
 			return true;
 		}
 
-		/** The node's own lines, without its comment. */
+		/**
+		 * The node's own lines, without its comment, with its Then jump (`-> label`) at the end of its last line: before
+		 * its ';', or after its block's '}'.
+		 */
 		bool WriteNodeCode(const FBangoGraph& Graph, int32 Index, int32 Indent, int32 Detached, int32 Depth, bool bElseIf)
+		{
+			if (!WriteNodeCodeLines(Graph, Index, Indent, Detached, Depth, bElseIf))
+			{
+				return false;
+			}
+			const FBangoGraphNode& Node = Graph.Nodes[Index];
+			const FString Jump = Node.ThenGoto.TrimStartAndEnd();
+			if (Jump.IsEmpty() || Node.bEntryCommand || Out.Num() == 0)
+			{
+				return true;
+			}
+			FString& Code = Out.Last().Code;
+			if (Code.EndsWith(TEXT(";")))
+			{
+				Code = Code.Left(Code.Len() - 1) + TEXT(" -> ") + Jump + TEXT(";");
+			}
+			else if (Code.EndsWith(TEXT("}")))
+			{
+				Code += FString(TEXT(" -> ")) + Jump + TEXT(";");
+			}
+			else
+			{
+				return Fail(FString::Printf(TEXT("A node can't have '-> %s' here."), *Jump));
+			}
+			return true;
+		}
+
+		bool WriteNodeCodeLines(const FBangoGraph& Graph, int32 Index, int32 Indent, int32 Detached, int32 Depth, bool bElseIf)
 		{
 			const FBangoGraphNode& Node = Graph.Nodes[Index];
 			const FString& Text = Node.Text;
@@ -1085,7 +1120,7 @@ namespace BangoGraphWriterPrivate
 					FalseStart = Graph.Nodes[FalseStart].Next;
 				}
 				const FBangoGraphNode& FalseNode = Graph.Nodes[FalseStart];
-				if (FalseNode.Kind == EBangoGraphNodeKind::If && FalseNode.Next == INDEX_NONE && !IsWrittenDisabled(FalseNode))
+				if (FalseNode.Kind == EBangoGraphNodeKind::If && FalseNode.Next == INDEX_NONE && FalseNode.ThenGoto.IsEmpty() && !IsWrittenDisabled(FalseNode))
 				{
 					// A False branch that is just another if, with nothing after it, is written as `else if`.
 					if (Depth + 1 > MaxNestingDepth)

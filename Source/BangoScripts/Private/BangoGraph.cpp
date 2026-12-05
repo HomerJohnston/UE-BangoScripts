@@ -13,6 +13,7 @@ bool FBangoGraphNode::operator==(const FBangoGraphNode& Other) const
 	return Kind == Other.Kind && NodeID == Other.NodeID && X == Other.X && Y == Other.Y
 		&& Text.Equals(Other.Text, ESearchCase::CaseSensitive) && Comment.Equals(Other.Comment, ESearchCase::CaseSensitive) && Next == Other.Next
 		&& Branches == Other.Branches && bDisabled == Other.bDisabled && CaseValues.Num() == Other.CaseValues.Num()
+		&& ThenGoto.Equals(Other.ThenGoto, ESearchCase::CaseSensitive)
 		&& bEntries == Other.bEntries && EntryDisabled == Other.EntryDisabled && bEntryDefault == Other.bEntryDefault
 		&& EntrySlots == Other.EntrySlots && EntryIds == Other.EntryIds && EntryFlags == Other.EntryFlags && EntryCustomFlags == Other.EntryCustomFlags
 		&& EntryGotos.Num() == Other.EntryGotos.Num() && [&]()
@@ -883,6 +884,15 @@ namespace BangoGraphPrivate
 					bInBlockChain = false;
 				}
 				bChainEnded = false;
+				// A Then jump (`statement -> label;`) goes on its statement's node, unless something other than a label
+				// follows it (it can't then be written back as one: it stays a Go To node).
+				if (const FBangoGotoStmt* Jump = Stmt.As<FBangoGotoStmt>(); Jump && Jump->bThenJump && Previous != INDEX_NONE
+					&& (bLabelNext || i + 1 == Block.Num()))
+				{
+					GraphAt(Graph).Nodes[Previous].ThenGoto = Jump->Name;
+					bChainEnded = IsJumpAway(Stmt) && bLabelNext;
+					continue;
+				}
 				const int32 Node = BuildNode(Graph, Stmt, Targets);
 				if (Previous == INDEX_NONE && !bInBlockChain)
 				{

@@ -1,0 +1,62 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Widgets/SCompoundWidget.h"
+
+class SEditableText;
+
+/**
+ * The jump tag (spec section 12, Then jumps): where a Then pin or an entry jumps to a label, as a text box. Empty, it's
+ * a faint solid grey pill; in use (a label typed, or being typed), it's a small dark tag, `-> name` (an arrow), in the goto lines'
+ * colour, red when the graph has no such label. Click it to type: Enter or clicking away puts it in, Esc goes back, and
+ * emptying it removes the jump. A name that's refused is reported in a notification, and the box goes back.
+ *
+ * SBangoGraphPin puts one beside each free Then pin; FBangoNodeDecoratorContext::MakeEntryJumpTag makes one for an
+ * entry's `->` (BangoScripts' own slot entry rows use it, and so can a decorator's).
+ */
+class BANGOSCRIPTSSCRIPTEDITOR_API SBangoJumpTag : public SCompoundWidget
+{
+public:
+	/** Sets the jump (empty: none) as one undoable change; false, with why, if it's refused. */
+	using FSetLabel = TFunction<bool(const FString& Label, FString& OutError)>;
+	/** Each time it's drawn with a jump: its right side, halfway down, in the panel's draw space (where its goto line starts). */
+	using FOnDrawn = TFunction<void(const FVector2f& LineStart)>;
+
+	SLATE_BEGIN_ARGS(SBangoJumpTag) {}
+		/** The label it jumps to; empty for none. */
+		SLATE_ATTRIBUTE(FString, Label)
+		/** Whether the graph has a label with that name (when there's one): if not, the tag is red. */
+		SLATE_ATTRIBUTE(bool, LabelExists)
+		SLATE_ARGUMENT(FSetLabel, OnSetLabel)
+		SLATE_ARGUMENT(FOnDrawn, OnDrawn)
+		/** Its tooltip while empty (else one that says what it does). */
+		SLATE_ARGUMENT(FText, EmptyToolTip)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs);
+
+	/** Whether it shows a jump: it has one, or one is being typed. */
+	bool IsInUse() const;
+
+	//~ Begin SWidget
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
+		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+	//~ End SWidget
+
+private:
+	FString GetLabel() const;
+	bool IsMissing() const;
+	FLinearColor GetTextColor() const;
+	FSlateColor GetOutlineColor() const;
+	FSlateColor GetFillColor() const;
+	float GetMinWidth() const;
+	FText GetToolTip() const;
+	void OnCommitted(const FText& Text, ETextCommit::Type Commit);
+
+	TAttribute<FString> Label;
+	TAttribute<bool> LabelExists;
+	FSetLabel OnSetLabel;
+	FOnDrawn OnDrawn;
+	FText EmptyToolTip;
+	TSharedPtr<SEditableText> TextBox;
+};

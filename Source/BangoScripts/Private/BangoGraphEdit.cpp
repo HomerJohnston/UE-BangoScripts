@@ -1488,7 +1488,8 @@ namespace Bango
 				Reroutes.Add(At);
 				continue;
 			}
-			if ((Statement.Kind != EBangoGraphNodeKind::Call && Statement.Kind != EBangoGraphNodeKind::BlockCall) || Statement.bEntries)
+			// (A Then jump stays on a node: a row's statement has no Then of its own.)
+			if ((Statement.Kind != EBangoGraphNodeKind::Call && Statement.Kind != EBangoGraphNodeKind::BlockCall) || Statement.bEntries || !Statement.ThenGoto.IsEmpty())
 			{
 				return false;
 			}

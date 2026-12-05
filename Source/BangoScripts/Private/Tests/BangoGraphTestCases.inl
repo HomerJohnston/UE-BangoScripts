@@ -229,6 +229,9 @@ static const TCHAR* const GBangoGraphRoundTripSources[] =
 	TEXT("label firstPrompt;\n@wally Prompts()\n{\n\t01 ID:000001 @wally Say(\"Ghosts?\") -> first_uhHuh;\n\t02 ID:000002 @wally Say(\"Bye.\") -> first_goodBye;\n}\ndone;\n\nlabel first_uhHuh;\n@wally Speech(1);\nsaidGhostBusting = true;\ngoto firstPrompt;\n\nlabel first_goodBye;\nsay_goodBye();\n"),
 	TEXT("Talk(\"start\");\nif (x)\n{\n\tgoto inner;\n\tdone;\n\tlabel inner;\n\tTalk(\"in\");\n}\ngoto outer;\nlabel outer;\nTalk(\"end\");\n"),
 	TEXT("done;\nlabel a;\nTalk(\"a\");\ngoto b;\nlabel b;\nTalk(\"b\");\ndone; //@9(0, 0)\nTalk(\"c\");\n"),
+	// Then jumps (spec section 6, Then jumps): on a statement, after a block, disabled, in sections, and one that stays a goto.
+	TEXT("Talk(\"a\") -> b;\nlabel b;\nif (x)\n{\n\tTalk(\"in\") -> c;\n\tdone;\n\tlabel c;\n} -> b;\n/* Talk(\"off\") -> b; */\nwhile (x)\n{\n} -> d;\nlabel d;\n"),
+	TEXT("Talk(\"a\") -> b;\nTalk(\"never\");\nlabel b;\nif (x)\n{\n}\nelse if (y)\n{\n} -> b;\n"),
 	// Entries keyed by their text (no ID:), beside numbered ones.
 	TEXT("#TEXT_NAMESPACE \"Q\"\n@john Prompt()\n{\n\t01 @guy Say(TEXT(\"EWB702\", \"Hi.\")) -> key if (hasKey) <once>;\n\t/* 01 Say(TEXT(\"HAA564\", \"Later\")); */\n\t02 ID:000003 Say(\"Bye\") <showOnce>;\n\t03;\n}\nlabel key;\n"),
 	TEXT("Ask(2);\n\nfunction void Ask(int _n)\n{\n\tSpeech(0)\n\t{\n\t\t01 ID:000010 Say(_n) if (_n > 1 && Ready());\n\t}\n\tSpeech(0)\n\t{\n\t\tSay(1);\n\t}\n\tSpeech(0)\n\t{\n\t}\n}\n"),
@@ -404,6 +407,25 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 			OutFailures.Add(What);
 		}
 	};
+
+	// ---- Then jumps ----
+	{
+		FBangoGraphDocument Doc;
+		FBangoCompileError Error;
+		const FString Source = TEXT("Talk(\"a\") -> B;    //@1(0, 0)\nlabel A;    //@2(0, 5)\nTalk(\"x\");    //@3(1, 5)\nlabel B;    //@4(0, 2)\nif (y)    //@5(1, 2)\n{\n} -> A;\n");
+		const bool bBuilt = Bango::BuildGraph(Source, TEXT("then.bango"), Doc, Error);
+		Expect(bBuilt && Doc.Main.Nodes.Num() == 6, FString(TEXT("then jumps: no Go To nodes: ")) + Error.ToString());
+		if (bBuilt && Doc.Main.Nodes.Num() == 6)
+		{
+			Expect(Doc.Main.Nodes[1].ThenGoto == TEXT("B") && Doc.Main.Nodes[1].Next == INDEX_NONE, TEXT("then jumps: on the statement's node, its Then pin unwired"));
+			Expect(Doc.Main.Nodes[5].ThenGoto == TEXT("A"), TEXT("then jumps: on a block's node"));
+			Expect(Doc.SectionHomes.Num() == 1 && Doc.Main.Nodes[2].Kind == EBangoGraphNodeKind::Label, TEXT("then jumps: a label after one starts a section"));
+			FString Text;
+			FString WriteError;
+			Expect(Bango::WriteGraphText(Doc, Text, WriteError) && Text.Contains(TEXT("Talk(\"a\") -> B;")) && Text.Contains(TEXT("} -> A;"))
+				&& !Text.Contains(TEXT("goto")), FString(TEXT("then jumps: unexpected text:\n")) + Text + WriteError);
+		}
+	}
 
 	// ---- Labelled sections and done ----
 	{

@@ -15,6 +15,7 @@
 #include "HAL/PlatformTime.h"
 #include "GraphEditorSettings.h"
 #include "SBangoGraphPin.h"
+#include "SBangoJumpTag.h"
 #include "SBangoEntryDragRow.h"
 #include "SGraphPanel.h"
 #include "Containers/Ticker.h"
@@ -903,6 +904,51 @@ void SBangoGraphNode::PrepareDecorator()
 			return Content;
 		}
 		return SNew(SBangoEntryGotoAnchor, This->BangoNode, Entry)[ Content ];
+	};
+	DecoratorContext->MakeEntryJumpTag = [WeakThis](int32 Entry) -> TSharedRef<SWidget>
+	{
+		const TSharedPtr<SBangoGraphNode> This = WeakThis.Pin();
+		if (!This.IsValid() || !This->BangoNode)
+		{
+			return SNullWidget::NullWidget;
+		}
+		const TWeakObjectPtr<UBangoEdGraphNode> WeakNode = This->BangoNode;
+		const auto GetGoto = [WeakNode, Entry]() -> FString
+		{
+			const UBangoEdGraphNode* EdNode = WeakNode.Get();
+			return EdNode && EdNode->EntryGotos.IsValidIndex(Entry) ? EdNode->EntryGotos[Entry].TrimStartAndEnd() : FString();
+		};
+		return SNew(SBangoJumpTag)
+			.Label_Lambda(GetGoto)
+			.LabelExists_Lambda([WeakNode, GetGoto]()
+			{
+				const UBangoEdGraphNode* EdNode = WeakNode.Get();
+				return !EdNode || EdNode->GraphHasLabel(GetGoto());
+			})
+			.OnSetLabel([WeakNode, Entry](const FString& NewLabel, FString& OutError)
+			{
+				UBangoEdGraphNode* EdNode = WeakNode.Get();
+				if (!EdNode)
+				{
+					OutError = TEXT("The node is gone.");
+					return false;
+				}
+				return EdNode->SetEntryGoto(Entry, NewLabel, OutError);
+			})
+			.OnDrawn([WeakNode, Entry](const FVector2f& LineStart)
+			{
+				UBangoEdGraphNode* EdNode = WeakNode.Get();
+				if (EdNode && Entry >= 0)
+				{
+					if (EdNode->EntryGotoAnchors.Num() <= Entry)
+					{
+						EdNode->EntryGotoAnchors.SetNum(Entry + 1);
+					}
+					EdNode->EntryGotoAnchors[Entry].Point = LineStart;
+					EdNode->EntryGotoAnchors[Entry].Frame = GFrameCounter;
+				}
+			})
+			.EmptyToolTip(LOCTEXT("EntryJumpTagEmptyTip", "Where the script goes after this entry: type a label's name (the block closes, then it goes there). Empty: the command decides what's next."));
 	};
 	DecoratorContext->MakeEntryConditionWidgetWithView = [WeakThis](int32 Entry, const FBangoConditionView& View) -> TSharedRef<SWidget>
 	{

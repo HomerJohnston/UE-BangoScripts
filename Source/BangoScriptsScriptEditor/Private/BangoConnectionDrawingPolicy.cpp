@@ -11,6 +11,7 @@
 #include "Rendering/DrawElements.h"
 #include "SGraphNode.h"
 #include "SGraphPanel.h"
+#include "SBangoGraphPin.h"
 #include "SGraphPin.h"
 
 namespace BangoConnectionDrawingPolicyPrivate
@@ -543,6 +544,24 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 				{
 					Jump.Start = Node->EntryGotoAnchors[Entry].Point;
 				}
+			}
+		}
+		const UEdGraphPin* ThenPin = Node->GetNextPin();
+		const FString ThenJump = Node->ThenGoto.TrimStartAndEnd();
+		if (!ThenJump.IsEmpty() && Node->CanHaveThenJump() && ThenPin && ThenPin->LinkedTo.Num() == 0)
+		{
+			// A Then jump: from the right side of its tag, just right of the Then pin (SBangoGraphPin), where it was
+			// drawn this frame or the last; else from the pin.
+			FJumpStart& Jump = Jumps.AddDefaulted_GetRef();
+			Jump.bSelected = bNodeSelected;
+			Jump.Top = Position.Y;
+			Jump.Bottom = Position.Y + Size.Y;
+			Jump.Name = ThenJump;
+			Jump.Start = RightMiddle;
+			GetPinPoint(ThenPin, Jump.Start);
+			if (GFrameCounter - Node->ThenGotoAnchor.Frame <= 1)
+			{
+				Jump.Start = Node->ThenGotoAnchor.Point;
 			}
 		}
 	}

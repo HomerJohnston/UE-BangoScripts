@@ -7,6 +7,18 @@
 #include "Framework/Application/SlateApplication.h"
 #include "Rendering/DrawElements.h"
 #include "Rendering/SlateRenderer.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
+#include "Widgets/SOverlay.h"
+#include "Widgets/SCanvas.h"
+#include "Widgets/Layout/SBorder.h"
+#include "Widgets/SBoxPanel.h"
+#include "Widgets/Text/STextBlock.h"
+#include "SBangoJumpTag.h"
+#include "Framework/Notifications/NotificationManager.h"
+#include "Widgets/Notifications/SNotificationList.h"
+#include "CoreGlobals.h"
+
+#define LOCTEXT_NAMESPACE "SBangoGraphPin"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Images/SImage.h"
@@ -45,12 +57,30 @@ void SBangoGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 		];
 	PinImage->SetCursor(TAttribute<TOptional<EMouseCursor::Type>>::CreateSP(this, &SBangoGraphPin::GetPinCursor));
 
+	// The circle sets the pin's size; a Then pin's jump tag hangs outside it, to its right (a canvas has no size).
+	JumpTag = MakeJumpTag();
 	SBorder::Construct(SBorder::FArguments()
 		.BorderImage(FAppStyle::GetNoBrush())
 		.Padding(0.0f)
 		.OnMouseButtonDown(this, &SBangoGraphPin::OnPinNameMouseDown)
 		[
-			PinImage.ToSharedRef()
+			SNew(SOverlay)
+			+ SOverlay::Slot()
+			[
+				PinImage.ToSharedRef()
+			]
+			+ SOverlay::Slot()
+			[
+				SNew(SCanvas)
+				.Visibility(EVisibility::SelfHitTestInvisible)
+				+ SCanvas::Slot()
+				.Position(this, &SBangoGraphPin::GetJumpTagPosition)
+				.Size(this, &SBangoGraphPin::GetJumpTagSlotSize)
+				.VAlign(VAlign_Center)
+				[
+					JumpTag.ToSharedRef()
+				]
+			]
 		]);
 
 	SetToolTip(SNew(SToolTip).Text(this, &SBangoGraphPin::GetTooltipText));
@@ -58,7 +88,92 @@ void SBangoGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 
 const FSlateBrush* SBangoGraphPin::GetCircleBrush() const
 {
-	return FBangoEditorStyle::GetPinBrush(IsConnected());
+	// A Then with a jump is filled: it leads somewhere.
+	return FBangoEditorStyle::GetPinBrush(IsConnected() || !GetJumpLabel().IsEmpty());
+}
+
+namespace BangoGraphPinStyle
+{
+	/** Space for the end cap (OnPaint) before the jump tag, when the pin has one. */
+	static constexpr float EndCapSpace = 4.0f;
+}
+
+UBangoEdGraphNode* SBangoGraphPin::GetJumpTagNode() const
+{
+	const UEdGraphPin* Pin = GetPinObj();
+	UBangoEdGraphNode* Node = Pin ? Cast<UBangoEdGraphNode>(Pin->GetOwningNodeUnchecked()) : nullptr;
+	if (!Node || Pin->PinName != UBangoEdGraphNode::NextPinName || Pin->Direction != EGPD_Output || Pin->LinkedTo.Num() > 0 || !Node->CanHaveThenJump())
+	{
+		return nullptr;
+	}
+	return Node;
+}
+
+FString SBangoGraphPin::GetJumpLabel() const
+{
+	const UBangoEdGraphNode* Node = GetJumpTagNode();
+	return Node ? Node->ThenGoto.TrimStartAndEnd() : FString();
+}
+
+TSharedRef<SWidget> SBangoGraphPin::MakeJumpTag()
+{
+	// The jump tag (SBangoJumpTag), bound to its node's Then jump; its goto line starts where it's drawn.
+	return SNew(SBangoJumpTag)
+		.Visibility(this, &SBangoGraphPin::GetJumpTagVisibility)
+		.Label_Lambda([this]() { return GetJumpLabel(); })
+		.LabelExists_Lambda([this]()
+		{
+			const UBangoEdGraphNode* Node = GetJumpTagNode();
+			return !Node || Node->GraphHasLabel(GetJumpLabel());
+		})
+		.OnSetLabel([this](const FString& NewLabel, FString& OutError)
+		{
+			UBangoEdGraphNode* Node = GetJumpTagNode();
+			if (!Node)
+			{
+				OutError = TEXT("This pin can't have a jump.");
+				return false;
+			}
+			return Node->SetThenGoto(NewLabel, OutError);
+		})
+		.OnDrawn([this](const FVector2f& LineStart)
+		{
+			if (UBangoEdGraphNode* Node = GetJumpTagNode())
+			{
+				Node->ThenGotoAnchor.Point = LineStart;
+				Node->ThenGotoAnchor.Frame = GFrameCounter;
+			}
+		})
+		.EmptyToolTip(LOCTEXT("JumpTagEmptyTip", "Jump: type a label's name here to go there after this node (written '-> label' at the end of its line)."));
+}
+
+EVisibility SBangoGraphPin::GetJumpTagVisibility() const
+{
+	return GetJumpTagNode() ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
+FVector2D SBangoGraphPin::GetJumpTagPosition() const
+{
+	using namespace BangoGraphPinStyle;
+	float X = PinSize + JumpTagGap;
+	// After the end cap, and after the Then icon (OnPaint) when there's one.
+	const UBangoEdGraphNode* Node = GetJumpTagNode();
+	if (Node && Node->bSectionChainEnd)
+	{
+		X += EndCapSpace;
+	}
+	const UEdGraphPin* Pin = GetPinObj();
+	const FSlateBrush* ThenIcon = FBangoEditorStyle::GetThenIcon();
+	if (bPaintsLabel && Pin && Node && ThenIcon && !Node->GetPinDisplayName(Pin).IsEmpty())
+	{
+		X += ThenIcon->ImageSize.X + JumpTagGap;
+	}
+	return FVector2D(X, PinSize * 0.5f);
+}
+
+FVector2D SBangoGraphPin::GetJumpTagSlotSize() const
+{
+	return JumpTag.IsValid() ? JumpTag->GetDesiredSize() : FVector2D(1.0f, 1.0f);
 }
 
 FSlateColor SBangoGraphPin::GetCircleColor() const
@@ -136,3 +251,5 @@ int32 SBangoGraphPin::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedG
 		InWidgetStyle.GetColorAndOpacityTint() * FLinearColor::White); // white, so it stands out from the grey wires it can overlap
 	return MaxLayer + 1;
 }
+
+#undef LOCTEXT_NAMESPACE

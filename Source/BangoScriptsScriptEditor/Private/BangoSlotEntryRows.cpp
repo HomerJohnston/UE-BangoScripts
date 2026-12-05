@@ -393,7 +393,11 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 					[
 						Context.MakeEntryConditionWidget ? Context.MakeEntryConditionWidget(Entry) : SNullWidget::NullWidget
 					]
-					+ SHorizontalBox::Slot().AutoWidth()[ Context.MakeEntryGotoAnchor ? Context.MakeEntryGotoAnchor(Entry, GotoBox) : GotoBox ]
+					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
+					[
+						Context.MakeEntryJumpTag ? Context.MakeEntryJumpTag(Entry)
+							: Context.MakeEntryGotoAnchor ? Context.MakeEntryGotoAnchor(Entry, GotoBox) : GotoBox
+					]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)[ Flags ]
 				]
 			];

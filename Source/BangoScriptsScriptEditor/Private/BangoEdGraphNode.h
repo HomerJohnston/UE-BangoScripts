@@ -239,6 +239,13 @@ public:
 	bool bSectionChainEnd = false;
 
 	/**
+	 * A Then jump (FBangoGraphNode::ThenGoto): the label its Then pin goes to, shown as a tag beside the pin. Empty for
+	 * none. The pin isn't wired while it has one: wiring it takes the jump off, and setting one takes the wire off.
+	 */
+	UPROPERTY()
+	FString ThenGoto;
+
+	/**
 	 * Where each entry's goto line starts, as its anchor (FBangoNodeDecoratorContext::MakeEntryGotoAnchor) was last
 	 * drawn: a point in the panel's draw space and the frame (GFrameCounter) it was drawn in. Not saved.
 	 */
@@ -248,6 +255,8 @@ public:
 		uint64 Frame = 0;
 	};
 	TArray<FEntryGotoAnchor> EntryGotoAnchors;
+	/** Where its Then jump's tag (SBangoGraphPin) was last drawn: its right side, halfway down. Not saved. */
+	FEntryGotoAnchor ThenGotoAnchor;
 
 	/**
 	 * BangoScripts' slot entry rows (FBangoSlotEntryRows): each entry's slot box as last built, and the entry whose box
@@ -429,6 +438,17 @@ public:
 	bool SetEntrySlot(int32 Entry, int32 Slot, FString& OutError);
 	bool SetEntryGoto(int32 Entry, const FString& Label, FString& OutError);
 	bool SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString& OutError);
+	/** Whether its Then pin can carry a jump (`-> label`): a node with a Then that doesn't already jump away, not an entry's command. */
+	bool CanHaveThenJump() const;
+	/** Sets or (empty) removes its Then jump as one undoable change; a jump takes the Then pin's wire off. False, with why, if refused. */
+	bool SetThenGoto(const FString& Label, FString& OutError);
+	/** Whether its graph has a label named Name (a Then jump to another is shown in red). */
+	bool GraphHasLabel(const FString& Name) const;
+	/** Merge into Jump: this Go To node, wired from one node's Then, becomes that node's Then jump (and is deleted). */
+	UBangoEdGraphNode* GetMergeableJumpSource() const;
+	bool MergeIntoJump(FString& OutError);
+	/** Split into Go To Node: its Then jump becomes a Go To node wired after it. */
+	UBangoEdGraphNode* SplitThenJump(FString& OutError);
 	/** Turns a flag of the command's own (FBangoCommandSignature::EntryFlag) on or off; on turns off those it excludes. */
 	bool SetEntryCustomFlag(int32 Entry, const FString& Name, bool bOn, FString& OutError);
 	/** The command's own entry flags (FBangoCommandSignature::EntryFlags), or none. */
@@ -602,6 +622,8 @@ public:
 	/** An entry node is never pasted: each graph has exactly one. */
 	virtual bool CanPasteHere(const UEdGraph* TargetGraph) const override;
 	virtual void PostEditUndo() override;
+	/** Wiring its Then pin takes its Then jump off (in the same change). */
+	virtual void PinConnectionListChanged(UEdGraphPin* Pin) override;
 	/** Disable Node / Enable Node (FBangoGraphCommands), for the node's right-click menu. */
 	virtual void GetNodeContextMenuActions(class UToolMenu* Menu, class UGraphNodeContextMenuContext* Context) const override;
 	//~ End UEdGraphNode

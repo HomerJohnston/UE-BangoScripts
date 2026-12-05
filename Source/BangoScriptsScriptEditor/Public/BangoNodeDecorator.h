@@ -187,6 +187,13 @@ struct FBangoNodeDecoratorContext
 	 */
 	TFunction<TSharedRef<SWidget>(int32 Entry, const TSharedRef<SWidget>& Content)> MakeEntryGotoAnchor;
 	/**
+	 * The jump tag (SBangoJumpTag, as a Then pin's: spec v0.184) for entry Entry's `-> label`: bound to EntryGotos[Entry]
+	 * and SetEntryGoto, red when the graph has no such label, and the entry's goto anchor itself (no MakeEntryGotoAnchor
+	 * around it; render transforms count, so it can hang outside the node). For MakeRowsArea or MakeFieldsArea, once
+	 * per entry; the decorator places it, and decides whether it shows.
+	 */
+	TFunction<TSharedRef<SWidget>(int32 Entry)> MakeEntryJumpTag;
+	/**
 	 * While a game plays in the editor and the debugger follows a copy of the script with this node's block open:
 	 * true, with whether each entry passed when its conditions were last worked out, and the entry running (-1 none).
 	 * The node is drawn again when they change.

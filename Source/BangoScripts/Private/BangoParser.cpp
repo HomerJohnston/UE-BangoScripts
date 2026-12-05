@@ -184,11 +184,10 @@ namespace BangoParserPrivate
 				else
 				{
 					FBangoStmtPtr Stmt = ParseStatement();
-					if (!Stmt)
+					if (!Stmt || !AddStatement(Script.TopLevel, MoveTemp(Stmt)))
 					{
 						return false;
 					}
-					Script.TopLevel.Add(MoveTemp(Stmt));
 				}
 			}
 
@@ -481,6 +480,11 @@ namespace BangoParserPrivate
 		bool bFailed = false;
 		/** True only while parsing the first top-level statement, where `inputs` may appear. */
 		bool bParamsAllowed = false;
+		/**
+		 * A Then jump (`statement -> label;`) just read, for the loop that adds the statement to its block to add after
+		 * it (AddStatement): ParseStatement returns one statement, and a block's `-> label` is read at its '}'.
+		 */
+		TUniquePtr<FBangoGotoStmt> PendingThenJump;
 		TSet<int32> NodeLines;
 
 		// ---- Token helpers ----
@@ -588,7 +592,10 @@ namespace BangoParserPrivate
 					return FailPlain(Next.Loc, TEXT("A global declaration at the top of the file can't be disabled with '/*' and '*/': it isn't a graph node. Only statements can be disabled."));
 				}
 				Stmt->bDisabled = true;
-				Block.Add(MoveTemp(Stmt));
+				if (!AddStatement(Block, MoveTemp(Stmt)))
+				{
+					return false;
+				}
 			}
 		}
 
@@ -666,9 +673,80 @@ namespace BangoParserPrivate
 		 * After the '}' of a block that ends a statement: an optional ';' (`}` and `};` both end it; the graph editor
 		 * writes `}`). Without one, the next statement must start on a new line, as any statement does.
 		 */
+		/**
+		 * `-> label` after a statement (before its ';', or after a block's '}'): a Then jump, kept in PendingThenJump
+		 * for AddStatement. It means `goto label;` after the statement.
+		 */
+		bool ParseThenJump()
+		{
+			const FBangoSourceLocation ArrowLoc = Cur().Loc;
+			Advance();
+			if (PendingThenJump.IsValid())
+			{
+				return Fail(ArrowLoc, TEXT("A statement can only have one '-> label'."));
+			}
+			FString Name;
+			FBangoSourceLocation NameLoc = Cur().Loc;
+			const int32 NameTok = Pos;
+			if (!ExpectName(Name, NameLoc, TEXT("after '->' (the label to go to after the statement)")))
+			{
+				return false;
+			}
+			PendingThenJump = MakeUnique<FBangoGotoStmt>();
+			// Its text is the label's name, as a goto's is (for a graph that keeps it as a Go To node).
+			PendingThenJump->Node.Line = ArrowLoc.Line;
+			SetTextSpan(*PendingThenJump, NameTok, Pos);
+			PendingThenJump->Loc = ArrowLoc;
+			PendingThenJump->Name = Name;
+			PendingThenJump->NameLoc = NameLoc;
+			PendingThenJump->bThenJump = true;
+			return true;
+		}
+
+		/**
+		 * Adds a statement just read to its block, with its Then jump (`-> label`) after it as a goto, if it has one.
+		 * A statement that already jumps, a label, and a declaration that isn't a node can't have one.
+		 */
+		bool AddStatement(FBangoBlock& Block, FBangoStmtPtr Stmt)
+		{
+			TUniquePtr<FBangoGotoStmt> Jump = MoveTemp(PendingThenJump);
+			if (Jump.IsValid())
+			{
+				switch (Stmt->Kind)
+				{
+				case EBangoStmtKind::Goto:
+				case EBangoStmtKind::Return:
+				case EBangoStmtKind::Done:
+				case EBangoStmtKind::Break:
+				case EBangoStmtKind::Continue:
+					return Fail(Jump->Loc, TEXT("This statement already jumps, so it can't also have '-> label': nothing after it runs."));
+				case EBangoStmtKind::Label:
+					return Fail(Jump->Loc, TEXT("A label can't have '-> label'. Write 'goto' on a line of its own if that's what's meant."));
+				default:
+					break;
+				}
+				if (const FBangoVarDeclStmt* Decl = Stmt->As<FBangoVarDeclStmt>(); Decl && (Decl->bScriptVar || (Decl->bGlobal && !Decl->IsGlobalAssignment())))
+				{
+					return Fail(Jump->Loc, TEXT("A scriptVar or global declaration at the top of the file isn't a node, so it can't have '-> label'."));
+				}
+				Jump->bDisabled = Stmt->bDisabled;
+			}
+			Block.Add(MoveTemp(Stmt));
+			if (Jump.IsValid())
+			{
+				Block.Add(MoveTemp(Jump));
+			}
+			return true;
+		}
+
 		bool ExpectBlockTerminator()
 		{
 			const FBangoToken& Close = Previous();
+			if (Check(EBangoTokenKind::Arrow) && Cur().Loc.Line == Close.Loc.Line)
+			{
+				// `} -> label;`: the block's statement's Then jump.
+				return ParseThenJump() && Expect(EBangoTokenKind::Semicolon, TEXT("after '-> label'"));
+			}
 			if (Match(EBangoTokenKind::Semicolon))
 			{
 				return true;
@@ -820,6 +898,11 @@ namespace BangoParserPrivate
 			{
 				return nullptr;
 			}
+			if (PendingThenJump.IsValid())
+			{
+				Fail(PendingThenJump->Loc, TEXT("A function can't have '-> label' after it: it isn't a statement."));
+				return nullptr;
+			}
 			return Function;
 		}
 
@@ -861,11 +944,10 @@ namespace BangoParserPrivate
 					break; // reroutes and a disabled part can end the block
 				}
 				FBangoStmtPtr Stmt = ParseStatement();
-				if (!Stmt)
+				if (!Stmt || !AddStatement(OutBlock, MoveTemp(Stmt)))
 				{
 					return false;
 				}
-				OutBlock.Add(MoveTemp(Stmt));
 			}
 			if (Check(EBangoTokenKind::RBrace) && !TakeReroutes(OutBlock))
 			{
@@ -911,7 +993,7 @@ namespace BangoParserPrivate
 				Fail(First.Loc, TEXT("'next' only goes between a sequence's blocks, straight after the '}' of one: sequence { ... } next { ... }"));
 				return nullptr;
 			case EBangoTokenKind::Arrow:
-				Fail(First.Loc, TEXT("'->' only goes on an entry line, after its command: '01 ID:000056 guybrush Say(\"Hi.\") -> say_hello;'."));
+				Fail(First.Loc, TEXT("'->' goes after a statement, before its ';' (or after its block's '}'): 'WriteLog(\"Hi.\") -> _next;' goes to the label _next after it. On its own it means nothing."));
 				return nullptr;
 			case EBangoTokenKind::LBrace:
 				Fail(First.Loc, TEXT("A '{' block must belong to an if, else, while, for, forEach, sequence, spawn, switch case or function. (To group statements, put them in a sequence: sequence { ... })"));
@@ -986,6 +1068,16 @@ namespace BangoParserPrivate
 				return MoveTemp(BlockCall);
 			}
 
+			// `statement -> label;`: a Then jump (AddStatement adds it after the statement).
+			int32 ArrowTok = INDEX_NONE;
+			if (Check(EBangoTokenKind::Arrow))
+			{
+				ArrowTok = Pos;
+				if (!ParseThenJump())
+				{
+					return nullptr;
+				}
+			}
 			if (!Expect(EBangoTokenKind::Semicolon, TEXT("at the end of the statement"))
 				|| !RequireOneLine(First.Loc.Line, Previous().Loc)
 				|| !RegisterNode(*Stmt, First.Loc.Line))
@@ -993,7 +1085,8 @@ namespace BangoParserPrivate
 				return nullptr;
 			}
 
-			const int32 SemicolonTok = Pos - 1;
+			// The node's text ends before its '-> label'.
+			const int32 SemicolonTok = ArrowTok != INDEX_NONE ? ArrowTok : Pos - 1;
 			switch (Stmt->Kind)
 			{
 			case EBangoStmtKind::Break:
