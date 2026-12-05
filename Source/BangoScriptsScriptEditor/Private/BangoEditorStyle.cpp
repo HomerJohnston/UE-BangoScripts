@@ -72,6 +72,8 @@ void FBangoEditorStyle::Initialize()
 	StyleSet->Set("Bango.Pin.Disconnected", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/PinDisconnected"), TEXT(".svg")), PinIconSize));
 	// A Then output's label: a dot, and an arrow pointing away from it (Resources/Icons/PinThen.svg, 14 by 8).
 	StyleSet->Set("Bango.Pin.Then", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/PinThen"), TEXT(".svg")), FVector2D(14.0f, 8.0f)));
+	// A Go To node's button that shows its label: an arrow into a ring (Resources/Icons/GotoLabel.svg, 12 by 12).
+	StyleSet->Set("Bango.GotoLabel", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/GotoLabel"), TEXT(".svg")), FVector2D(12.0f, 12.0f)));
 	// An entry's flags' icons (the toggles in its row), drawn 12 high: <once> (a play triangle and a 1), <fallback> (an
 	// arrow landing in a tray). Other plugins' rows can use them by name too. (A command's own flags bring their own.)
 	StyleSet->Set("Bango.Flag.Once", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/FlagOnce"), TEXT(".svg")), FVector2D(19.2f, 12.0f)));
@@ -199,6 +201,11 @@ const FSlateBrush* FBangoEditorStyle::GetEntryFlagIcon(uint8 Flag)
 const FSlateBrush* FBangoEditorStyle::GetThenIcon()
 {
 	return StyleSet.IsValid() ? StyleSet->GetBrush("Bango.Pin.Then") : nullptr;
+}
+
+const FSlateBrush* FBangoEditorStyle::GetGotoLabelIcon()
+{
+	return StyleSet.IsValid() ? StyleSet->GetBrush("Bango.GotoLabel") : nullptr;
 }
 
 const FSlateBrush* FBangoEditorStyle::GetScriptIcon()

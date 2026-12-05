@@ -180,6 +180,13 @@ struct FBangoNodeDecoratorContext
 	 */
 	TFunction<TSharedRef<SWidget>(int32 Entry, const struct FBangoConditionView& View)> MakeEntryConditionWidgetWithView;
 	/**
+	 * Content, wrapped so that entry Entry's goto line (to the label its `->` names; spec section 12, Pins and wires)
+	 * starts at its right side, halfway down, where it's drawn: render transforms count, so it can hang outside the
+	 * node. Use it in MakeRowsArea or MakeFieldsArea, once per entry, around what shows the entry's `->`. An entry
+	 * whose anchor isn't placed (or isn't drawn) has its line start at the node's right edge, halfway down.
+	 */
+	TFunction<TSharedRef<SWidget>(int32 Entry, const TSharedRef<SWidget>& Content)> MakeEntryGotoAnchor;
+	/**
 	 * While a game plays in the editor and the debugger follows a copy of the script with this node's block open:
 	 * true, with whether each entry passed when its conditions were last worked out, and the entry running (-1 none).
 	 * The node is drawn again when they change.

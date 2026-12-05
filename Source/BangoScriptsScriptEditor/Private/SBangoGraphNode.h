@@ -169,6 +169,9 @@ private:
 	FReply OnToggleTextExpanded(int32 FieldIndex);
 	/** A For node's Simple / Complex toggle, shown after its title. */
 	TSharedRef<SWidget> MakeExpressionToggle();
+	/** A Go To node's title button: selects its label's node and brings it into view (the next one, each click, if there are several). */
+	TSharedRef<SWidget> MakeGotoLabelButton();
+	FReply OnGotoLabelClicked();
 	void OnShowExpressionChanged(ECheckBoxState NewState);
 
 	/** The name, for the column after the icons. */

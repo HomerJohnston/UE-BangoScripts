@@ -39,6 +39,9 @@ public:
 	/** A Then output's label, in place of the word: a dot with an arrow pointing away from it, white (tint it). Null before the style is initialized. */
 	static const FSlateBrush* GetThenIcon();
 
+	/** A Go To node's title button that shows its label: an arrow into a ring, white (tint it). Null before the style is initialized. */
+	static const FSlateBrush* GetGotoLabelIcon();
+
 	/**
 	 * An entry flag's icon (Bango::GraphEntryOnce, GraphEntryFallback), 12 high, white (tint it); null for any other.
 	 * In the style set by name too: Bango.Flag.Once, Bango.Flag.Fallback.

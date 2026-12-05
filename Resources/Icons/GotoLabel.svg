@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 12 12">
+  <!-- a Go To node's "go to its label" button: an arrow into a ring (white: tinted when drawn) -->
+  <circle cx="8" cy="6" r="3.2" fill="none" stroke="#FFFFFF" stroke-width="1.3"/>
+  <circle cx="8" cy="6" r="1.1" fill="#FFFFFF"/>
+  <rect x="0.5" y="5.35" width="4" height="1.3" fill="#FFFFFF"/>
+  <polygon points="3.6,3.6 6.2,6 3.6,8.4" fill="#FFFFFF"/>
+</svg>

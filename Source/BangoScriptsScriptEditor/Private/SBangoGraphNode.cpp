@@ -9,6 +9,8 @@
 #include "BangoGraphLayout.h"
 #include "BangoText.h"
 #include "BangoValueWidgets.h"
+#include "CoreGlobals.h"
+#include "EdGraph/EdGraph.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "HAL/PlatformTime.h"
 #include "GraphEditorSettings.h"
@@ -213,6 +215,51 @@ TSharedRef<SWidget> SBangoGraphNode::MakePinSlot(FName Name)
 	PinSlots.Add(Pin->PinName, PinSlot);
 	return PinSlot;
 }
+
+/**
+ * An entry's goto anchor (FBangoNodeDecoratorContext::MakeEntryGotoAnchor): draws its content, and notes on the node
+ * where the entry's goto line starts each time it's drawn: the content's right side, halfway down, render transforms
+ * and all (its own, or the anchor's).
+ */
+class SBangoEntryGotoAnchor : public SCompoundWidget
+{
+public:
+	SLATE_BEGIN_ARGS(SBangoEntryGotoAnchor) {}
+		SLATE_DEFAULT_SLOT(FArguments, Content)
+	SLATE_END_ARGS()
+
+	void Construct(const FArguments& InArgs, UBangoEdGraphNode* InNode, int32 InEntry)
+	{
+		AnchorNode = InNode;
+		AnchorEntry = InEntry;
+		ChildSlot[ InArgs._Content.Widget ];
+	}
+
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
+		int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
+	{
+		UBangoEdGraphNode* Node = AnchorNode.Get();
+		if (Node && AnchorEntry >= 0)
+		{
+			if (Node->EntryGotoAnchors.Num() <= AnchorEntry)
+			{
+				Node->EntryGotoAnchors.SetNum(AnchorEntry + 1);
+			}
+			// Where the content is drawn, its render transform included (as a badge moved past the node's edge is).
+			FArrangedChildren Arranged(EVisibility::Visible);
+			ArrangeChildren(AllottedGeometry, Arranged);
+			const FSlateRect Bounds = (Arranged.Num() > 0 ? Arranged[0].Geometry : AllottedGeometry).GetRenderBoundingRect();
+			UBangoEdGraphNode::FEntryGotoAnchor& Anchor = Node->EntryGotoAnchors[AnchorEntry];
+			Anchor.Point = FVector2f(Bounds.Right, (Bounds.Top + Bounds.Bottom) * 0.5f);
+			Anchor.Frame = GFrameCounter;
+		}
+		return SCompoundWidget::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+	}
+
+private:
+	TWeakObjectPtr<UBangoEdGraphNode> AnchorNode;
+	int32 AnchorEntry = INDEX_NONE;
+};
 
 /**
  * A sequence's or switch's Add pin button, drawn like a pin: a dark grey ring (an unwired pin's circle) on the node's
@@ -809,6 +856,15 @@ void SBangoGraphNode::PrepareDecorator()
 			return SNullWidget::NullWidget;
 		}
 		return This->BangoNode->IsDefaultEntry(Entry) ? This->MakeDefaultCaseBox(/*bEntry*/ true) : This->MakeCaseValueBox(Entry);
+	};
+	DecoratorContext->MakeEntryGotoAnchor = [WeakThis](int32 Entry, const TSharedRef<SWidget>& Content) -> TSharedRef<SWidget>
+	{
+		const TSharedPtr<SBangoGraphNode> This = WeakThis.Pin();
+		if (!This.IsValid() || !This->BangoNode)
+		{
+			return Content;
+		}
+		return SNew(SBangoEntryGotoAnchor, This->BangoNode, Entry)[ Content ];
 	};
 	DecoratorContext->MakeEntryConditionWidgetWithView = [WeakThis](int32 Entry, const FBangoConditionView& View) -> TSharedRef<SWidget>
 	{
@@ -1515,6 +1571,24 @@ void SBangoGraphNode::EndUserInteraction() const
 TSharedRef<SWidget> SBangoGraphNode::CreateTitleWidget(TSharedPtr<SNodeTitle> NodeTitle)
 {
 	const TSharedRef<SWidget> Title = SGraphNode::CreateTitleWidget(NodeTitle);
+	if (BangoNode && BangoNode->GetKind() == EBangoGraphNodeKind::Goto)
+	{
+		// Its button sits right after the title, as the For node's toggle does.
+		return SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			[
+				Title
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(6.0f, 0.0f, 0.0f, 0.0f)
+			[
+				MakeGotoLabelButton()
+			];
+	}
 	if (!BangoNode || BangoNode->GetKind() != EBangoGraphNodeKind::For)
 	{
 		return Title;
@@ -1534,6 +1608,72 @@ TSharedRef<SWidget> SBangoGraphNode::CreateTitleWidget(TSharedPtr<SNodeTitle> No
 		[
 			MakeExpressionToggle()
 		];
+}
+
+TSharedRef<SWidget> SBangoGraphNode::MakeGotoLabelButton()
+{
+	const FString Label = BangoNode->Text.TrimStartAndEnd();
+	return SNew(SButton)
+		.ButtonStyle(FAppStyle::Get(), "SimpleButton")
+		.ContentPadding(FMargin(2.0f))
+		.IsEnabled(!Label.IsEmpty())
+		.ToolTipText(Label.IsEmpty()
+			? LOCTEXT("GotoLabelNoneTip", "Go to its label (it names none yet)")
+			: FText::Format(LOCTEXT("GotoLabelTip", "Go to label {0}: selects its node and shows it"), FText::FromString(Label)))
+		.OnClicked(this, &SBangoGraphNode::OnGotoLabelClicked)
+		[
+			SNew(SImage)
+			.Image(FBangoEditorStyle::GetGotoLabelIcon())
+			.ColorAndOpacity(FSlateColor::UseForeground())
+		];
+}
+
+FReply SBangoGraphNode::OnGotoLabelClicked()
+{
+	const TSharedPtr<SGraphPanel> Panel = GetOwnerPanel();
+	const UEdGraph* Graph = BangoNode ? BangoNode->GetGraph() : nullptr;
+	if (!Panel.IsValid() || !Graph)
+	{
+		return FReply::Handled();
+	}
+	// The Label nodes with its name, in this graph, top to bottom (then left to right).
+	const FString Name = BangoNode->Text.TrimStartAndEnd();
+	TArray<UBangoEdGraphNode*> Labels;
+	for (UEdGraphNode* Node : Graph->Nodes)
+	{
+		UBangoEdGraphNode* Label = Cast<UBangoEdGraphNode>(Node);
+		if (Label && Label->GetKind() == EBangoGraphNodeKind::Label && Label->Text.TrimStartAndEnd() == Name)
+		{
+			Labels.Add(Label);
+		}
+	}
+	if (Labels.Num() == 0)
+	{
+		FNotificationInfo Info(FText::Format(LOCTEXT("GotoLabelMissing", "There's no label {0} in this graph."), FText::FromString(Name)));
+		Info.ExpireDuration = 4.0f;
+		Info.bUseSuccessFailIcons = true;
+		if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Info))
+		{
+			Item->SetCompletionState(SNotificationItem::CS_Fail);
+		}
+		return FReply::Handled();
+	}
+	Labels.Sort([](const UBangoEdGraphNode& A, const UBangoEdGraphNode& B)
+	{
+		return A.NodePosY != B.NodePosY ? A.NodePosY < B.NodePosY : A.NodePosX < B.NodePosX;
+	});
+	// With several (a mistake the compiler reports), each click goes on to the next after the one selected.
+	int32 Next = 0;
+	for (int32 i = 0; i < Labels.Num(); ++i)
+	{
+		if (Panel->SelectionManager.IsNodeSelected(Labels[i]))
+		{
+			Next = (i + 1) % Labels.Num();
+			break;
+		}
+	}
+	Panel->JumpToNode(Labels[Next], /*bRequestRename*/ false, /*bSelectNode*/ true);
+	return FReply::Handled();
 }
 
 TSharedRef<SWidget> SBangoGraphNode::MakeExpressionToggle()

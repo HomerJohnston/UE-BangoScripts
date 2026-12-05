@@ -4,6 +4,7 @@
 #include "BangoEdGraphNode.h"
 #include "BangoEditorSettings.h"
 #include "BangoEditorStyle.h"
+#include "CoreGlobals.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
 #include "GraphEditorSettings.h"
@@ -371,16 +372,20 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 	{
 		return;
 	}
-	// Where each label and goto is: its name, and its box on screen.
-	struct FPlaced
+	// Each label: its name, where its line ends. Each jump (a Go To node, or an entry's `->`): its label's name, where
+	// its line starts.
+	struct FLabelEnd
 	{
 		FString Name;
-		FVector2f Position;
-		FVector2f Size;
-		const UBangoEdGraphNode* Node = nullptr;
+		FVector2f End;
 	};
-	TArray<FPlaced> Labels;
-	TArray<FPlaced> Gotos;
+	struct FJumpStart
+	{
+		FString Name;
+		FVector2f Start;
+	};
+	TArray<FLabelEnd> Labels;
+	TArray<FJumpStart> Jumps;
 	for (int32 i = 0; i < ArrangedNodes.Num(); ++i)
 	{
 		const FArrangedWidget& Arranged = ArrangedNodes[i];
@@ -390,46 +395,77 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 		{
 			continue;
 		}
-		const bool bLabel = Node->GetKind() == EBangoGraphNodeKind::Label;
-		if (!bLabel && Node->GetKind() != EBangoGraphNodeKind::Goto)
+		const FVector2f Position(Arranged.Geometry.GetAbsolutePosition());
+		const FVector2f Size(Arranged.Geometry.GetAbsoluteSize());
+		const FVector2f RightMiddle(Position.X + Size.X, Position.Y + Size.Y * 0.5f);
+		const EBangoGraphNodeKind Kind = Node->GetKind();
+		if (Kind == EBangoGraphNodeKind::Label)
 		{
-			continue;
+			// Its input pin, as a curve (where it's drawn); else its left side, halfway down.
+			FLabelEnd& Label = Labels.AddDefaulted_GetRef();
+			Label.Name = Node->Text.TrimStartAndEnd();
+			Label.End = FVector2f(Position.X, Position.Y + Size.Y * 0.5f);
+			if (Wires->bGotoLinesAsCurves)
+			{
+				GetPinPoint(Node->GetInputPin(), Label.End);
+			}
 		}
-		FPlaced& Placed = (bLabel ? Labels : Gotos).AddDefaulted_GetRef();
-		Placed.Name = Node->Text.TrimStartAndEnd();
-		Placed.Position = FVector2f(Arranged.Geometry.GetAbsolutePosition());
-		Placed.Size = FVector2f(Arranged.Geometry.GetAbsoluteSize());
-		Placed.Node = Node;
+		else if (Kind == EBangoGraphNodeKind::Goto)
+		{
+			// Its Then pin, as a curve (where it's drawn); else its right side, halfway down.
+			FJumpStart& Jump = Jumps.AddDefaulted_GetRef();
+			Jump.Name = Node->Text.TrimStartAndEnd();
+			Jump.Start = RightMiddle;
+			if (Wires->bGotoLinesAsCurves)
+			{
+				GetPinPoint(Node->GetNextPin(), Jump.Start);
+			}
+		}
+		else if (Node->IsEntries())
+		{
+			// Each enabled entry with a `->`: from its anchor, where it was drawn this frame or the last; else the
+			// node's right side, halfway down.
+			for (int32 Entry = 0; Entry < Node->EntryGotos.Num(); ++Entry)
+			{
+				const FString Name = Node->EntryGotos[Entry].TrimStartAndEnd();
+				if (Name.IsEmpty() || (Node->EntryDisabled.IsValidIndex(Entry) && Node->EntryDisabled[Entry]))
+				{
+					continue;
+				}
+				FJumpStart& Jump = Jumps.AddDefaulted_GetRef();
+				Jump.Name = Name;
+				Jump.Start = RightMiddle;
+				if (Node->EntryGotoAnchors.IsValidIndex(Entry) && GFrameCounter - Node->EntryGotoAnchors[Entry].Frame <= 1)
+				{
+					Jump.Start = Node->EntryGotoAnchors[Entry].Point;
+				}
+			}
+		}
 	}
 
 	const float Kink = Wires->KinkDistance * ZoomFactor;
 	TArray<FVector2f> Points;
-	for (const FPlaced& Goto : Gotos)
+	for (const FJumpStart& Jump : Jumps)
 	{
-		if (Goto.Name.IsEmpty())
+		if (Jump.Name.IsEmpty())
 		{
 			continue;
 		}
-		FVector2f Start(Goto.Position.X + Goto.Size.X, Goto.Position.Y + Goto.Size.Y * 0.5f);
-		const bool bGotoPin = Wires->bGotoLinesAsCurves && GetPinPoint(Goto.Node->GetNextPin(), Start);
-		for (const FPlaced& Label : Labels)
+		for (const FLabelEnd& Label : Labels)
 		{
-			if (Label.Name != Goto.Name)
+			if (Label.Name != Jump.Name)
 			{
 				continue;
 			}
-			FVector2f End(Label.Position.X, Label.Position.Y + Label.Size.Y * 0.5f);
 			if (Wires->bGotoLinesAsCurves)
 			{
-				// Pin to pin where they're drawn (else the node's side), curved as Blueprint's wires are.
-				GetPinPoint(Label.Node->GetInputPin(), End);
-				const FVector2f From = bGotoPin ? Start : FVector2f(Goto.Position.X + Goto.Size.X, Goto.Position.Y + Goto.Size.Y * 0.5f);
-				const FVector2f Tangent = ComputeSplineTangent(From, End);
-				MakeSplinePoints(From, Tangent, End, Tangent, Points);
+				// Curved as Blueprint's wires are.
+				const FVector2f Tangent = ComputeSplineTangent(Jump.Start, Label.End);
+				MakeSplinePoints(Jump.Start, Tangent, Label.End, Tangent, Points);
 			}
 			else
 			{
-				MakeWirePath(Start, End, Kink, Kink, Wires->BackWireDrop * ZoomFactor, Points);
+				MakeWirePath(Jump.Start, Label.End, Kink, Kink, Wires->BackWireDrop * ZoomFactor, Points);
 			}
 			DrawDashedPath(WireLayerID, Points, Wires->GotoLineDash * ZoomFactor, Wires->GotoLineGap * ZoomFactor, Wires->GotoLineThickness, Wires->GotoLineColor);
 		}

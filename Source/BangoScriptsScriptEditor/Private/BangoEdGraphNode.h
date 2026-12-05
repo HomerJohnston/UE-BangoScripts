@@ -238,6 +238,17 @@ public:
 	 */
 	bool bSectionChainEnd = false;
 
+	/**
+	 * Where each entry's goto line starts, as its anchor (FBangoNodeDecoratorContext::MakeEntryGotoAnchor) was last
+	 * drawn: a point in the panel's draw space and the frame (GFrameCounter) it was drawn in. Not saved.
+	 */
+	struct FEntryGotoAnchor
+	{
+		FVector2f Point = FVector2f::ZeroVector;
+		uint64 Frame = 0;
+	};
+	TArray<FEntryGotoAnchor> EntryGotoAnchors;
+
 	/** Commands and this script's functions, for layouts. Shared by all nodes of the open script. */
 	TSharedPtr<const FBangoNodeLayoutContext> LayoutContext;
 
