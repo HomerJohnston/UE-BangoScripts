@@ -124,6 +124,33 @@ private:
 	TArray<TSharedPtr<FGraphEntry>> FunctionItems;
 	TSharedPtr<SListView<TSharedPtr<FGraphEntry>>> FunctionList;
 
+	// LABELS: the shown graph's labels, each name once, and names jumped to that no label has.
+	struct FLabelEntry
+	{
+		FString Name;
+		/** Label nodes with this name: 0 (only jumped to: missing), 1, or more (a compile error). */
+		int32 Labels = 0;
+		/** Jumps to it: Go To nodes, Then jumps and entries' `->`. */
+		int32 Jumps = 0;
+		/** The name in the list, for renaming. */
+		TWeakPtr<SInlineEditableTextBlock> NameWidget;
+	};
+	TArray<TSharedPtr<FLabelEntry>> LabelItems;
+	TSharedPtr<SListView<TSharedPtr<FLabelEntry>>> LabelList;
+	/** What LabelItems were made from, so the rows are made again only when it changes. */
+	FString LabelsShown;
+	/** Which of a name's label nodes a click went to last (several: each click goes on to the next). */
+	int32 LabelClickCycle = 0;
+	/** Makes LabelItems from the shown graph's nodes (if anything changed). */
+	void UpdateLabelItems();
+	TSharedRef<ITableRow> OnGenerateLabelRow(TSharedPtr<FLabelEntry> Item, const TSharedRef<STableViewBase>& Owner);
+	/** Selects the label node (the next one, if there are several) and brings it into view. */
+	void OnLabelClicked(TSharedPtr<FLabelEntry> Item);
+	/** Why NewName can't be the label OldName's new name in the shown graph; empty if it can. */
+	FString CheckLabelName(const FString& OldName, const FString& NewName) const;
+	/** Renames a label in the shown graph, and every jump to it there (gotos, Then jumps, entries' `->`), as one undoable change. */
+	void RenameLabel(const FString& OldName, const FString& NewName);
+
 	// DEFINES: the project's (Bango::GetDefines), shown, not edited here (Project Settings > Plugins > Bango > Defines).
 	struct FDefineEntry
 	{
@@ -224,6 +251,7 @@ private:
 	bool bDescriptionExpanded = true;
 	bool bConfigExpanded = true;
 	bool bFunctionsExpanded = true;
+	bool bLabelsExpanded = true;
 	bool bInputsExpanded = true;
 	bool bGlobalsExpanded = true;
 	bool bLocalsExpanded = true;
