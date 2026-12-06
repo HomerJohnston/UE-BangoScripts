@@ -173,7 +173,7 @@ bool FBangoBuiltinCommandsTest::RunTest(const FString& Parameters)
 	const TCHAR* Source =
 		TEXT("#TEXT_NAMESPACE \"Bango.Tests\"\n")
 		TEXT("global float r;\nglobal int ri;\nglobal int fl;\nglobal int ro;\nglobal int rn;\nglobal string fm;\nglobal string en;\nglobal bool same;\n")
-		TEXT("global text tf;\nglobal string ts;\nglobal bool teq;\nglobal bool nobody;\nglobal bool nilnull;\nglobal bool done;\n")
+		TEXT("global text tf;\nglobal string ts;\nglobal bool teq;\nglobal bool nobody;\nglobal bool nilnull;\nglobal bool finished;\n")
 		TEXT("global int ce;\nglobal int sgi;\nglobal float sqr;\nglobal float pw;\nglobal float lg;\nglobal float lg2;\nglobal float lne;\nglobal float lp;\nglobal float mr;\nglobal float a2;\nglobal bool ch;\nglobal bool ne;\nglobal float ln3;\nglobal vector3 nv;\nglobal vector3 cr;\n")
 		TEXT("global int mxi;\nglobal float mxf;\nglobal int mni;\nglobal float mnf;\nglobal int absi;\nglobal float absf;\nglobal int cli;\nglobal float clf;\nglobal float sn;\nglobal float cs;\nglobal float snd;\nglobal float csd;\nentity _ne;\n")
 		TEXT("r = Random(1.0, 2.0);\n")
@@ -213,7 +213,7 @@ bool FBangoBuiltinCommandsTest::RunTest(const FString& Parameters)
 		TEXT("teq = TEXT(\"Hello\", \"Hello\") == ToText(\"Hello\");\n")
 		TEXT("nobody = IsNull(@nobody);\n")
 		TEXT("nilnull = IsNull(_ne);\n")
-		TEXT("done = true;\n");
+		TEXT("finished = true;\n");
 	const EBangoInstanceStatus Status = RunWithoutWorld(Source, Commands, Globals, Error);
 	if (!TestEqual(TEXT("built-ins script finishes"), (int32)Status, (int32)EBangoInstanceStatus::Finished))
 	{
@@ -268,7 +268,7 @@ bool FBangoBuiltinCommandsTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("texts are equal if they show the same thing"), Globals.Find(TEXT("teq"))->GetBool());
 	TestTrue(TEXT("IsNull: no actor has the ID (there's no world at all here)"), Globals.Find(TEXT("nobody"))->GetBool());
 	TestTrue(TEXT("IsNull: a nil entity is null"), Globals.Find(TEXT("nilnull"))->GetBool());
-	TestTrue(TEXT("ran to the end"), Globals.IsDefined(TEXT("done")));
+	TestTrue(TEXT("ran to the end"), Globals.IsDefined(TEXT("finished"))); // ('done' is a keyword, spec v0.172)
 
 	struct FErrorCase { const TCHAR* Source; const TCHAR* Contains; };
 	const FErrorCase ErrorCases[] =

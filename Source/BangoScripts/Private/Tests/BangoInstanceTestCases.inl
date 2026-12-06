@@ -2728,6 +2728,15 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 			TArray<FString> BlockLog;
 			FBangoCommandTable BlockTable;
 			bool bTableMade = true;
+			{
+				// Once, for `<once:UID>` on a command with a block.
+				FString CoreError;
+				if (!Bango::RegisterCoreCommands(BlockTable, CoreError))
+				{
+					bTableMade = false;
+					OutFailures.Add(FString::Printf(TEXT("blocks: can't add the core commands: %s"), *CoreError));
+				}
+			}
 			auto AddBlockCommand = [&](const FBangoCommand& Command)
 			{
 				FString AddError;
@@ -3072,6 +3081,12 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					TEXT("open, line 1, line 2, line 4, close:7"), 1, 1 },
 				{ TEXT("the brace on the command's line"), TEXT("global int out;\nSpeech(0) {\n\tLine(1);\n}\nout = 1;"), TEXT("open, line 1, close:1"), 1, 1 },
 				{ TEXT("an empty block"), TEXT("global int out;\nSpeech(0)\n{\n}\nout = 1;"), TEXT("open, close:0"), 1, 1 },
+				{ TEXT("<once:UID>: the command and its block, the first time only"),
+					TEXT("global int out;\nfor (int _i = 0; _i < 3; _i++)\n{\n\tSpeech(0) <once:482913>\n\t{\n\t\tLine(1);\n\t}\n\tout = _i;\n}"),
+					TEXT("open, line 1, close:1"), 2, 1 },
+				{ TEXT("<once:UID>: with the brace on its line, and a Then jump after the block"),
+					TEXT("global int out;\nfor (int _i = 0; _i < 2; _i++)\n{\n\tSpeech(0) <once:-7> {\n\t\tLine(2);\n\t} -> _next;\n\tout = 99;\n\tlabel _next;\n\tout = _i;\n}"),
+					TEXT("open, line 2, close:2"), 1, 1 },
 				{ TEXT("find: no block open"), TEXT("global int out;\nFind(\"Speech\");\nout = 1;"), TEXT("find Speech:none"), 1, 1 },
 				{ TEXT("find: the block it's in"), TEXT("global int out;\nSpeech(0)\n{\n\tLine(3);\n\tFind(\"Speech\");\n\tFind(\"Menu\");\n}\nFind(\"Speech\");\nout = 1;"),
 					TEXT("open, line 3, find Speech:3, find Menu:none, close:3, find Speech:none"), 1, 1 },

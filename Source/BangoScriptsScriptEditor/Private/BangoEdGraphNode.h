@@ -468,7 +468,7 @@ public:
 	FString GetLabelName() const;
 	/** Whether it can have a label badge (Bango::CanHaveLabelBadge, and not an entry's command or a compact knot). */
 	bool CanHaveLabelBadge() const;
-	/** Whether it can be `<once:UID>`: a call on one line (a command's or a function's), not an entry's command. */
+	/** Whether it can be `<once:UID>`: a call (a command's or a function's, or a command with a block), not an entry's command. */
 	bool CanHaveOnce() const;
 	/** Turns `<once:UID>` on (with a new random free UID: MakeRandomUniqueId) or off, as one undoable change. */
 	void SetOnce(bool bOn);

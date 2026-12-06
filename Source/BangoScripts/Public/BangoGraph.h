@@ -175,9 +175,9 @@ struct BANGOSCRIPTS_API FBangoGraphNode
 	FString InLabel;
 
 	/**
-	 * `<once:UID>` (spec section 8, once): a Call node that runs only the first time it's reached, per owner, written
-	 * after its call (`Talk("Hi.") <once:482913>;`). OnceUid is its UID, unique across the project. Not on an entry's
-	 * command or a node of another kind.
+	 * `<once:UID>` (spec section 8, once): a Call or BlockCall node that runs only the first time it's reached, per
+	 * owner, written after its call (`Talk("Hi.") <once:482913>;`, `Speech(1) <once:330918>` then its block). OnceUid is
+	 * its UID, unique across the project. Not on an entry's command or a node of another kind.
 	 */
 	bool bOnce = false;
 	int64 OnceUid = 0;

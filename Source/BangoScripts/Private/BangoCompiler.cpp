@@ -1954,29 +1954,29 @@ namespace BangoCompilerPrivate
 		}
 
 		/**
-		 * `Call(...) <once:UID>` (spec section 8, once): `Once(UID)`, and a jump past the call when it's false (OutSkip,
-		 * patched by the caller after the call). The UID is unique in the file with every UniqueId command's.
+		 * `Call(...) <once:UID>` (spec section 8, once), on a call or a command with a block: `Once(UID)`, and a jump past
+		 * the statement when it's false (OutSkip, patched by the caller after it). The UID (its tag at OnceLoc) is unique
+		 * in the file with every UniqueId command's.
 		 */
-		bool EmitOnceCheck(const FBangoCallStmt& CallStmt, int32& OutSkip)
+		bool EmitOnceCheck(int64 Uid, const FBangoSourceLocation& OnceLoc, int32& OutSkip)
 		{
 			const FBangoCommandSignature* Once = Commands.FindCommand(TEXT("Once"));
 			if (!Once || !Once->bUniqueId || Once->Params.Num() == 0)
 			{
-				return Fail(CallStmt.OnceLoc, TEXT("<once:...> needs the built-in command Once(UID), which isn't registered here."));
+				return Fail(OnceLoc, TEXT("<once:...> needs the built-in command Once(UID), which isn't registered here."));
 			}
-			const int64 Uid = CallStmt.OnceUid;
 			const FBangoSourceLocation* Seen = UniqueIdLocs.Find(Uid);
-			if (Seen && (Seen->Line != CallStmt.OnceLoc.Line || Seen->Column != CallStmt.OnceLoc.Column))
+			if (Seen && (Seen->Line != OnceLoc.Line || Seen->Column != OnceLoc.Column))
 			{
-				return Fail(CallStmt.OnceLoc, FString::Printf(TEXT("The UID %lld is already used by %s on line %d. Every UID is unique: give this <once> a new one."),
+				return Fail(OnceLoc, FString::Printf(TEXT("The UID %lld is already used by %s on line %d. Every UID is unique: give this <once> a new one."),
 					(long long)Uid, **UniqueIdCommands.Find(Uid), Seen->Line));
 			}
 			if (!Seen)
 			{
-				UniqueIdLocs.Add(Uid, CallStmt.OnceLoc);
+				UniqueIdLocs.Add(Uid, OnceLoc);
 				UniqueIdCommands.Add(Uid, TEXT("<once>"));
 			}
-			CurrentLoc = CallStmt.OnceLoc;
+			CurrentLoc = OnceLoc;
 			Emit(EBangoOp::PushConst, AddConstant(FBangoValue::MakeInt((int32)Uid)));
 			Emit(EBangoOp::CallCommand, AddName(TEXT("Once")), 1, Bango::CallResultUsed);
 			OutSkip = Emit(EBangoOp::JumpIfFalse);
@@ -1995,7 +1995,7 @@ namespace BangoCompilerPrivate
 			{
 				const FBangoCallStmt& CallStmt = *Stmt.As<FBangoCallStmt>();
 				int32 SkipOnce = INDEX_NONE;
-				if (CallStmt.bOnce && !EmitOnceCheck(CallStmt, SkipOnce))
+				if (CallStmt.bOnce && !EmitOnceCheck(CallStmt.OnceUid, CallStmt.OnceLoc, SkipOnce))
 				{
 					return false;
 				}
@@ -2014,7 +2014,22 @@ namespace BangoCompilerPrivate
 			case EBangoStmtKind::Sequence: return CompileSequence(*Stmt.As<FBangoSequenceStmt>());
 			case EBangoStmtKind::Switch:   return CompileSwitch(*Stmt.As<FBangoSwitchStmt>());
 			case EBangoStmtKind::Spawn:    return CompileSpawn(*Stmt.As<FBangoSpawnStmt>());
-			case EBangoStmtKind::BlockCall: return CompileBlockCall(*Stmt.As<FBangoBlockCallStmt>());
+			case EBangoStmtKind::BlockCall:
+			{
+				// `Speech(1) <once:UID> { ... }`: the command, block and all, is jumped over after the first time.
+				const FBangoBlockCallStmt& BlockStmt = *Stmt.As<FBangoBlockCallStmt>();
+				int32 SkipOnce = INDEX_NONE;
+				if (BlockStmt.bOnce && !EmitOnceCheck(BlockStmt.OnceUid, BlockStmt.OnceLoc, SkipOnce))
+				{
+					return false;
+				}
+				const bool bCompiled = CompileBlockCall(BlockStmt);
+				if (SkipOnce != INDEX_NONE)
+				{
+					PatchJump(SkipOnce, Here());
+				}
+				return bCompiled;
+			}
 			case EBangoStmtKind::Break:
 			case EBangoStmtKind::Continue: return CompileBreakContinue(Stmt);
 			case EBangoStmtKind::Return:   return CompileReturn(*Stmt.As<FBangoReturnStmt>());

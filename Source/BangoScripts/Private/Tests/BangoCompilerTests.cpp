@@ -15,7 +15,7 @@ bool FBangoCompilerCasesTest::RunTest(const FString& Parameters)
 {
 	FBangoCommandTable Commands;
 	BangoMakeTestCommands(Commands);
-	TestEqual(TEXT("test commands registered"), Commands.Num(), 24); // with the core commands (Count, Push, InsertAt, Pop, RemoveAt)
+	TestEqual(TEXT("test commands registered"), Commands.Num(), 25); // with the core commands (Count, Once, Push, InsertAt, Pop, RemoveAt)
 
 	for (const FBangoCompilerTestCase& Case : GBangoCompilerTestCases)
 	{

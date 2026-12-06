@@ -229,6 +229,8 @@ static const TCHAR* const GBangoGraphRoundTripSources[] =
 	TEXT("label firstPrompt;\n@wally Prompts()\n{\n\t01 ID:000001 @wally Say(\"Ghosts?\") -> first_uhHuh;\n\t02 ID:000002 @wally Say(\"Bye.\") -> first_goodBye;\n}\ndone;\n\nlabel first_uhHuh;\n@wally Speech(1);\nsaidGhostBusting = true;\ngoto firstPrompt;\n\nlabel first_goodBye;\nsay_goodBye();\n"),
 	TEXT("Talk(\"start\");\nif (x)\n{\n\tgoto inner;\n\tdone;\n\tlabel inner;\n\tTalk(\"in\");\n}\ngoto outer;\nlabel outer;\nTalk(\"end\");\n"),
 	TEXT("done;\nlabel a;\nTalk(\"a\");\ngoto b;\nlabel b;\nTalk(\"b\");\ndone; //@9(0, 0)\nTalk(\"c\");\n"),
+	// Sections that jump to each other in a loop stay in the block their loop is entered from.
+	TEXT("Talk(0)\n{\n\tlabel start;\n\tPrompts()\n\t{\n\t\t01 ID:000001 Say(\"a\") -> a;\n\t\t02 ID:000002 Say(\"c\") -> c;\n\t}\n\tdone;\n\n\tlabel a;\n\tSay(\"A\");\n\tgoto b;\n\n\tlabel b;\n\tSay(\"B\");\n\tgoto a;\n\n\tlabel c;\n\tSay(\"C\");\n\tgoto start;\n}\n"),
 	// Label badges (spec section 12, Label badges): a label without metadata on the next node's input, mid-chain, as a section head, before a block, and ones that stay Label nodes.
 	TEXT("Talk(\"a\") -> b;\nlabel b;\n// about c\nTalk(\"c\");\nlabel d;\nif (x)\n{\n\tlabel e;\n\tgoto d;\n}\nlabel f;\nlabel g;\nTalk(\"g\");\nlabel h;\n"),
 	TEXT("Talk(\"a\");\ngoto c;\nlabel b;\nTalk(\"b\");\ndone;\nlabel c;\nTalk(\"c\") -> b;\n"),
@@ -249,6 +251,8 @@ static const TCHAR* const GBangoGraphRoundTripSources[] =
 	// Commands with a block (section 7): a node with a Body output; its block's statements are nodes of their own.
 	TEXT("@john Speech(0, 1)\n{\n\tLine(TEXT_INV(\"Hello\"));\n\tif (metBefore)\n\t{\n\t\tLine(TEXT_INV(\"Again\"));\n\t}\n\tLine(TEXT_INV(\"Bye\"));\n}\nWriteLog(\"done\");\n"),
 	TEXT("Speech(0) {\n\tLine(1);\n}\n"),
+	// <once:UID> on a call and on a command with a block (spec section 8, once).
+	TEXT("Talk(\"hi\") <once:482913>;\nSpeech(0) <once:-7>\n{\n\tLine(1) <once:12>;\n} -> _a;\nTalk(\"x\");\nlabel _a;\n@john Speech(1) <once:330918>        //@4(2, 3)\n{\n}\n"),
 	TEXT("Speech(0)        //@4(2, 3)\n{\n}\nSpeech(1)        //@5(2, 6)\n{\n\tLine(1);     //@6(4, 7)\n}\n"),
 	TEXT("global bool hasKey;\n\nwhile (true)\n{\n\t@john Prompt()\n\t{\n\t\tOption(TEXT_INV(\"Who are you?\"))\n\t\t{\n\t\t\t@john Speech(0, 1)\n\t\t\t{\n\t\t\t\tLine(TEXT_INV(\"I'm John.\"));\n\t\t\t}\n\t\t}\n\t\tif (hasKey)\n\t\t{\n\t\t\tOption(TEXT_INV(\"I found your key.\"))\n\t\t\t{\n\t\t\t\thasKey = false;\n\t\t\t}\n\t\t}\n\t\tOption(TEXT_INV(\"Goodbye.\"))\n\t\t{\n\t\t\tbreak;\n\t\t}\n\t}\n}\n"),
 	TEXT("function void Talk(entity _who)\n{\n\t_who Speech(0, 1)\n\t{\n\t\tLine(1);\n\t\treturn;\n\t}\n}\n\n/*\nSpeech(0)\n{\n\tLine(1);\n}\n*/\nTalk(@john);\n"),

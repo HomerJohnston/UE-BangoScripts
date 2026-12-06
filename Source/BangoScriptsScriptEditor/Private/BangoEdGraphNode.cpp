@@ -641,7 +641,7 @@ bool UBangoEdGraphNode::CanHaveThenJump() const
 
 bool UBangoEdGraphNode::CanHaveOnce() const
 {
-	return GetKind() == EBangoGraphNodeKind::Call && !bEntryCommand && !IsCompactJump();
+	return (GetKind() == EBangoGraphNodeKind::Call || GetKind() == EBangoGraphNodeKind::BlockCall) && !bEntryCommand && !IsCompactJump();
 }
 
 void UBangoEdGraphNode::SetOnce(bool bOn)
@@ -723,7 +723,7 @@ bool UBangoEdGraphNode::GraphHasLabel(const FString& Name) const
 	for (const UEdGraphNode* Each : Graph->Nodes)
 	{
 		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Each);
-		if (Node && Node->GetLabelName() == Trimmed)
+		if (Node && Node->GetLabelName().Equals(Trimmed, ESearchCase::CaseSensitive))
 		{
 			return true;
 		}
@@ -739,7 +739,7 @@ int32 UBangoEdGraphNode::CountGraphLabels(const FString& Name) const
 	for (int32 i = 0; Graph && !Trimmed.IsEmpty() && i < Graph->Nodes.Num(); ++i)
 	{
 		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Graph->Nodes[i]);
-		Count += Node && Node->GetLabelName() == Trimmed ? 1 : 0;
+		Count += Node && Node->GetLabelName().Equals(Trimmed, ESearchCase::CaseSensitive) ? 1 : 0;
 	}
 	return Count;
 }
@@ -921,8 +921,8 @@ bool UBangoEdGraphNode::RenameInLabel(const FString& NewName, FString& OutError)
 		for (const UEdGraphNode* Each : Graph->Nodes)
 		{
 			const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Each);
-			const bool bJumps = Node && ((Node->GetKind() == EBangoGraphNodeKind::Goto && Node->Text.TrimStartAndEnd() == OldName)
-				|| Node->ThenGoto.TrimStartAndEnd() == OldName || Node->EntryGotos.ContainsByPredicate([&OldName](const FString& Goto) { return Goto.TrimStartAndEnd() == OldName; }));
+			const bool bJumps = Node && ((Node->GetKind() == EBangoGraphNodeKind::Goto && Node->Text.TrimStartAndEnd().Equals(OldName, ESearchCase::CaseSensitive))
+				|| Node->ThenGoto.TrimStartAndEnd().Equals(OldName, ESearchCase::CaseSensitive) || Node->EntryGotos.ContainsByPredicate([&OldName](const FString& Goto) { return Goto.TrimStartAndEnd().Equals(OldName, ESearchCase::CaseSensitive); }));
 			if (bJumps && CountGraphLabels(OldName) == 1)
 			{
 				OutError = FString::Printf(TEXT("Something still jumps to %s: rename the label instead, or take the jumps off first."), *OldName);
@@ -1216,6 +1216,19 @@ bool UBangoEdGraphNode::SetEntryCustomFlag(int32 Entry, const FString& Name, boo
 	}
 	const TArray<FBangoEntryFlagInfo>& Infos = GetEntryFlagInfos();
 	const FBangoEntryFlagInfo* Info = Infos.FindByPredicate([&Name](const FBangoEntryFlagInfo& Each) { return Each.Name == Name; });
+	if (!Info && !bOn && HasEntryCustomFlag(Entry, Name))
+	{
+		// A flag the command doesn't declare (a compile error), set anyway: it can be taken off.
+		const FScopedTransaction Transaction(LOCTEXT("ClearEntryCustomFlag", "Clear Entry Flag"));
+		Modify();
+		EntryCustomFlags[Entry] = BangoEdGraphNodePrivate::WithCustomFlag(EntryCustomFlags[Entry], Name, false, Infos);
+		UpdateLayout();
+		if (UEdGraph* Graph = GetGraph())
+		{
+			Graph->NotifyNodeChanged(this);
+		}
+		return true;
+	}
 	if (!Info)
 	{
 		OutError = FString::Printf(TEXT("'%s' isn't a flag of this command's entries."), *Name);
@@ -1729,7 +1742,7 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 						{
 							const UBangoEdGraphNode* Label = Cast<UBangoEdGraphNode>(Each);
 							const FString Name = Label ? Label->GetLabelName() : FString();
-							if (!Name.IsEmpty() && !Names.Contains(Name))
+							if (!Name.IsEmpty() && !Names.ContainsByPredicate([&Name](const FString& Each) { return Each.Equals(Name, ESearchCase::CaseSensitive); }))
 							{
 								Names.Add(Name);
 							}

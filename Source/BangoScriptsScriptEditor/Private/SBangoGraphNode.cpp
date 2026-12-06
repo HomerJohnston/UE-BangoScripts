@@ -15,6 +15,7 @@
 #include "HAL/PlatformTime.h"
 #include "GraphEditorSettings.h"
 #include "SBangoGraphPin.h"
+#include "SBangoFlagToggle.h"
 #include "SBangoJumpTag.h"
 #include "SBangoEntryDragRow.h"
 #include "SGraphPanel.h"
@@ -133,50 +134,31 @@ void SBangoGraphNode::UpdateGraphNode()
 
 TSharedRef<SWidget> SBangoGraphNode::MakeOnceBadge()
 {
-	static const FSlateRoundedBoxBrush BadgeBrush(FLinearColor::White, 4.0f);
 	const TWeakObjectPtr<UBangoEdGraphNode> WeakNode(BangoNode);
-	return SNew(SBorder)
-		.BorderImage(&BadgeBrush)
-		.BorderBackgroundColor(FLinearColor(0.02f, 0.02f, 0.02f, 0.85f))
-		.Padding(1.0f)
-		.Cursor(EMouseCursor::Default)
-		[
-			SNew(SCheckBox)
-			.Cursor(EMouseCursor::Default)
-			.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
-			.Padding(2.0f)
-			.IsChecked_Lambda([WeakNode]()
+	return SNew(SBangoFlagToggle)
+		.Icon(Bango::GetEntryFlagIcon(Bango::GraphEntryOnce))
+		.IsOn_Lambda([WeakNode]()
+		{
+			const UBangoEdGraphNode* Node = WeakNode.Get();
+			return Node && Node->bOnce;
+		})
+		.OnToggled_Lambda([WeakNode](bool bNowOn)
+		{
+			if (UBangoEdGraphNode* Node = WeakNode.Get())
 			{
-				const UBangoEdGraphNode* Node = WeakNode.Get();
-				return Node && Node->bOnce ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
-			})
-			.OnCheckStateChanged_Lambda([WeakNode](ECheckBoxState State)
+				Node->SetOnce(bNowOn);
+			}
+		})
+		.ToolTipText_Lambda([WeakNode]()
+		{
+			const UBangoEdGraphNode* Node = WeakNode.Get();
+			if (Node && Node->bOnce)
 			{
-				if (UBangoEdGraphNode* Node = WeakNode.Get())
-				{
-					Node->SetOnce(State == ECheckBoxState::Checked);
-				}
-			})
-			.ToolTipText_Lambda([WeakNode]()
-			{
-				const UBangoEdGraphNode* Node = WeakNode.Get();
-				if (Node && Node->bOnce)
-				{
-					return FText::Format(LOCTEXT("OnceBadgeOn", "Once (on): runs only the first time it's reached, for each actor; kept with the game's save. UID {0}.\nClick to run it every time."),
-						FText::AsNumber(Node->OnceUid, &FNumberFormattingOptions::DefaultNoGrouping()));
-				}
-				return LOCTEXT("OnceBadgeOff", "Once (off): runs every time it's reached.\nClick to run it only the first time, for each actor (<once:UID>, with a new UID).");
-			})
-			[
-				SNew(SImage)
-				.Image(FBangoEditorStyle::GetEntryFlagIcon(Bango::GraphEntryOnce))
-				.ColorAndOpacity_Lambda([WeakNode]()
-				{
-					const UBangoEdGraphNode* Node = WeakNode.Get();
-					return FSlateColor(FLinearColor(1.0f, 1.0f, 1.0f, Node && Node->bOnce ? 1.0f : 0.3f));
-				})
-			]
-		];
+				return FText::Format(LOCTEXT("OnceBadgeOn", "Once (on): runs only the first time it's reached, for each actor; kept with the game's save. UID {0}.\nClick to run it every time."),
+					FText::AsNumber(Node->OnceUid, &FNumberFormattingOptions::DefaultNoGrouping()));
+			}
+			return LOCTEXT("OnceBadgeOff", "Once (off): runs every time it's reached.\nClick to run it only the first time, for each actor (<once:UID>, with a new UID).");
+		});
 }
 
 TArray<FOverlayWidgetInfo> SBangoGraphNode::GetOverlayWidgets(bool bSelected, const FVector2f& WidgetSize) const
@@ -188,12 +170,7 @@ TArray<FOverlayWidgetInfo> SBangoGraphNode::GetOverlayWidgets(bool bSelected, co
 	}
 	// Shown while it's on; off, only while the node is selected or hovered (and a moment after, so the mouse can
 	// cross onto it).
-	const double Now = FPlatformTime::Seconds();
-	if (IsHovered() || OnceBadge->IsHovered())
-	{
-		OnceBadgeHoverTime = Now;
-	}
-	const bool bRecentlyHovered = OnceBadgeHoverTime >= 0.0 && Now - OnceBadgeHoverTime < 0.4;
+	const bool bRecentlyHovered = OnceBadgeReveal.Update(IsHovered() || OnceBadge->IsHovered());
 	// (The panel asks again when it arranges its children for clicks, then without the selection: look it up.)
 	const TSharedPtr<SGraphPanel> Panel = GetOwnerPanel();
 	const bool bNodeSelected = bSelected || (Panel.IsValid() && Panel->SelectionManager.IsNodeSelected(GraphNode));
@@ -1024,6 +1001,85 @@ void SBangoGraphNode::PrepareDecorator()
 				}
 			})
 			.EmptyToolTip(LOCTEXT("EntryJumpTagEmptyTip", "Where the script goes after this entry: type a label's name (the block closes, then it goes there). Empty: the command decides what's next."));
+	};
+	DecoratorContext->MakeEntryFlagToggle = [WeakThis](int32 Entry, const FString& FlagName) -> TSharedRef<SWidget>
+	{
+		const TSharedPtr<SBangoGraphNode> This = WeakThis.Pin();
+		if (!This.IsValid() || !This->BangoNode)
+		{
+			return SNullWidget::NullWidget;
+		}
+		const TWeakObjectPtr<UBangoEdGraphNode> WeakNode = This->BangoNode;
+		// `once` and `fallback` are bits; any other name is a flag the command declares (or, set anyway, one it doesn't).
+		const uint8 Bit = FlagName == TEXT("once") ? Bango::GraphEntryOnce : FlagName == TEXT("fallback") ? Bango::GraphEntryFallback : uint8(0);
+		const FBangoEntryFlagInfo* FlagInfo = Bit != 0 ? nullptr
+			: This->BangoNode->GetEntryFlagInfos().FindByPredicate([&FlagName](const FBangoEntryFlagInfo& Each) { return Each.Name == FlagName; });
+		const auto IsSet = [WeakNode, Entry, Bit, FlagName]()
+		{
+			const UBangoEdGraphNode* EdNode = WeakNode.Get();
+			if (!EdNode)
+			{
+				return false;
+			}
+			return Bit != 0 ? EdNode->EntryFlags.IsValidIndex(Entry) && (EdNode->EntryFlags[Entry] & Bit) != 0 : EdNode->HasEntryCustomFlag(Entry, FlagName);
+		};
+		const bool bDeclared = Bit != 0 || FlagInfo != nullptr;
+		FText FlagToolTip;
+		if (Bit == Bango::GraphEntryOnce)
+		{
+			FlagToolTip = LOCTEXT("EntryOnceTip", "Once: this entry is offered only until it's used, for each actor (kept with the game's save).");
+		}
+		else if (Bit == Bango::GraphEntryFallback)
+		{
+			FlagToolTip = LOCTEXT("EntryFallbackTip", "Fallback: offered only when no other entry is (last, in a slot of its own).");
+		}
+		else if (FlagInfo)
+		{
+			FlagToolTip = FlagInfo->ToolTip.IsEmpty() ? FText::FromString(FString::Printf(TEXT("<%s>"), *FlagName)) : FlagInfo->ToolTip;
+		}
+		else
+		{
+			FlagToolTip = FText::Format(LOCTEXT("EntryUndeclaredFlagTip", "<{0}> isn't a flag of this command's entries: click to take it off."), FText::FromString(FlagName));
+		}
+		return SNew(SBangoFlagToggle)
+			.Icon(Bit != 0 ? Bango::GetEntryFlagIcon(Bit) : FlagInfo ? Bango::GetEntryFlagIcon(*FlagInfo) : nullptr)
+			.Label(FlagInfo && !FlagInfo->Label.IsEmpty() ? FlagInfo->Label : FText::FromString(FlagName))
+			.IsOn_Lambda(IsSet)
+			.Warning_Lambda([WeakNode, IsSet, Bit, bDeclared]()
+			{
+				const UBangoEdGraphNode* EdNode = WeakNode.Get();
+				if (!EdNode || !IsSet())
+				{
+					return false;
+				}
+				if (!bDeclared)
+				{
+					return true;
+				}
+				FString OrderError;
+				return Bit == Bango::GraphEntryFallback && !UBangoEdGraphNode::CheckEntryOrder(EdNode->EntrySlots, EdNode->EntryFlags, OrderError);
+			})
+			.ToolTipText(FlagToolTip)
+			.OnToggled_Lambda([WeakNode, Entry, Bit, FlagName](bool bNowOn)
+			{
+				UBangoEdGraphNode* EdNode = WeakNode.Get();
+				if (!EdNode)
+				{
+					return;
+				}
+				FString FlagError;
+				const bool bSet = Bit != 0 ? EdNode->SetEntryFlag(Entry, Bit, bNowOn, FlagError) : EdNode->SetEntryCustomFlag(Entry, FlagName, bNowOn, FlagError);
+				if (!bSet)
+				{
+					FNotificationInfo Note(FText::FromString(FlagError));
+					Note.ExpireDuration = 6.0f;
+					Note.bUseSuccessFailIcons = true;
+					if (TSharedPtr<SNotificationItem> Item = FSlateNotificationManager::Get().AddNotification(Note))
+					{
+						Item->SetCompletionState(SNotificationItem::CS_Fail);
+					}
+				}
+			});
 	};
 	DecoratorContext->MakeEntryConditionWidgetWithView = [WeakThis](int32 Entry, const FBangoConditionView& View) -> TSharedRef<SWidget>
 	{
@@ -2009,7 +2065,7 @@ TSharedRef<SWidget> SBangoGraphNode::MakeGotoLabelButton()
 	return SNew(SButton)
 		.Cursor(EMouseCursor::Default)
 		.ButtonStyle(FAppStyle::Get(), "SimpleButton")
-		.ContentPadding(FMargin(2.0f))
+		.ContentPadding(FMargin(1.0f))
 		.IsEnabled(!Label.IsEmpty())
 		.ToolTipText(Label.IsEmpty()
 			? LOCTEXT("GotoLabelNoneTip", "Go to its label (it names none yet)")
@@ -2036,7 +2092,7 @@ FReply SBangoGraphNode::OnGotoLabelClicked()
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
 		UBangoEdGraphNode* Label = Cast<UBangoEdGraphNode>(Node);
-		if (Label && Label->GetLabelName() == Name)
+		if (Label && Label->GetLabelName().Equals(Name, ESearchCase::CaseSensitive))
 		{
 			Labels.Add(Label);
 		}

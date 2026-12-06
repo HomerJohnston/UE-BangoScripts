@@ -4,6 +4,7 @@
 #include "EdGraphUtilities.h"
 #include "SGraphNode.h"
 #include "BangoCompletion.h"
+#include "SBangoFlagToggle.h"
 
 class SBox;
 class SEditableText;
@@ -90,8 +91,8 @@ private:
 	 */
 	TSharedPtr<SWidget> OnceBadge;
 	TSharedRef<SWidget> MakeOnceBadge();
-	/** When the node or its once badge was last hovered (FPlatformTime::Seconds): the badge stays a moment after. */
-	mutable double OnceBadgeHoverTime = -1.0;
+	/** While the node or its once badge is hovered, and a moment after: the badge shows (off, too). */
+	FBangoHoverReveal OnceBadgeReveal;
 
 	/** The field being edited, or INDEX_NONE. */
 	int32 EditingField = INDEX_NONE;

@@ -679,15 +679,35 @@ namespace BangoParserPrivate
 		 */
 		void MarkOnceTag(int32 Line)
 		{
+			int32 End = INDEX_NONE; // the tag ends just before here
 			const int32 Semicolon = FindLineSemicolon(Pos);
-			if (!Tokens.IsValidIndex(Semicolon) || Tokens[Semicolon].Kind != EBangoTokenKind::Semicolon)
+			if (Tokens.IsValidIndex(Semicolon) && Tokens[Semicolon].Kind == EBangoTokenKind::Semicolon)
 			{
-				return;
+				End = Semicolon;
+				if (End - 2 > Pos && Tokens[End - 2].Kind == EBangoTokenKind::Arrow)
+				{
+					End -= 2;
+				}
 			}
-			int32 End = Semicolon; // the tag ends just before here
-			if (End - 2 > Pos && Tokens[End - 2].Kind == EBangoTokenKind::Arrow)
+			else
 			{
-				End -= 2;
+				// A command with a block, `Speech(1) <once:UID>` then '{': the tag ends the line (or comes just before
+				// a '{' on it).
+				int32 ParenDepth = 0;
+				for (int32 At = Pos; Tokens.IsValidIndex(At) && Tokens[At].Kind != EBangoTokenKind::EndOfFile; ++At)
+				{
+					const EBangoTokenKind Kind = Tokens[At].Kind;
+					if ((Tokens[At].Loc.Line != Line || Kind == EBangoTokenKind::LBrace) && ParenDepth == 0)
+					{
+						End = Kind == EBangoTokenKind::LBrace ? At : INDEX_NONE;
+						break;
+					}
+					ParenDepth += Kind == EBangoTokenKind::LParen ? 1 : Kind == EBangoTokenKind::RParen ? -1 : 0;
+				}
+				if (End == INDEX_NONE)
+				{
+					return;
+				}
 			}
 			if (End - 1 <= Pos || Tokens[End - 1].Kind != EBangoTokenKind::Greater)
 			{
@@ -1128,20 +1148,20 @@ namespace BangoParserPrivate
 
 			if (Stmt->Kind == EBangoStmtKind::Call && Check(EBangoTokenKind::LBrace))
 			{
-				// `@john Speech(0, 1) { ... }`: a command with a block. Its line is the call, up to its ')'.
-				if (Stmt->As<FBangoCallStmt>()->bOnce)
-				{
-					Fail(Stmt->As<FBangoCallStmt>()->OnceLoc, TEXT("<once:...> goes on a call on one line, not on a command with a block. Put the block's command in an if (Once(482913)) instead."));
-					return nullptr;
-				}
+				// `@john Speech(0, 1) { ... }`: a command with a block. Its line is the call, up to its ')' (and its
+				// `<once:UID>`, if it has one: then the whole command, block and all, runs only the first time).
 				TUniquePtr<FBangoBlockCallStmt> BlockCall = MakeUnique<FBangoBlockCallStmt>();
 				BlockCall->Loc = First.Loc;
-				BlockCall->Call = MoveTemp(Stmt->As<FBangoCallStmt>()->Call);
+				FBangoCallStmt& HeadCall = *Stmt->As<FBangoCallStmt>();
+				BlockCall->Call = MoveTemp(HeadCall.Call);
+				BlockCall->bOnce = HeadCall.bOnce;
+				BlockCall->OnceUid = HeadCall.OnceUid;
+				BlockCall->OnceLoc = HeadCall.OnceLoc;
 				if (!RequireOneLine(First.Loc.Line, Previous().Loc) || !RegisterNode(*BlockCall, First.Loc.Line))
 				{
 					return nullptr;
 				}
-				SetTextSpan(*BlockCall, StartTok, Pos); // the call, up to its ')': the '{' is next
+				SetTextSpan(*BlockCall, StartTok, OnceTok != INDEX_NONE ? OnceTok : Pos); // the call, up to its ')': the '{' is next
 				// A block that starts with a slot number (perhaps disabled) is an entry list; any other is an ordinary block.
 				const bool bParsed = StartsEntries() ? ParseEntries(*BlockCall) : ParseBlock(BlockCall->Body);
 				if (!bParsed || !ExpectBlockTerminator())

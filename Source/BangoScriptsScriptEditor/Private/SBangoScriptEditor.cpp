@@ -1262,7 +1262,7 @@ void SBangoScriptEditor::UpdateLabelItems(const FBangoGraphDocument* Document)
 				++End;
 			}
 			const FString Name = Code.Mid(Start, End - Start);
-			if (!Name.IsEmpty() && !Order.Contains(Name))
+			if (!Name.IsEmpty() && !Order.ContainsByPredicate([&Name](const FString& Each) { return Each.Equals(Name, ESearchCase::CaseSensitive); }))
 			{
 				Order.Add(Name);
 			}

@@ -194,6 +194,16 @@ struct FBangoNodeDecoratorContext
 	 */
 	TFunction<TSharedRef<SWidget>(int32 Entry)> MakeEntryJumpTag;
 	/**
+	 * The flag badge (SBangoFlagToggle, as a node's once badge: BangoYap request 25) for entry Entry's flag FlagName:
+	 * `once` or `fallback` (EntryFlags' bits), or a flag the command declares (EntryFlagInfos). Bound to it: bright when
+	 * it's set; red when it's set where it doesn't belong (a fallback out of place, or a flag the command doesn't
+	 * declare), to be taken off; clicked, it's set or cleared (SetEntryFlag, SetEntryCustomFlag: turning one on turns
+	 * off those it excludes) as one undoable change, and a refusal is reported in a notification. Not clickable while a
+	 * game plays in the editor. For MakeRowsArea or MakeFieldsArea; the decorator places it, and decides when an off
+	 * one shows (FBangoHoverReveal gives the once badge's timing).
+	 */
+	TFunction<TSharedRef<SWidget>(int32 Entry, const FString& FlagName)> MakeEntryFlagToggle;
+	/**
 	 * While a game plays in the editor and the debugger follows a copy of the script with this node's block open:
 	 * true, with whether each entry passed when its conditions were last worked out, and the entry running (-1 none).
 	 * The node is drawn again when they change.

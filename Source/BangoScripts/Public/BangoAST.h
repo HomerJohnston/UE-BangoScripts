@@ -544,6 +544,10 @@ struct FBangoBlockCallStmt : FBangoStmt
 	/** The block is an entry list (FBangoCommandSignature::bEntries): Entries, and Body is empty. */
 	bool bEntries = false;
 	TArray<FBangoEntry> Entries;
+	/** `<once:UID>` after the call, before its block (as FBangoCallStmt's): the command, block and all, runs only the first time. */
+	bool bOnce = false;
+	int64 OnceUid = 0;
+	FBangoSourceLocation OnceLoc;
 };
 
 /** One `case v1, v2: { ... }` of a switch. The case line is not a node of its own: it is a row on the switch node. */

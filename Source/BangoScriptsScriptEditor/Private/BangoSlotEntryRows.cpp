@@ -8,6 +8,7 @@
 #include "HAL/PlatformTime.h"
 #include "Framework/Application/SlateApplication.h"
 #include "SBangoEntryDragRow.h"
+#include "SBangoFlagToggle.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
@@ -118,8 +119,7 @@ namespace BangoSlotEntryRowsPrivate
 		{
 			Context.EntryCustomFlags[Entry].ParseIntoArray(Names, TEXT(" "));
 		}
-		const ISlateStyle* Style = Info.IconStyle.IsNone() ? nullptr : FSlateStyleRegistry::FindSlateStyle(Info.IconStyle);
-		const FSlateBrush* Icon = Style && !Info.IconBrush.IsNone() ? Style->GetOptionalBrush(Info.IconBrush, nullptr, nullptr) : nullptr;
+		const FSlateBrush* Icon = Bango::GetEntryFlagIcon(Info);
 		const FText Label = Info.Label.IsEmpty() ? FText::FromString(Info.Name) : Info.Label;
 		const FText ToolTip = Info.ToolTip.IsEmpty() ? FText::FromString(FString::Printf(TEXT("<%s>"), *Info.Name)) : Info.ToolTip;
 		const TFunction<bool(int32, const FString&, bool, FString&)> SetFlag = Context.SetEntryCustomFlag;

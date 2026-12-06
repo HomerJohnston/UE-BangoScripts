@@ -259,6 +259,8 @@ namespace BangoGraphWriterPrivate
 		/** Labelled sections: chains that start with a label and have nothing wired in, and the block each is written in. */
 		TArray<int32> Sections;
 		TArray<FBlockKey> SectionBlock;
+		/** While PlaceSections works: whether each section has a block yet (one without isn't marked, so its jumps don't count). */
+		TArray<bool> SectionPlaced;
 		/** The last node (not a reroute) of the chain WriteChain last finished, or -1 if it had none. */
 		int32 LastChainNode = INDEX_NONE;
 
@@ -497,7 +499,10 @@ namespace BangoGraphWriterPrivate
 			MarkChain(Graph, Graph.Nodes[0].Next, FBlockKey(), 0);
 			for (int32 Section = 0; Section < Sections.Num(); ++Section)
 			{
-				MarkChain(Graph, Sections[Section], SectionBlock[Section], 0);
+				if (!SectionPlaced.IsValidIndex(Section) || SectionPlaced[Section])
+				{
+					MarkChain(Graph, Sections[Section], SectionBlock[Section], 0);
+				}
 			}
 		}
 
@@ -541,19 +546,19 @@ namespace BangoGraphWriterPrivate
 			{
 				return false;
 			}
-			if (!Node.ThenGoto.IsEmpty() && Node.ThenGoto.TrimStartAndEnd() == Name)
+			if (!Node.ThenGoto.IsEmpty() && Node.ThenGoto.TrimStartAndEnd().Equals(Name, ESearchCase::CaseSensitive))
 			{
 				return true;
 			}
 			if (Node.Kind == EBangoGraphNodeKind::Goto)
 			{
-				return Node.Text.TrimStartAndEnd() == Name;
+				return Node.Text.TrimStartAndEnd().Equals(Name, ESearchCase::CaseSensitive);
 			}
 			if (Node.Kind == EBangoGraphNodeKind::BlockCall && Node.bEntries)
 			{
 				for (int32 Entry = 0; Entry < Node.EntryGotos.Num(); ++Entry)
 				{
-					if (!(Node.EntryDisabled.IsValidIndex(Entry) && Node.EntryDisabled[Entry]) && Node.EntryGotos[Entry].TrimStartAndEnd() == Name)
+					if (!(Node.EntryDisabled.IsValidIndex(Entry) && Node.EntryDisabled[Entry]) && Node.EntryGotos[Entry].TrimStartAndEnd().Equals(Name, ESearchCase::CaseSensitive))
 					{
 						return true;
 					}
@@ -566,11 +571,17 @@ namespace BangoGraphWriterPrivate
 		 * Finds the labelled sections and the block each goes in: the innermost one that holds every goto and entry
 		 * `->` that targets its label (from outside the section itself), or the graph's own with none. Sections can go
 		 * in blocks of other sections, so this is repeated until nothing moves.
+		 *
+		 * A section has no block until something placed jumps to it: the graph's own chain, or a section that has
+		 * one. Jumps from sections without one don't count yet. So sections that jump to each other in a loop (A goes
+		 * to B, B back to A) follow wherever the loop is entered from, rather than each holding the other in the
+		 * graph's own block. Blocks only ever widen, so this ends; any section still without one goes in the graph's own.
 		 */
 		void PlaceSections(const FBangoGraph& Graph)
 		{
 			Sections.Reset();
 			SectionBlock.Reset();
+			SectionPlaced.Reset();
 			for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
 			{
 				// A Label node (enabled), or a node with a label badge, with nothing wired into it.
@@ -579,9 +590,15 @@ namespace BangoGraphWriterPrivate
 				{
 					Sections.Add(i);
 					SectionBlock.AddDefaulted();
+					SectionPlaced.Add(false);
 				}
 			}
-			for (int32 Pass = 0; Pass <= Sections.Num() + 1; ++Pass)
+			const auto Finish = [this, &Graph]()
+			{
+				SectionPlaced.Reset(); // the ones without a block stay in the graph's own, and all are marked
+				MarkAll(Graph);
+			};
+			for (int32 Pass = 0; Pass <= Sections.Num() * 4 + 2; ++Pass)
 			{
 				MarkAll(Graph);
 				bool bMoved = false;
@@ -608,19 +625,25 @@ namespace BangoGraphWriterPrivate
 							Common.RemoveAll([&Blocks](const FBlockKey& Block) { return !Blocks.Contains(Block); });
 						}
 					}
+					if (bFirst)
+					{
+						continue; // nothing placed jumps here (yet)
+					}
 					const FBlockKey Block = Common.Num() > 0 ? Common[0] : FBlockKey();
-					if (!(Block == SectionBlock[Section]))
+					if (!SectionPlaced[Section] || !(Block == SectionBlock[Section]))
 					{
 						SectionBlock[Section] = Block;
+						SectionPlaced[Section] = true;
 						bMoved = true;
 					}
 				}
 				if (!bMoved)
 				{
+					Finish();
 					return;
 				}
 			}
-			MarkAll(Graph);
+			Finish();
 		}
 
 		/** Whether nothing after Node runs (but by a goto): it's a goto, return, done, break or continue, or has a Then jump. */
@@ -1009,8 +1032,9 @@ namespace BangoGraphWriterPrivate
 
 			case EBangoGraphNodeKind::BlockCall:
 			{
-				// The call, with no ';', then its block.
-				AddCode(Indent, Detached, Text, &Node);
+				// The call, with no ';' (and its `<once:UID>`, spec section 8, once), then its block.
+				const FString BlockHead = Node.bOnce && !Node.bEntryCommand ? Text + FString::Printf(TEXT(" <once:%lld>"), (long long)Node.OnceUid) : Text;
+				AddCode(Indent, Detached, BlockHead, &Node);
 				if (Node.bEntries)
 				{
 					// An entry list: each entry's line (between the disabled-code markers if it's disabled) and block, one deeper.

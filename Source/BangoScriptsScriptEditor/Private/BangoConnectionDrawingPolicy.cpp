@@ -631,7 +631,7 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 		for (const FLabelEnd& Label : Labels)
 		{
 			const bool bSelected = Jump.bSelected || Label.bSelected;
-			if (Label.Name != Jump.Name || bSelected != (Pass == 1))
+			if (!Label.Name.Equals(Jump.Name, ESearchCase::CaseSensitive) || bSelected != (Pass == 1))
 			{
 				continue;
 			}

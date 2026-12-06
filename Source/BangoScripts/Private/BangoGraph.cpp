@@ -969,6 +969,11 @@ namespace BangoGraphPrivate
 					Node.bOnce = true;
 					Node.OnceUid = OnceCall->OnceUid;
 				}
+				else if (const FBangoBlockCallStmt* OnceBlock = Stmt.As<FBangoBlockCallStmt>(); OnceBlock && OnceBlock->bOnce)
+				{
+					Node.bOnce = true;
+					Node.OnceUid = OnceBlock->OnceUid;
+				}
 				if (Stmt.Node.bHasMetadata)
 				{
 					Node.NodeID = Stmt.Node.NodeID;
