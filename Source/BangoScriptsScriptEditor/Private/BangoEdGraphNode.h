@@ -246,6 +246,22 @@ public:
 	FString ThenGoto;
 
 	/**
+	 * A label badge (FBangoGraphNode::InLabel): the label on its input pin, shown as a tag left of it. Empty for none.
+	 * Made by wiring a second output into an input that already has one (UBangoEdGraphSchema::TryCreateConnection).
+	 */
+	UPROPERTY()
+	FString InLabel;
+
+	/**
+	 * `<once:UID>` (FBangoGraphNode::bOnce, OnceUid): it runs only the first time it's reached, per owner. Shown and
+	 * toggled by the once badge right of its title (SBangoGraphNode). OnceUid is unique across the project.
+	 */
+	UPROPERTY()
+	bool bOnce = false;
+	UPROPERTY()
+	int64 OnceUid = 0;
+
+	/**
 	 * Where each entry's goto line starts, as its anchor (FBangoNodeDecoratorContext::MakeEntryGotoAnchor) was last
 	 * drawn: a point in the panel's draw space and the frame (GFrameCounter) it was drawn in. Not saved.
 	 */
@@ -257,6 +273,8 @@ public:
 	TArray<FEntryGotoAnchor> EntryGotoAnchors;
 	/** Where its Then jump's tag (SBangoGraphPin) was last drawn: its right side, halfway down. Not saved. */
 	FEntryGotoAnchor ThenGotoAnchor;
+	/** Where its label badge was last drawn: its left side, halfway down (where goto lines end). Not saved. */
+	FEntryGotoAnchor InLabelAnchor;
 
 	/**
 	 * BangoScripts' slot entry rows (FBangoSlotEntryRows): each entry's slot box as last built, and the entry whose box
@@ -442,8 +460,48 @@ public:
 	bool CanHaveThenJump() const;
 	/** Sets or (empty) removes its Then jump as one undoable change; a jump takes the Then pin's wire off. False, with why, if refused. */
 	bool SetThenGoto(const FString& Label, FString& OutError);
-	/** Whether its graph has a label named Name (a Then jump to another is shown in red). */
+	/** Whether its graph has a label named Name (a Label node, or a node's badge): a jump to another is shown in red. */
 	bool GraphHasLabel(const FString& Name) const;
+	/** How many labels named Name its graph has (Label nodes and badges): more than one is a compile error. */
+	int32 CountGraphLabels(const FString& Name) const;
+	/** The label it is: a Label node's name, or its badge (InLabel, if it can have one); empty for none. */
+	FString GetLabelName() const;
+	/** Whether it can have a label badge (Bango::CanHaveLabelBadge, and not an entry's command or a compact knot). */
+	bool CanHaveLabelBadge() const;
+	/** Whether it can be `<once:UID>`: a call on one line (a command's or a function's), not an entry's command. */
+	bool CanHaveOnce() const;
+	/** Turns `<once:UID>` on (with a new random free UID: MakeRandomUniqueId) or off, as one undoable change. */
+	void SetOnce(bool bOn);
+	/**
+	 * Renames its badge, and every jump to it in its graph (gotos, Then jumps, entries' `->`), as one undoable change.
+	 * Empty takes the badge off, if nothing jumps to it. False, with why, if refused.
+	 */
+	bool RenameInLabel(const FString& NewName, FString& OutError);
+	/** Split into Label Node: its badge becomes a Label node wired into its input (the wires into it move to the Label). */
+	UBangoEdGraphNode* SplitLabelBadge(FString& OutError);
+	/**
+	 * Collapse Label: for an enabled Label node whose Then is wired into a node that can have a badge, has none, and
+	 * has no other wire into it: that node. Else null.
+	 */
+	UBangoEdGraphNode* GetLabelCollapseTarget() const;
+	/** Collapse Label: this Label node becomes that node's badge, and is deleted; the wires into it go into that node. */
+	bool CollapseLabel(FString& OutError);
+	/** Renames label OldName (Label nodes and badges) and every jump to it in Graph, without a transaction of its own. */
+	static void RenameLabelInGraph(UEdGraph* Graph, const FString& OldName, const FString& NewName);
+	/** A label name nothing in Graph uses yet: `_001`, `_002`, ... (Bango::IsAutoLabelName) */
+	static FString MakeAutoLabelName(const UEdGraph* Graph);
+
+	/**
+	 * Unique IDs (spec section 7): gives the UniqueId commands' calls in this node's texts (its text, case values and
+	 * row statements) a random free UID (MakeRandomUniqueId): those with none yet (`Once()`), or, with bReplaceAll (a
+	 * pasted or duplicated copy), every one. No transaction of its own; the caller has one. True if anything changed.
+	 */
+	bool FillUniqueIds(bool bReplaceAll);
+	/**
+	 * A random UID of 6 digits (100000 to 999999) that's in no Bango Script asset of the project (as last saved, or as
+	 * it is if loaded: Bango::CollectProjectUniqueIds), no node of Graph, and not in Taken; it's added to Taken.
+	 */
+	static int64 MakeRandomUniqueId(const UEdGraph* Graph, const IBangoCommandLookup& Commands, TSet<int64>& Taken);
 	/** Merge into Jump: this Go To node, wired from one node's Then, becomes that node's Then jump (and is deleted). */
 	UBangoEdGraphNode* GetMergeableJumpSource() const;
 	bool MergeIntoJump(FString& OutError);

@@ -95,11 +95,17 @@ void UBangoScriptSubsystem::Deinitialize()
 void UBangoScriptSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 {
 	Super::OnWorldBeginPlay(InWorld);
-	RunLevelStartScript(InWorld);
+	RunLevelStartScript(InWorld, nullptr);
 }
 
-void UBangoScriptSubsystem::RunLevelStartScript(UWorld& InWorld)
+void UBangoScriptSubsystem::RunLevelStartScript(UWorld& InWorld, const FString* ForcedBy)
 {
+	// Once per world: when it begins play, or earlier if something starts a script before that (StartScript).
+	if (bLevelStartScriptHandled)
+	{
+		return;
+	}
+	bLevelStartScriptHandled = true;
 	const UBangoLevelStartScript* StartData = UBangoLevelStartScript::Find(&InWorld);
 	UBangoGlobalsSubsystem* Globals = UBangoGlobalsSubsystem::Get(this);
 	// Asked for once, whether or not this level has a start script, so it doesn't carry on to the next level.
@@ -120,6 +126,12 @@ void UBangoScriptSubsystem::RunLevelStartScript(UWorld& InWorld)
 		return;
 	}
 
+	if (ForcedBy)
+	{
+		UE_LOG(LogBango, Warning, TEXT("%s's start script was started early, before the world began play, because '%s' was started first: the start script always starts before any other script. Some Bango IDs may not be registered yet, so @names in it can fail to resolve. Start '%s' from BeginPlay or later to keep the start script at its usual time."),
+			*LevelName, **ForcedBy, **ForcedBy);
+	}
+
 	// No actor has begun play yet, but their Bango IDs are registered: that's done as their components are
 	// initialized for play (UBangoIDActorComponent::InitializeComponent), before this.
 
@@ -137,17 +149,9 @@ void UBangoScriptSubsystem::RunLevelStartScript(UWorld& InWorld)
 	FBangoScriptOwner Owner;
 	Owner.Problem = TEXT("this is the level's start script, which has no owner, so there's no actor for self to be. Name the actor with its Bango ID instead, like @frontDoor.");
 	Script->Instance.SetOwner(Owner);
-	const FBangoScriptHandle Handle = StartScript(Program, Script, TArray<FBangoValue>(), nullptr);
-
-	// It runs before anything else, so it must have finished: one that's waiting would let the level start under it.
-	if (Script->Instance.IsRunning() && Script->Instance.GetStatus() == EBangoInstanceStatus::Waiting)
-	{
-		const FString Command = Script->Instance.GetWaitingCommandName();
-		const FBangoDebugLoc Where = Script->Instance.GetCurrentLocation();
-		Terminate(Handle);
-		Bango::ReportError(FString::Printf(TEXT("%s(%d:%d): The level's start script runs before the level starts, so it must finish straight away, but it called '%s', which waits. Put what waits in a spawn block: spawn { ... }"),
-			*DisplayPath, Where.Line, Where.Column, *Command));
-	}
+	// It starts before any other script in this world, and runs until it first waits, as any script does; then it's
+	// a running script like the others (it can wait), resumed each frame in order, first.
+	StartScript(Program, Script, TArray<FBangoValue>(), nullptr);
 }
 
 UBangoGlobalsSubsystem* UBangoScriptSubsystem::GetGlobals()
@@ -929,6 +933,15 @@ FBangoScriptHandle UBangoScriptSubsystem::StartScript(const TSharedPtr<const FBa
 			Bango::ReportError(Message);
 		}
 	};
+	if (!bLevelStartScriptHandled)
+	{
+		// Something is starting a script before the world began play (an actor's PostInitializeComponents, say): the
+		// level's start script is promised to start before any other, so it starts now, first.
+		if (UWorld* World = GetWorld())
+		{
+			RunLevelStartScript(*World, &Script->Path);
+		}
+	}
 	FBangoModule& Module = FBangoModule::Get();
 	UBangoGlobalsSubsystem* Globals = GetGlobals();
 	if (!Globals)

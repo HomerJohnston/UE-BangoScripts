@@ -10,6 +10,8 @@ class SEditableText;
  * a faint solid grey pill; in use (a label typed, or being typed), it's a small dark tag, `-> name` (an arrow), in the goto lines'
  * colour, red when the graph has no such label. Click it to type: Enter or clicking away puts it in, Esc goes back, and
  * emptying it removes the jump. A name that's refused is reported in a notification, and the box goes back.
+ * An automatic name (`_001`, Bango::IsAutoLabelName) isn't shown: the tag is its arrow alone, and clicking it shows the
+ * name to type in (spec v0.198).
  *
  * SBangoGraphPin puts one beside each free Then pin; FBangoNodeDecoratorContext::MakeEntryJumpTag makes one for an
  * entry's `->` (BangoScripts' own slot entry rows use it, and so can a decorator's).
@@ -22,7 +24,9 @@ public:
 	/** Each time it's drawn with a jump: its right side, halfway down, in the panel's draw space (where its goto line starts). */
 	using FOnDrawn = TFunction<void(const FVector2f& LineStart)>;
 
-	SLATE_BEGIN_ARGS(SBangoJumpTag) {}
+	SLATE_BEGIN_ARGS(SBangoJumpTag)
+		: _ForInput(false)
+		{}
 		/** The label it jumps to; empty for none. */
 		SLATE_ATTRIBUTE(FString, Label)
 		/** Whether the graph has a label with that name (when there's one): if not, the tag is red. */
@@ -31,6 +35,12 @@ public:
 		SLATE_ARGUMENT(FOnDrawn, OnDrawn)
 		/** Its tooltip while empty (else one that says what it does). */
 		SLATE_ARGUMENT(FText, EmptyToolTip)
+		/**
+		 * A label badge on an input pin (spec v0.188), not a jump: `name →`, the arrow after the name, pointing into the
+		 * pin; red when LabelExists is false (for a badge: when the name isn't the graph's only label of that name);
+		 * OnDrawn gives its left side (where goto lines end).
+		 */
+		SLATE_ARGUMENT(bool, ForInput)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -39,18 +49,21 @@ public:
 	bool IsInUse() const;
 
 	//~ Begin SWidget
+	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
 		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 	//~ End SWidget
 
 private:
 	FString GetLabel() const;
+	/** Whether the name shows beside the arrow: not for an automatic name (`_001`) unless it's being typed. */
+	bool IsNameShown() const;
 	bool IsMissing() const;
 	FLinearColor GetTextColor() const;
 	FSlateColor GetOutlineColor() const;
 	FSlateColor GetFillColor() const;
 	float GetMinWidth() const;
-	FText GetToolTip() const;
+	FText GetTagToolTip() const;
 	void OnCommitted(const FText& Text, ETextCommit::Type Commit);
 
 	TAttribute<FString> Label;
@@ -58,5 +71,6 @@ private:
 	FSetLabel OnSetLabel;
 	FOnDrawn OnDrawn;
 	FText EmptyToolTip;
+	bool bForInput = false;
 	TSharedPtr<SEditableText> TextBox;
 };

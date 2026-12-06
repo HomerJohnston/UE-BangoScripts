@@ -550,6 +550,37 @@ namespace BangoLineTokenizerPrivate
 					Pos = I + 1;
 					return;
 				}
+				// A statement's `<once:UID>` (spec section 8, once): the tag as a keyword, its UID as a number.
+				if (WordLen == 4 && Line.Mid(WordStart, 4) == TEXT("once") && At(I) == TEXT(':'))
+				{
+					int32 Num = I + 1;
+					while (Num < Len && IsSpace(Line[Num]))
+					{
+						++Num;
+					}
+					const int32 NumStart = Num;
+					if (At(Num) == TEXT('-'))
+					{
+						++Num;
+					}
+					while (Num < Len && Line[Num] >= TEXT('0') && Line[Num] <= TEXT('9'))
+					{
+						++Num;
+					}
+					int32 Close = Num;
+					while (Close < Len && IsSpace(Line[Close]))
+					{
+						++Close;
+					}
+					if (Num > NumStart && At(Close) == TEXT('>'))
+					{
+						Emit(EBangoSyntaxKind::Keyword, Pos, I + 1 - Pos);
+						Emit(EBangoSyntaxKind::Number, NumStart, Num - NumStart);
+						Emit(EBangoSyntaxKind::Keyword, Close, 1);
+						Pos = Close + 1;
+						return;
+					}
+				}
 			}
 
 			// Track the arguments of a localized-text macro.

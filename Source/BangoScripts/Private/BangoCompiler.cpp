@@ -372,6 +372,9 @@ namespace BangoCompilerPrivate
 		FString EntryCallBlockName;
 		/** Entries keyed by their text: each key's line, across the file (two entries can't share one). */
 		TMap<FString, int32> EntryKeyLines;
+		/** UniqueId commands' UIDs: where each is first written, across the file (two calls can't share one). */
+		TMap<int64, FBangoSourceLocation> UniqueIdLocs;
+		TMap<int64, FString> UniqueIdCommands;
 		/**
 		 * For the next CompileCall, an entry's command in a block that reads its entries' arguments (ReadsEntryArgs):
 		 * Store works them out and stores them (when the block opens); Push calls the command with the stored ones.
@@ -1950,6 +1953,36 @@ namespace BangoCompilerPrivate
 			return true;
 		}
 
+		/**
+		 * `Call(...) <once:UID>` (spec section 8, once): `Once(UID)`, and a jump past the call when it's false (OutSkip,
+		 * patched by the caller after the call). The UID is unique in the file with every UniqueId command's.
+		 */
+		bool EmitOnceCheck(const FBangoCallStmt& CallStmt, int32& OutSkip)
+		{
+			const FBangoCommandSignature* Once = Commands.FindCommand(TEXT("Once"));
+			if (!Once || !Once->bUniqueId || Once->Params.Num() == 0)
+			{
+				return Fail(CallStmt.OnceLoc, TEXT("<once:...> needs the built-in command Once(UID), which isn't registered here."));
+			}
+			const int64 Uid = CallStmt.OnceUid;
+			const FBangoSourceLocation* Seen = UniqueIdLocs.Find(Uid);
+			if (Seen && (Seen->Line != CallStmt.OnceLoc.Line || Seen->Column != CallStmt.OnceLoc.Column))
+			{
+				return Fail(CallStmt.OnceLoc, FString::Printf(TEXT("The UID %lld is already used by %s on line %d. Every UID is unique: give this <once> a new one."),
+					(long long)Uid, **UniqueIdCommands.Find(Uid), Seen->Line));
+			}
+			if (!Seen)
+			{
+				UniqueIdLocs.Add(Uid, CallStmt.OnceLoc);
+				UniqueIdCommands.Add(Uid, TEXT("<once>"));
+			}
+			CurrentLoc = CallStmt.OnceLoc;
+			Emit(EBangoOp::PushConst, AddConstant(FBangoValue::MakeInt((int32)Uid)));
+			Emit(EBangoOp::CallCommand, AddName(TEXT("Once")), 1, Bango::CallResultUsed);
+			OutSkip = Emit(EBangoOp::JumpIfFalse);
+			return true;
+		}
+
 		/** Compiles a statement without making it the current node (for the parts of a for header). */
 		bool CompileStmtBody(const FBangoStmt& Stmt)
 		{
@@ -1960,8 +1993,19 @@ namespace BangoCompilerPrivate
 			case EBangoStmtKind::IncDec:   return CompileIncDec(*Stmt.As<FBangoIncDecStmt>());
 			case EBangoStmtKind::Call:
 			{
+				const FBangoCallStmt& CallStmt = *Stmt.As<FBangoCallStmt>();
+				int32 SkipOnce = INDEX_NONE;
+				if (CallStmt.bOnce && !EmitOnceCheck(CallStmt, SkipOnce))
+				{
+					return false;
+				}
 				FExprType Unused;
-				return CompileCall(*Stmt.As<FBangoCallStmt>()->Call->As<FBangoCallExpr>(), false, Unused);
+				const bool bCompiled = CompileCall(*CallStmt.Call->As<FBangoCallExpr>(), false, Unused);
+				if (SkipOnce != INDEX_NONE)
+				{
+					PatchJump(SkipOnce, Here());
+				}
+				return bCompiled;
 			}
 			case EBangoStmtKind::If:       return CompileIf(*Stmt.As<FBangoIfStmt>());
 			case EBangoStmtKind::While:    return CompileWhile(*Stmt.As<FBangoWhileStmt>());
@@ -4545,6 +4589,10 @@ namespace BangoCompilerPrivate
 				{
 					return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' takes a block, so it can't be an entry's command: an entry is one command and nothing else."), *Call.Name));
 				}
+				if (Signature->bUniqueId)
+				{
+					return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' takes a UID of its own, so it can't be an entry's command: an entry has its ID."), *Call.Name));
+				}
 				if (Call.bEntryId && (Signature->Params.Num() == 0 || Signature->Params[0].Type != FBangoType::Int()))
 				{
 					return Fail(Call.NameLoc, FString::Printf(TEXT("'%s' can't be an entry's command: an entry's command takes the entry's ID as its first parameter, an int, and '%s' doesn't. %s"),
@@ -4611,6 +4659,28 @@ namespace BangoCompilerPrivate
 					return Fail(Call.NameLoc, FString::Printf(TEXT("Wrong number of arguments for '%s' (%d given, after the entry's ID, which it gets first): %s"), *Call.Name, Call.Args.Num() - 1, *Signature->ToString()));
 				}
 				return Fail(Call.NameLoc, FString::Printf(TEXT("Wrong number of arguments for '%s' (%d given): %s"), *Call.Name, Call.Args.Num(), *Signature->ToString()));
+			}
+			if (Signature->bUniqueId && !bInferring && Call.Args.Num() > 0)
+			{
+				// Its UID: a number written in the call, so saving can check it's unique across the project (spec section 7, Unique IDs).
+				int64 Uid = 0;
+				const FBangoExpr& UidArg = *Call.Args[0];
+				if (!Bango::GetUniqueIdLiteral(UidArg, Uid))
+				{
+					return Fail(UidArg.Loc, FString::Printf(TEXT("'%s' takes a UID first, which must be a whole number written in the call, like %s(482913), so it can be checked as unique across the project."),
+						*Call.Name, *Call.Name));
+				}
+				const FBangoSourceLocation* Seen = UniqueIdLocs.Find(Uid);
+				if (Seen && (Seen->Line != UidArg.Loc.Line || Seen->Column != UidArg.Loc.Column))
+				{
+					return Fail(UidArg.Loc, FString::Printf(TEXT("The UID %lld is already used by %s on line %d. Every UID is unique: give this call a new one."),
+						(long long)Uid, **UniqueIdCommands.Find(Uid), Seen->Line));
+				}
+				if (!Seen)
+				{
+					UniqueIdLocs.Add(Uid, UidArg.Loc);
+					UniqueIdCommands.Add(Uid, Call.Name);
+				}
 			}
 			if (ArgsMode == EEntryArgs::Push)
 			{
@@ -5244,6 +5314,28 @@ namespace Bango
 			return false;
 		}
 		OutKey = Literal->TextKey;
+		return true;
+	}
+
+	bool GetUniqueIdLiteral(const FBangoExpr& Arg, int64& OutId)
+	{
+		const FBangoExpr* Inner = &Arg;
+		bool bNegative = false;
+		if (const FBangoUnaryExpr* Unary = Arg.As<FBangoUnaryExpr>())
+		{
+			if (Unary->Op != EBangoUnaryOp::Negate || !Unary->Operand)
+			{
+				return false;
+			}
+			Inner = Unary->Operand.Get();
+			bNegative = true;
+		}
+		const FBangoLiteralExpr* Literal = Inner->As<FBangoLiteralExpr>();
+		if (!Literal || Literal->LiteralKind != EBangoLiteralKind::Int)
+		{
+			return false;
+		}
+		OutId = bNegative ? -Literal->IntValue : Literal->IntValue;
 		return true;
 	}
 

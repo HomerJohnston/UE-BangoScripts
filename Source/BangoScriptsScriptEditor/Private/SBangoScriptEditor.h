@@ -141,8 +141,13 @@ private:
 	FString LabelsShown;
 	/** Which of a name's label nodes a click went to last (several: each click goes on to the next). */
 	int32 LabelClickCycle = 0;
-	/** Makes LabelItems from the shown graph's nodes (if anything changed). */
-	void UpdateLabelItems();
+	/** LABELS sorted by name (else in the order they appear in the script's text). Kept in the editor's ini. */
+	bool bLabelsAlphabetical = false;
+	/**
+	 * Makes LabelItems from the shown graph's nodes (if anything changed), in the order they appear in Document's
+	 * text (or by name). Without a document, the order the nodes were made in.
+	 */
+	void UpdateLabelItems(const FBangoGraphDocument* Document);
 	TSharedRef<ITableRow> OnGenerateLabelRow(TSharedPtr<FLabelEntry> Item, const TSharedRef<STableViewBase>& Owner);
 	/** Selects the label node (the next one, if there are several) and brings it into view. */
 	void OnLabelClicked(TSharedPtr<FLabelEntry> Item);

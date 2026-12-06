@@ -54,6 +54,28 @@ namespace Bango
 			Add(MoveTemp(Command));
 		}
 
+		// ---- Once ----
+		// Once(UID) -> bool: true the first time it runs for the script's owner, false every time after. Its UID is
+		// unique across the project (UniqueId). Spec section 7, Unique IDs.
+		{
+			FBangoCommand Command;
+			Command.Signature = FBangoCommandSignature::Make(TEXT("Once"))
+				.Param(TEXT("UID"), FBangoType::Int(), TEXT("A number unique across the project; the graph editor gives a new node a random one")).Returns(FBangoType::Bool())
+				.UniqueId()
+				.InCategory(TEXT("Flow Control")).Describe(TEXT("True the first time it runs (for the script's owner), false every time after. Kept with the game's save."));
+			Command.Start = [](FBangoCommandCall& Call)
+			{
+				const bool bFirst = !Call.IsUniqueIdUsedUp();
+				if (bFirst && !Call.UseUpUniqueId())
+				{
+					return Call.Fail(TEXT("There's nowhere to keep that it ran (no globals)."));
+				}
+				Call.Result = FBangoValue::MakeBool(bFirst);
+				return EBangoCommandResult::Done;
+			};
+			Add(MoveTemp(Command));
+		}
+
 		// ---- The array commands: they change their target, an array, in place (spec section 6) ----
 		// Each checks everything before it changes anything, so a call that fails leaves the array as it was.
 		const FBangoTypeVar Element(TEXT("T"));

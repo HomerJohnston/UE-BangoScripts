@@ -7,6 +7,7 @@
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
 #include "ScopedTransaction.h"
+#include "Misc/MessageDialog.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BangoEdGraphSchema)
 
@@ -82,22 +83,138 @@ const FPinConnectionResponse UBangoEdGraphSchema::CanCreateConnection(const UEdG
 	// Each pin has at most one wire: a new wire replaces the old ones on both ends.
 	const bool bBreakInput = InputPin->LinkedTo.Num() > 0;
 	const bool bBreakOutput = OutputPin->LinkedTo.Num() > 0;
+	// (Into an input that has a wire, TryCreateConnection asks to add a label and merge, where the node can have one.
+	// Into a node with a label badge, it makes a jump to the label instead of a wire.)
+	const UBangoEdGraphNode* InputNode = Cast<UBangoEdGraphNode>(InputPin->GetOwningNode());
+	if (InputNode && InputNode->CanHaveLabelBadge() && !InputNode->InLabel.TrimStartAndEnd().IsEmpty())
+	{
+		return FPinConnectionResponse(bBreakOutput ? (OutputPin == PinA ? CONNECT_RESPONSE_BREAK_OTHERS_A : CONNECT_RESPONSE_BREAK_OTHERS_B) : CONNECT_RESPONSE_MAKE,
+			FText::Format(LOCTEXT("JumpToBadgeHint", "Jump to its label: -> {0}"), FText::FromString(InputNode->InLabel.TrimStartAndEnd())));
+	}
+	const bool bMerges = bBreakInput && InputNode
+		&& (InputNode->CanHaveLabelBadge() || (InputNode->GetKind() == EBangoGraphNodeKind::Label && !InputNode->Text.TrimStartAndEnd().IsEmpty()));
 	if (bBreakInput && bBreakOutput)
 	{
-		return FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_AB, LOCTEXT("ReplaceBoth", "Replace the existing wires"));
+		return FPinConnectionResponse(CONNECT_RESPONSE_BREAK_OTHERS_AB, bMerges ? LOCTEXT("MergeHereAB", "Add a label here and merge (asks first)") : LOCTEXT("ReplaceBoth", "Replace the existing wires"));
 	}
 	if (bBreakInput || bBreakOutput)
 	{
 		const bool bBreakA = (bBreakInput && InputPin == PinA) || (bBreakOutput && OutputPin == PinA);
-		return FPinConnectionResponse(bBreakA ? CONNECT_RESPONSE_BREAK_OTHERS_A : CONNECT_RESPONSE_BREAK_OTHERS_B, LOCTEXT("Replace", "Replace the existing wire"));
+		return FPinConnectionResponse(bBreakA ? CONNECT_RESPONSE_BREAK_OTHERS_A : CONNECT_RESPONSE_BREAK_OTHERS_B,
+			bMerges ? LOCTEXT("MergeHere", "Add a label here and merge (asks first)") : LOCTEXT("Replace", "Replace the existing wire"));
 	}
 	return FPinConnectionResponse(CONNECT_RESPONSE_MAKE, FText::GetEmpty());
+}
+
+bool UBangoEdGraphSchema::TryCreateConnection(UEdGraphPin* PinA, UEdGraphPin* PinB) const
+{
+	UEdGraphPin* InputPin = nullptr;
+	UEdGraphPin* OutputPin = nullptr;
+	if (!PinA || !PinB || !CategorizePinsByDirection(PinA, PinB, InputPin, OutputPin) || InputPin->LinkedTo.Contains(OutputPin))
+	{
+		return Super::TryCreateConnection(PinA, PinB);
+	}
+	UBangoEdGraphNode* Target = Cast<UBangoEdGraphNode>(InputPin->GetOwningNode());
+	UEdGraph* Graph = Target ? Target->GetGraph() : nullptr;
+	const bool bIsLabel = Target && Target->GetKind() == EBangoGraphNodeKind::Label && !Target->Text.TrimStartAndEnd().IsEmpty();
+	// Into a node with a label badge: a jump to its label, straight away (no wire, no question).
+	const bool bHasBadge = Target && Target->CanHaveLabelBadge() && !Target->InLabel.TrimStartAndEnd().IsEmpty();
+	if (!Graph || (!bIsLabel && !Target->CanHaveLabelBadge()) || (InputPin->LinkedTo.Num() == 0 && !bHasBadge)
+		|| CanCreateConnection(PinA, PinB).Response == CONNECT_RESPONSE_DISALLOW)
+	{
+		return Super::TryCreateConnection(PinA, PinB);
+	}
+
+	// Two wires can't go into one input (the script is written as lines): one of them has to jump there.
+	const FString Existing = bIsLabel ? Target->Text.TrimStartAndEnd() : Target->InLabel.TrimStartAndEnd();
+	if (!bHasBadge)
+	{
+		const FText Message = Existing.IsEmpty()
+			? LOCTEXT("MergeAsk", "This input already has a wire.\n\nAdd a label to this node and merge? The wire already here, and the new one, both become jumps to the label (-> label).\n\nNo leaves the wires as they are.")
+			: FText::Format(LOCTEXT("MergeAskLabel", "This input already has a wire.\n\nMerge? The wire already here, and the new one, both become jumps to its label, {0} (-> {0}).\n\nNo leaves the wires as they are."), FText::FromString(Existing));
+		if (FMessageDialog::Open(EAppMsgType::YesNo, Message, LOCTEXT("MergeAskTitle", "Add Label and merge?")) != EAppReturnType::Yes)
+		{
+			return false;
+		}
+	}
+
+	const FScopedTransaction Transaction(bHasBadge ? LOCTEXT("JumpToBadge", "Jump to Label") : LOCTEXT("AddLabelAndMerge", "Add Label and Merge"));
+	Graph->Modify();
+	Target->Modify();
+	const FString Name = Existing.IsEmpty() ? UBangoEdGraphNode::MakeAutoLabelName(Graph) : Existing;
+	if (!bIsLabel)
+	{
+		Target->InLabel = Name;
+	}
+	// Every wire into the input (those there, and the new one) becomes a jump to the label: nothing stays wired in.
+	TArray<UEdGraphPin*> Froms = InputPin->LinkedTo;
+	Froms.AddUnique(OutputPin);
+	for (UEdGraphPin* From : Froms)
+	{
+		UBangoEdGraphNode* Source = From ? Cast<UBangoEdGraphNode>(From->GetOwningNode()) : nullptr;
+		if (!Source)
+		{
+			continue;
+		}
+		Source->Modify();
+		// Its wire comes off (the new one's old wire elsewhere too: a pin has one wire, and it now jumps).
+		for (UEdGraphPin* Linked : From->LinkedTo)
+		{
+			if (Linked && Linked->GetOwningNode())
+			{
+				Linked->GetOwningNode()->Modify();
+			}
+		}
+		From->BreakAllPinLinks(/*bNotifyNodes*/ true);
+		if (From == Source->GetNextPin() && Source->CanHaveThenJump())
+		{
+			// Its Then jumps there.
+			Source->ThenGoto = Name;
+		}
+		else
+		{
+			// A pin that can't carry a jump: a Go To node on it, just left of the label's node.
+			UBangoEdGraphNode* Goto = NewObject<UBangoEdGraphNode>(Graph, NAME_None, RF_Transactional);
+			Goto->KindValue = (uint8)EBangoGraphNodeKind::Goto;
+			Goto->Text = Name;
+			Goto->NodeID = 0;
+			Goto->bInFunctionGraph = Target->bInFunctionGraph;
+			Goto->LayoutContext = Target->LayoutContext;
+			Goto->CreateNewGuid();
+			Goto->NodePosX = Target->NodePosX - 4 * BangoGraphGridSize;
+			Goto->NodePosY = Target->NodePosY + 4 * BangoGraphGridSize;
+			Goto->UpdateLayout();
+			Goto->AllocateDefaultPins();
+			Graph->AddNode(Goto, /*bUserAction*/ true, /*bSelectNewNode*/ false);
+			if (UEdGraphPin* GotoInput = Goto->GetInputPin())
+			{
+				From->MakeLinkTo(GotoInput);
+			}
+		}
+		Source->UpdateLayout();
+		Graph->NotifyNodeChanged(Source);
+	}
+	Target->UpdateLayout();
+	Graph->NotifyNodeChanged(Target);
+	return true;
 }
 
 void UBangoEdGraphSchema::BreakPinLinks(UEdGraphPin& TargetPin, bool bSendsNodeNotifcation) const
 {
 	// Without a transaction, Modify() on the nodes records nothing, and Ctrl+Z undoes the previous action instead.
 	const FScopedTransaction Transaction(LOCTEXT("BreakPinLinks", "Break Pin Links"));
+	// A Then pin's jump (`-> label`) is its connection too: breaking its links (Alt+click, Break Link) takes it off,
+	// as emptying its tag does.
+	UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(TargetPin.GetOwningNodeUnchecked());
+	if (Node && &TargetPin == Node->GetNextPin() && !Node->ThenGoto.TrimStartAndEnd().IsEmpty())
+	{
+		Node->Modify();
+		Node->ThenGoto.Reset();
+		if (UEdGraph* Graph = Node->GetGraph())
+		{
+			Graph->NotifyNodeChanged(Node);
+		}
+	}
 	Super::BreakPinLinks(TargetPin, bSendsNodeNotifcation);
 }
 
@@ -210,6 +327,8 @@ UEdGraphNode* FBangoSchemaAction_NewNode::PerformAction(UEdGraph* ParentGraph, U
 	UBangoEdGraphNode* Node = NewObject<UBangoEdGraphNode>(ParentGraph, NAME_None, RF_Transactional);
 	Node->KindValue = Kind;
 	Node->Text = Text;
+	Node->LayoutContext = Sibling->LayoutContext;
+	Node->FillUniqueIds(/*bReplaceAll*/ false); // an If Once node's `Once()` gets a random free UID (spec section 7, Unique IDs)
 	if ((EBangoGraphNodeKind)Kind == EBangoGraphNodeKind::Switch)
 	{
 		Node->CaseValues.Add(FString()); // a new switch has one case, to be filled in

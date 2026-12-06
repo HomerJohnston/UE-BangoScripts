@@ -91,6 +91,45 @@ EDataValidationResult UBangoEntryIdValidator::ValidateLoadedAsset_Implementation
 			}
 		}
 	}
+	// The UIDs of its UniqueId commands' calls (Once(482913)): unique across the project too, among themselves only
+	// (spec section 7, Unique IDs).
+	TArray<int64> Uids;
+	TArray<int32> UidLines;
+	Bango::FindUniqueIds(Script->Source, FBangoModule::Get().GetCommands(), Uids, &UidLines);
+	if (Uids.Num() > 0)
+	{
+		TArray<FBangoUniqueIdUse> UidUses;
+		Bango::CollectProjectUniqueIds(UidUses);
+		TMap<int64, const FBangoUniqueIdUse*> UidElsewhere;
+		for (const FBangoUniqueIdUse& Use : UidUses)
+		{
+			if (Use.Script != Name && !UidElsewhere.Contains(Use.Id))
+			{
+				UidElsewhere.Add(Use.Id, &Use);
+			}
+		}
+		TMap<int64, int32> UidSeen; // UID -> its first line here
+		for (int32 Index = 0; Index < Uids.Num(); ++Index)
+		{
+			const int64 Uid = Uids[Index];
+			const FText UidText = FText::AsNumber(Uid, &FNumberFormattingOptions::DefaultNoGrouping());
+			if (const int32* FirstLine = UidSeen.Find(Uid))
+			{
+				AssetMessage(InAssetData, EMessageSeverity::Error, FText::Format(
+					LOCTEXT("UidTwice", "Bango: UID {0} is used twice in {1}, on lines {2} and {3}. Every UID is unique: give one of them a new one."),
+					UidText, FText::FromString(Name), FText::AsNumber(*FirstLine), FText::AsNumber(UidLines[Index])));
+				continue;
+			}
+			UidSeen.Add(Uid, UidLines[Index]);
+			if (const FBangoUniqueIdUse* const* Other = UidElsewhere.Find(Uid))
+			{
+				const FString Where = (*Other)->Line > 0 ? FString::Printf(TEXT("%s (line %d)"), *(*Other)->Script, (*Other)->Line) : (*Other)->Script;
+				AssetMessage(InAssetData, EMessageSeverity::Error, FText::Format(
+					LOCTEXT("UidElsewhere", "Bango: UID {0} (line {1} of {2}) is also used in {3}. UIDs (Once's, and other commands that take one) are unique across the project: give one of them a new one (a new node in the graph editor gets a free one)."),
+					UidText, FText::AsNumber(UidLines[Index]), FText::FromString(Name), FText::FromString(Where)));
+			}
+		}
+	}
 	if (GetValidationResult() != EDataValidationResult::Invalid)
 	{
 		AssetPasses(InAsset);

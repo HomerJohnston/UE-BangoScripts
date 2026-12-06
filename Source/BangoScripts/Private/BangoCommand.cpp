@@ -538,6 +538,12 @@ FBangoCommandSignature& FBangoCommandSignature::EntryIdFromTextKey(const FString
 	return *this;
 }
 
+FBangoCommandSignature& FBangoCommandSignature::UniqueId()
+{
+	bUniqueId = true;
+	return *this;
+}
+
 FBangoCommandSignature& FBangoCommandSignature::EntryFlag(const FString& FlagName, const FText& Label, const FText& ToolTip, FName IconStyle, FName IconBrush, const TArray<FString>& Excludes)
 {
 	FBangoEntryFlagInfo& Flag = EntryFlags.AddDefaulted_GetRef();
@@ -695,6 +701,19 @@ bool FBangoCommandTable::Add(const FBangoCommand& Command, FString& OutError)
 		if (Command.Signature.bBlock)
 		{
 			OutError = FString::Printf(TEXT("'%s' takes its entries' IDs from a text key (EntryIdFromTextKey), so it's an entry's command, which can't take a block."), *Name);
+			return false;
+		}
+	}
+	if (Command.Signature.bUniqueId)
+	{
+		if (Command.Signature.Params.Num() == 0 || Command.Signature.Params[0].Type != FBangoType::Int())
+		{
+			OutError = FString::Printf(TEXT("'%s' takes a UID (UniqueId), so its first parameter must be an int."), *Name);
+			return false;
+		}
+		if (Command.Signature.bEntries || !Command.Signature.EntryOnlyOf.IsEmpty() || !Command.Signature.EntryIdTextParam.IsEmpty())
+		{
+			OutError = FString::Printf(TEXT("'%s' takes a UID (UniqueId), so it can't take entries or be an entry's command (Entries, OnlyInEntriesOf, EntryIdFromTextKey): entries have IDs of their own."), *Name);
 			return false;
 		}
 	}

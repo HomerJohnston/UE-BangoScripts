@@ -137,6 +137,7 @@ void SBangoTypePicker::Construct(const FArguments& InArgs)
 	ChildSlot
 	[
 		SNew(SComboButton)
+		.Cursor(EMouseCursor::Default)
 		.ComboButtonStyle(FAppStyle::Get(), "SimpleComboButton")
 		.HasDownArrow(false)
 		.ContentPadding(FMargin(2.0f, 1.0f))
@@ -278,6 +279,7 @@ void SBangoActorNamePicker::Construct(const FArguments& InArgs)
 	ChildSlot
 	[
 		SNew(SComboButton)
+		.Cursor(EMouseCursor::Default)
 		.ComboButtonStyle(FAppStyle::Get(), "SimpleComboButton")
 		.HasDownArrow(true)
 		.ContentPadding(FMargin(1.0f, 1.0f))

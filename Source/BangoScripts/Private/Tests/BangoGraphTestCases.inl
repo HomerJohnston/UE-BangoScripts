@@ -229,6 +229,9 @@ static const TCHAR* const GBangoGraphRoundTripSources[] =
 	TEXT("label firstPrompt;\n@wally Prompts()\n{\n\t01 ID:000001 @wally Say(\"Ghosts?\") -> first_uhHuh;\n\t02 ID:000002 @wally Say(\"Bye.\") -> first_goodBye;\n}\ndone;\n\nlabel first_uhHuh;\n@wally Speech(1);\nsaidGhostBusting = true;\ngoto firstPrompt;\n\nlabel first_goodBye;\nsay_goodBye();\n"),
 	TEXT("Talk(\"start\");\nif (x)\n{\n\tgoto inner;\n\tdone;\n\tlabel inner;\n\tTalk(\"in\");\n}\ngoto outer;\nlabel outer;\nTalk(\"end\");\n"),
 	TEXT("done;\nlabel a;\nTalk(\"a\");\ngoto b;\nlabel b;\nTalk(\"b\");\ndone; //@9(0, 0)\nTalk(\"c\");\n"),
+	// Label badges (spec section 12, Label badges): a label without metadata on the next node's input, mid-chain, as a section head, before a block, and ones that stay Label nodes.
+	TEXT("Talk(\"a\") -> b;\nlabel b;\n// about c\nTalk(\"c\");\nlabel d;\nif (x)\n{\n\tlabel e;\n\tgoto d;\n}\nlabel f;\nlabel g;\nTalk(\"g\");\nlabel h;\n"),
+	TEXT("Talk(\"a\");\ngoto c;\nlabel b;\nTalk(\"b\");\ndone;\nlabel c;\nTalk(\"c\") -> b;\n"),
 	// Then jumps (spec section 6, Then jumps): on a statement, after a block, disabled, in sections, and one that stays a goto.
 	TEXT("Talk(\"a\") -> b;\nlabel b;\nif (x)\n{\n\tTalk(\"in\") -> c;\n\tdone;\n\tlabel c;\n} -> b;\n/* Talk(\"off\") -> b; */\nwhile (x)\n{\n} -> d;\nlabel d;\n"),
 	TEXT("Talk(\"a\") -> b;\nTalk(\"never\");\nlabel b;\nif (x)\n{\n}\nelse if (y)\n{\n} -> b;\n"),
@@ -407,6 +410,26 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 			OutFailures.Add(What);
 		}
 	};
+
+	// ---- Label badges ----
+	{
+		FBangoGraphDocument Doc;
+		FBangoCompileError Error;
+		const FString Source = TEXT("Talk(\"a\") -> B;    //@1(0, 0)\nlabel A;\nTalk(\"x\");    //@3(1, 5)\nlabel B;\nlabel C;\nTalk(\"y\");    //@5(1, 2)\nlabel D;    //@6(0, 9)\nTalk(\"z\");    //@7(1, 9)\n");
+		const bool bBuilt = Bango::BuildGraph(Source, TEXT("badges.bango"), Doc, Error);
+		// Entry, Talk a, Talk x (badge A), Label B, Talk y (badge C), Label D (it has metadata), Talk z.
+		Expect(bBuilt && Doc.Main.Nodes.Num() == 7, FString(TEXT("badges: no Label node for a label without metadata before a node: ")) + Error.ToString());
+		if (bBuilt && Doc.Main.Nodes.Num() == 7)
+		{
+			Expect(Doc.Main.Nodes[2].InLabel == TEXT("A") && Bango::GetNodeLabel(Doc.Main.Nodes[2]) == TEXT("A"), TEXT("badges: A is Talk x's badge"));
+			Expect(Doc.Main.Nodes[3].Kind == EBangoGraphNodeKind::Label && Doc.Main.Nodes[3].Next == 4 && Doc.Main.Nodes[4].InLabel == TEXT("C"), TEXT("badges: B before another label stays a Label node, C is a badge"));
+			Expect(Doc.Main.Nodes[5].Kind == EBangoGraphNodeKind::Label && Doc.Main.Nodes[5].Next == 6 && Doc.Main.Nodes[6].InLabel.IsEmpty(), TEXT("badges: a label with metadata stays a Label node"));
+			FString Text;
+			FString WriteError;
+			Expect(Bango::WriteGraphText(Doc, Text, WriteError) && Text.Contains(TEXT("label A;\n\nTalk(\"x\");")) && Text.Contains(TEXT("label C;\n\nTalk(\"y\");")),
+				FString(TEXT("badges: unexpected text:\n")) + Text + WriteError);
+		}
+	}
 
 	// ---- Then jumps ----
 	{

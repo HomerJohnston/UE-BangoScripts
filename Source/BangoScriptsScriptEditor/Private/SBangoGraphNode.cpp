@@ -122,12 +122,87 @@ void SBangoGraphNode::UpdateGraphNode()
 		CompactComment.Reset();
 		SGraphNode::UpdateGraphNode();
 	}
+	OnceBadge = BangoNode && BangoNode->CanHaveOnce() ? MakeOnceBadge() : TSharedPtr<SWidget>();
 	if (bConstructed)
 	{
 		// With the same layout scale (the graph's zoom) the node was last laid out with.
 		MarkPrepassAsDirty();
 		SlatePrepass(GetPrepassLayoutScaleMultiplier());
 	}
+}
+
+TSharedRef<SWidget> SBangoGraphNode::MakeOnceBadge()
+{
+	static const FSlateRoundedBoxBrush BadgeBrush(FLinearColor::White, 4.0f);
+	const TWeakObjectPtr<UBangoEdGraphNode> WeakNode(BangoNode);
+	return SNew(SBorder)
+		.BorderImage(&BadgeBrush)
+		.BorderBackgroundColor(FLinearColor(0.02f, 0.02f, 0.02f, 0.85f))
+		.Padding(1.0f)
+		.Cursor(EMouseCursor::Default)
+		[
+			SNew(SCheckBox)
+			.Cursor(EMouseCursor::Default)
+			.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
+			.Padding(2.0f)
+			.IsChecked_Lambda([WeakNode]()
+			{
+				const UBangoEdGraphNode* Node = WeakNode.Get();
+				return Node && Node->bOnce ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([WeakNode](ECheckBoxState State)
+			{
+				if (UBangoEdGraphNode* Node = WeakNode.Get())
+				{
+					Node->SetOnce(State == ECheckBoxState::Checked);
+				}
+			})
+			.ToolTipText_Lambda([WeakNode]()
+			{
+				const UBangoEdGraphNode* Node = WeakNode.Get();
+				if (Node && Node->bOnce)
+				{
+					return FText::Format(LOCTEXT("OnceBadgeOn", "Once (on): runs only the first time it's reached, for each actor; kept with the game's save. UID {0}.\nClick to run it every time."),
+						FText::AsNumber(Node->OnceUid, &FNumberFormattingOptions::DefaultNoGrouping()));
+				}
+				return LOCTEXT("OnceBadgeOff", "Once (off): runs every time it's reached.\nClick to run it only the first time, for each actor (<once:UID>, with a new UID).");
+			})
+			[
+				SNew(SImage)
+				.Image(FBangoEditorStyle::GetEntryFlagIcon(Bango::GraphEntryOnce))
+				.ColorAndOpacity_Lambda([WeakNode]()
+				{
+					const UBangoEdGraphNode* Node = WeakNode.Get();
+					return FSlateColor(FLinearColor(1.0f, 1.0f, 1.0f, Node && Node->bOnce ? 1.0f : 0.3f));
+				})
+			]
+		];
+}
+
+TArray<FOverlayWidgetInfo> SBangoGraphNode::GetOverlayWidgets(bool bSelected, const FVector2f& WidgetSize) const
+{
+	TArray<FOverlayWidgetInfo> Widgets = SGraphNode::GetOverlayWidgets(bSelected, WidgetSize);
+	if (!OnceBadge.IsValid() || !BangoNode || !BangoNode->CanHaveOnce())
+	{
+		return Widgets;
+	}
+	// Shown while it's on; off, only while the node is selected or hovered (and a moment after, so the mouse can
+	// cross onto it).
+	const double Now = FPlatformTime::Seconds();
+	if (IsHovered() || OnceBadge->IsHovered())
+	{
+		OnceBadgeHoverTime = Now;
+	}
+	const bool bRecentlyHovered = OnceBadgeHoverTime >= 0.0 && Now - OnceBadgeHoverTime < 0.4;
+	// (The panel asks again when it arranges its children for clicks, then without the selection: look it up.)
+	const TSharedPtr<SGraphPanel> Panel = GetOwnerPanel();
+	const bool bNodeSelected = bSelected || (Panel.IsValid() && Panel->SelectionManager.IsNodeSelected(GraphNode));
+	if (BangoNode->bOnce || bNodeSelected || bRecentlyHovered)
+	{
+		FOverlayWidgetInfo& Info = Widgets.Emplace_GetRef(OnceBadge);
+		Info.OverlayOffset = FVector2f(WidgetSize.X + 2.0f, 2.0f); // just right of the title bar, outside the node
+	}
+	return Widgets;
 }
 
 TSharedRef<SWidget> SBangoGraphNode::CreateNodeContentArea()
@@ -1393,6 +1468,7 @@ TSharedRef<SWidget> SBangoGraphNode::MakeFieldValue(int32 FieldIndex)
 			.Padding(2.0f, 0.0f, 0.0f, 0.0f)
 			[
 				SNew(SButton)
+				.Cursor(EMouseCursor::Default)
 				.ButtonStyle(FAppStyle::Get(), "NoBorder")
 				.ContentPadding(FMargin(1.0f, 0.0f))
 				.ToolTipText(bExpanded ? LOCTEXT("HideTextParts", "Hide the key, namespace and notes")
@@ -1472,6 +1548,7 @@ int32 SBangoGraphNode::AddTextPartRows(const TSharedRef<SGridPanel>& Grid, int32
 			.Padding(0.0f, 1.0f)
 			[
 				SNew(SCheckBox)
+				.Cursor(EMouseCursor::Default)
 				.IsChecked(Literal.bInvariant ? ECheckBoxState::Unchecked : ECheckBoxState::Checked)
 				.ToolTipText(TranslatedTip)
 				.OnCheckStateChanged(this, &SBangoGraphNode::OnTextTranslatedChanged, FieldIndex)
@@ -1775,6 +1852,13 @@ void SBangoGraphNode::UpdateCompactGraphNode()
 		.OnTextCommitted(this, &SBangoGraphNode::OnCompactNameCommitted)
 		.IsReadOnly_Lambda([this]() { return !IsEditable.Get(); });
 	const bool bGoto = BangoNode->GetKind() == EBangoGraphNodeKind::Goto;
+	// An automatic name (`_001`, Bango::IsAutoLabelName) isn't shown, except while it's being renamed: a goto is its
+	// arrow alone, a label nothing. The name's box is then 0 wide but still there, so editing can still give it focus.
+	const TFunction<bool()> IsNameShown = [this, WeakNode]()
+	{
+		const UBangoEdGraphNode* Node = WeakNode.Get();
+		return !Node || !Bango::IsAutoLabelName(Node->Text.TrimStartAndEnd()) || (CompactName.IsValid() && CompactName->IsInEditMode());
+	};
 	CompactNameBox = SNew(SBorder)
 			.BorderImage(FAppStyle::GetNoBrush())
 			.Padding(0.0f)
@@ -1795,7 +1879,7 @@ void SBangoGraphNode::UpdateCompactGraphNode()
 				[
 					SNew(STextBlock)
 					.Visibility(bGoto ? EVisibility::Visible : EVisibility::Collapsed)
-					.Text(FText::AsCultureInvariant(TEXT("\u2192 ")))
+					.Text_Lambda([IsNameShown]() { return FText::AsCultureInvariant(IsNameShown() ? TEXT("\u2192 ") : TEXT("\u2192")); })
 					.Font(FCoreStyle::GetDefaultFontStyle("Regular", 8))
 					.ColorAndOpacity(FLinearColor(0.75f, 0.75f, 0.75f, 0.8f))
 				]
@@ -1803,7 +1887,12 @@ void SBangoGraphNode::UpdateCompactGraphNode()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
 				[
-					CompactName.ToSharedRef()
+					SNew(SBox)
+					.WidthOverride_Lambda([IsNameShown]() { return IsNameShown() ? FOptionalSize() : FOptionalSize(0.0f); })
+					.Clipping(EWidgetClipping::ClipToBounds)
+					[
+						CompactName.ToSharedRef()
+					]
 				]
 			];
 	GetOrAddSlot(ENodeZone::BottomCenter)
@@ -1918,6 +2007,7 @@ TSharedRef<SWidget> SBangoGraphNode::MakeGotoLabelButton()
 {
 	const FString Label = BangoNode->Text.TrimStartAndEnd();
 	return SNew(SButton)
+		.Cursor(EMouseCursor::Default)
 		.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 		.ContentPadding(FMargin(2.0f))
 		.IsEnabled(!Label.IsEmpty())
@@ -1946,7 +2036,7 @@ FReply SBangoGraphNode::OnGotoLabelClicked()
 	for (UEdGraphNode* Node : Graph->Nodes)
 	{
 		UBangoEdGraphNode* Label = Cast<UBangoEdGraphNode>(Node);
-		if (Label && Label->GetKind() == EBangoGraphNodeKind::Label && Label->Text.TrimStartAndEnd() == Name)
+		if (Label && Label->GetLabelName() == Name)
 		{
 			Labels.Add(Label);
 		}
@@ -1987,6 +2077,7 @@ TSharedRef<SWidget> SBangoGraphNode::MakeExpressionToggle()
 		.VAlign(VAlign_Center)
 		[
 			SNew(SCheckBox)
+			.Cursor(EMouseCursor::Default)
 			.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
 			.IsChecked(Layout.bShowsExpression ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
 			.IsEnabled(Layout.bHasSimpleForm)
@@ -2547,6 +2638,7 @@ void SBangoGraphNode::RebuildCompletionRows()
 			.Padding(0.0f)
 			[
 				SNew(SButton)
+				.Cursor(EMouseCursor::Default)
 				.ButtonStyle(FAppStyle::Get(), "NoBorder")
 				.IsFocusable(false) // the field keeps keyboard focus
 				.ContentPadding(FMargin(4.0f, 1.0f))

@@ -522,6 +522,7 @@ bool UBangoEdGraphNode::SetCaseValues(int32 Case, const FString& Values, FString
 	const BangoEdGraphNodePrivate::FDefaultRuleScope RuleScope(this);
 	Modify();
 	CaseValues[Case] = Trimmed;
+	FillUniqueIds(/*bReplaceAll*/ false); // `Once()` typed in gets a UID
 	UpdateLayout();
 	return true;
 }
@@ -638,6 +639,33 @@ bool UBangoEdGraphNode::CanHaveThenJump() const
 	}
 }
 
+bool UBangoEdGraphNode::CanHaveOnce() const
+{
+	return GetKind() == EBangoGraphNodeKind::Call && !bEntryCommand && !IsCompactJump();
+}
+
+void UBangoEdGraphNode::SetOnce(bool bOn)
+{
+	const IBangoCommandLookup* Commands = LayoutContext.IsValid() ? LayoutContext->Commands : nullptr;
+	if (bOn == bOnce || !CanHaveOnce() || (bOn && !Commands))
+	{
+		return;
+	}
+	const FScopedTransaction Transaction(bOn ? LOCTEXT("OnceOn", "Run Only Once") : LOCTEXT("OnceOff", "Run Every Time"));
+	Modify();
+	bOnce = bOn;
+	if (bOn)
+	{
+		TSet<int64> Taken;
+		OnceUid = MakeRandomUniqueId(GetGraph(), *Commands, Taken); // a new one each time: turning it on again re-arms it
+	}
+	else
+	{
+		OnceUid = 0;
+	}
+	UpdateLayout();
+}
+
 bool UBangoEdGraphNode::SetThenGoto(const FString& Label, FString& OutError)
 {
 	const FString Trimmed = Label.TrimStartAndEnd();
@@ -695,12 +723,237 @@ bool UBangoEdGraphNode::GraphHasLabel(const FString& Name) const
 	for (const UEdGraphNode* Each : Graph->Nodes)
 	{
 		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Each);
-		if (Node && Node->GetKind() == EBangoGraphNodeKind::Label && Node->Text.TrimStartAndEnd() == Trimmed)
+		if (Node && Node->GetLabelName() == Trimmed)
 		{
 			return true;
 		}
 	}
 	return false;
+}
+
+int32 UBangoEdGraphNode::CountGraphLabels(const FString& Name) const
+{
+	const FString Trimmed = Name.TrimStartAndEnd();
+	const UEdGraph* Graph = GetGraph();
+	int32 Count = 0;
+	for (int32 i = 0; Graph && !Trimmed.IsEmpty() && i < Graph->Nodes.Num(); ++i)
+	{
+		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Graph->Nodes[i]);
+		Count += Node && Node->GetLabelName() == Trimmed ? 1 : 0;
+	}
+	return Count;
+}
+
+FString UBangoEdGraphNode::GetLabelName() const
+{
+	if (GetKind() == EBangoGraphNodeKind::Label)
+	{
+		return Text.TrimStartAndEnd();
+	}
+	return CanHaveLabelBadge() ? InLabel.TrimStartAndEnd() : FString();
+}
+
+bool UBangoEdGraphNode::CanHaveLabelBadge() const
+{
+	return Bango::CanHaveLabelBadge(GetKind()) && !bEntryCommand && !IsCompactJump() && GetInputPin() != nullptr;
+}
+
+void UBangoEdGraphNode::RenameLabelInGraph(UEdGraph* Graph, const FString& OldName, const FString& NewName)
+{
+	for (int32 i = 0; Graph && i < Graph->Nodes.Num(); ++i)
+	{
+		UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Graph->Nodes[i]);
+		if (!Node)
+		{
+			continue;
+		}
+		bool bChanged = false;
+		const auto Rename = [&bChanged, Node, &OldName, &NewName](FString& Target)
+		{
+			if (Target.TrimStartAndEnd().Equals(OldName, ESearchCase::CaseSensitive))
+			{
+				if (!bChanged)
+				{
+					Node->Modify();
+					bChanged = true;
+				}
+				Target = NewName;
+			}
+		};
+		if (Node->GetKind() == EBangoGraphNodeKind::Label || Node->GetKind() == EBangoGraphNodeKind::Goto)
+		{
+			Rename(Node->Text);
+		}
+		Rename(Node->InLabel);
+		Rename(Node->ThenGoto);
+		for (FString& EntryGoto : Node->EntryGotos)
+		{
+			Rename(EntryGoto);
+		}
+		if (bChanged)
+		{
+			Node->UpdateLayout();
+			Graph->NotifyNodeChanged(Node);
+		}
+	}
+}
+
+int64 UBangoEdGraphNode::MakeRandomUniqueId(const UEdGraph* Graph, const IBangoCommandLookup& Commands, TSet<int64>& Taken)
+{
+	TSet<int64> Used = Taken;
+	TArray<FBangoUniqueIdUse> Uses;
+	Bango::CollectProjectUniqueIds(Uses);
+	for (const FBangoUniqueIdUse& Use : Uses)
+	{
+		Used.Add(Use.Id);
+	}
+	for (int32 i = 0; Graph && i < Graph->Nodes.Num(); ++i)
+	{
+		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Graph->Nodes[i]);
+		if (!Node)
+		{
+			continue;
+		}
+		TArray<FString> Texts = Node->CaseValues;
+		Texts.Add(Node->Text);
+		for (const FBangoEdEntryRow& Row : Node->EntryRows)
+		{
+			for (const FBangoEdStatement& Statement : Row.Statements)
+			{
+				Texts.Add(Statement.Text);
+			}
+		}
+		for (const FString& Each : Texts)
+		{
+			TArray<int64> Ids;
+			Bango::FindUniqueIds(Each, Commands, Ids);
+			Used.Append(Ids);
+		}
+		if (Node->bOnce)
+		{
+			Used.Add(Node->OnceUid);
+		}
+	}
+	int64 Id = FMath::RandRange(100000, 999999);
+	for (int32 Try = 0; Try < 100000 && Used.Contains(Id); ++Try)
+	{
+		Id = FMath::RandRange(100000, 999999);
+	}
+	Taken.Add(Id);
+	return Id;
+}
+
+bool UBangoEdGraphNode::FillUniqueIds(bool bReplaceAll)
+{
+	const IBangoCommandLookup* Commands = LayoutContext.IsValid() ? LayoutContext->Commands : nullptr;
+	if (!Commands)
+	{
+		return false;
+	}
+	const UEdGraph* Graph = GetGraph();
+	TSet<int64> Taken;
+	const TFunction<int64()> MakeId = [Graph, Commands, &Taken]() { return MakeRandomUniqueId(Graph, *Commands, Taken); };
+	bool bChanged = Bango::FillUniqueIds(Text, *Commands, bReplaceAll, MakeId);
+	for (FString& CaseValue : CaseValues)
+	{
+		bChanged |= Bango::FillUniqueIds(CaseValue, *Commands, bReplaceAll, MakeId);
+	}
+	for (FBangoEdEntryRow& Row : EntryRows)
+	{
+		for (FBangoEdStatement& Statement : Row.Statements)
+		{
+			bChanged |= Bango::FillUniqueIds(Statement.Text, *Commands, bReplaceAll, MakeId);
+		}
+	}
+	if (bOnce && bReplaceAll)
+	{
+		OnceUid = MakeId(); // a pasted copy's <once:...> gets a UID of its own
+		bChanged = true;
+	}
+	return bChanged;
+}
+
+FString UBangoEdGraphNode::MakeAutoLabelName(const UEdGraph* Graph)
+{
+	TSet<FString> Used;
+	for (int32 i = 0; Graph && i < Graph->Nodes.Num(); ++i)
+	{
+		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Graph->Nodes[i]);
+		if (!Node)
+		{
+			continue;
+		}
+		Used.Add(Node->Text.TrimStartAndEnd());
+		Used.Add(Node->InLabel.TrimStartAndEnd());
+		Used.Add(Node->ThenGoto.TrimStartAndEnd());
+		for (const FString& EntryGoto : Node->EntryGotos)
+		{
+			Used.Add(EntryGoto.TrimStartAndEnd());
+		}
+	}
+	for (int32 Number = 1;; ++Number)
+	{
+		const FString Name = FString::Printf(TEXT("_%03d"), Number);
+		if (!Used.Contains(Name))
+		{
+			return Name;
+		}
+	}
+}
+
+bool UBangoEdGraphNode::RenameInLabel(const FString& NewName, FString& OutError)
+{
+	const FString OldName = InLabel.TrimStartAndEnd();
+	const FString Trimmed = NewName.TrimStartAndEnd();
+	UEdGraph* Graph = GetGraph();
+	if (!Graph || !CanHaveLabelBadge() || OldName.IsEmpty())
+	{
+		OutError = TEXT("This node has no label badge.");
+		return false;
+	}
+	if (Trimmed.Equals(OldName, ESearchCase::CaseSensitive))
+	{
+		return true;
+	}
+	if (Trimmed.IsEmpty())
+	{
+		// Off, if nothing jumps to it (else they'd be left jumping nowhere).
+		for (const UEdGraphNode* Each : Graph->Nodes)
+		{
+			const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Each);
+			const bool bJumps = Node && ((Node->GetKind() == EBangoGraphNodeKind::Goto && Node->Text.TrimStartAndEnd() == OldName)
+				|| Node->ThenGoto.TrimStartAndEnd() == OldName || Node->EntryGotos.ContainsByPredicate([&OldName](const FString& Goto) { return Goto.TrimStartAndEnd() == OldName; }));
+			if (bJumps && CountGraphLabels(OldName) == 1)
+			{
+				OutError = FString::Printf(TEXT("Something still jumps to %s: rename the label instead, or take the jumps off first."), *OldName);
+				return false;
+			}
+		}
+		const FScopedTransaction Transaction(LOCTEXT("RemoveLabelBadge", "Remove Label"));
+		Modify();
+		InLabel.Reset();
+		UpdateLayout();
+		Graph->NotifyNodeChanged(this);
+		return true;
+	}
+	bool bName = FChar::IsAlpha(Trimmed[0]) || Trimmed[0] == TEXT('_');
+	for (const TCHAR Char : Trimmed)
+	{
+		bName &= FChar::IsAlnum(Char) || Char == TEXT('_');
+	}
+	if (!bName || Bango::IsReservedWord(Trimmed))
+	{
+		OutError = FString::Printf(TEXT("'%s' isn't a label's name: letters, digits and '_', not starting with a digit, and not a keyword."), *Trimmed);
+		return false;
+	}
+	if (CountGraphLabels(Trimmed) > 0)
+	{
+		OutError = FString::Printf(TEXT("This graph already has a label %s."), *Trimmed);
+		return false;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("RenameLabelBadge", "Rename Label"));
+	RenameLabelInGraph(Graph, OldName, Trimmed);
+	return true;
 }
 
 UBangoEdGraphNode* UBangoEdGraphNode::GetMergeableJumpSource() const
@@ -776,6 +1029,108 @@ UBangoEdGraphNode* UBangoEdGraphNode::SplitThenJump(FString& OutError)
 	}
 	Graph->NotifyNodeChanged(this);
 	return Node;
+}
+
+UBangoEdGraphNode* UBangoEdGraphNode::SplitLabelBadge(FString& OutError)
+{
+	using namespace BangoEdGraphNodePrivate;
+	UEdGraph* Graph = GetGraph();
+	const FString Label = InLabel.TrimStartAndEnd();
+	UEdGraphPin* Input = GetInputPin();
+	if (!Graph || Label.IsEmpty() || !Input)
+	{
+		OutError = TEXT("This node has no label badge.");
+		return nullptr;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("SplitLabelBadge", "Split into Label Node"));
+	Graph->Modify();
+	Modify();
+	InLabel.Reset();
+	// Left of the node, level with it.
+	UBangoEdGraphNode* Node = MakeNodeLike(*this, Graph, EBangoGraphNodeKind::Label, Label, FVector2f((float)NodePosX - 12.0f * BangoGraphGridSize, (float)NodePosY));
+	Node->UpdateLayout();
+	Node->AllocateDefaultPins();
+	Graph->AddNode(Node, /*bUserAction*/ true, /*bSelectNewNode*/ false);
+	// The wires into this node go into the Label node, and the Label node into this one.
+	const TArray<UEdGraphPin*> Incoming = Input->LinkedTo;
+	for (UEdGraphPin* From : Incoming)
+	{
+		if (From && From->GetOwningNodeUnchecked())
+		{
+			From->GetOwningNodeUnchecked()->Modify();
+		}
+	}
+	Input->BreakAllPinLinks(/*bNotifyNodes*/ true);
+	for (UEdGraphPin* From : Incoming)
+	{
+		if (From && Node->GetInputPin())
+		{
+			From->MakeLinkTo(Node->GetInputPin());
+		}
+	}
+	if (UEdGraphPin* LabelNext = Node->GetNextPin())
+	{
+		LabelNext->MakeLinkTo(Input);
+	}
+	UpdateLayout();
+	Graph->NotifyNodeChanged(this);
+	return Node;
+}
+
+UBangoEdGraphNode* UBangoEdGraphNode::GetLabelCollapseTarget() const
+{
+	const UEdGraphPin* Next = GetKind() == EBangoGraphNodeKind::Label && !IsDisabledNode() && !Text.TrimStartAndEnd().IsEmpty() ? GetNextPin() : nullptr;
+	if (!Next || Next->LinkedTo.Num() != 1 || !Next->LinkedTo[0])
+	{
+		return nullptr;
+	}
+	const UEdGraphPin* Into = Next->LinkedTo[0];
+	UBangoEdGraphNode* Target = Cast<UBangoEdGraphNode>(Into->GetOwningNodeUnchecked());
+	if (!Target || Into != Target->GetInputPin() || Into->LinkedTo.Num() != 1 || !Target->CanHaveLabelBadge() || !Target->InLabel.TrimStartAndEnd().IsEmpty())
+	{
+		return nullptr;
+	}
+	return Target;
+}
+
+bool UBangoEdGraphNode::CollapseLabel(FString& OutError)
+{
+	UBangoEdGraphNode* Target = GetLabelCollapseTarget();
+	UEdGraph* Graph = GetGraph();
+	UEdGraphPin* Input = GetInputPin();
+	UEdGraphPin* TargetInput = Target ? Target->GetInputPin() : nullptr;
+	if (!Target || !Graph || !TargetInput)
+	{
+		OutError = TEXT("Only a Label node wired into one node (one that has no label of its own and no other wire into it) can collapse onto it.");
+		return false;
+	}
+	const FScopedTransaction Transaction(LOCTEXT("CollapseLabel", "Collapse Label"));
+	Graph->Modify();
+	Modify();
+	Target->Modify();
+	const FString Label = Text.TrimStartAndEnd();
+	// The wires into the Label node go into the node it collapses onto.
+	const TArray<UEdGraphPin*> Incoming = Input ? Input->LinkedTo : TArray<UEdGraphPin*>();
+	for (UEdGraphPin* From : Incoming)
+	{
+		if (From && From->GetOwningNodeUnchecked())
+		{
+			From->GetOwningNodeUnchecked()->Modify();
+		}
+	}
+	BreakAllNodeLinks();
+	for (UEdGraphPin* From : Incoming)
+	{
+		if (From)
+		{
+			From->MakeLinkTo(TargetInput);
+		}
+	}
+	Target->InLabel = Label;
+	DestroyNode();
+	Target->UpdateLayout();
+	Graph->NotifyNodeChanged(Target);
+	return true;
 }
 
 void UBangoEdGraphNode::PinConnectionListChanged(UEdGraphPin* Pin)
@@ -1206,6 +1561,7 @@ bool UBangoEdGraphNode::SetFieldValue(int32 FieldIndex, const FString& Value, FS
 	Modify();
 	Text = Edited.Text;
 	KindValue = (uint8)Edited.Kind;
+	FillUniqueIds(/*bReplaceAll*/ false); // `Once()` typed in gets a UID
 	// Only this node's widget needs rebuilding, and it does that itself after an edit (SBangoGraphNode::RefreshSoon).
 	// Other nodes whose look depends on this one (a Set node showing a variable's type) are updated by the editor
 	// when it sees what they can see has changed.
@@ -1280,6 +1636,7 @@ bool UBangoEdGraphNode::SetNodeText(const FString& NewText, FString& OutError)
 	const FScopedTransaction Transaction(LOCTEXT("SetNodeText", "Edit Bango Node"));
 	Modify();
 	Text = Edited;
+	FillUniqueIds(/*bReplaceAll*/ false); // `Once()` typed in gets a UID
 	// As SetFieldValue: this node's widget rebuilds itself after an edit (SBangoGraphNode::RefreshSoon), picking up
 	// the new command's decorator.
 	UpdateLayout();
@@ -1349,7 +1706,9 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 		const bool bOnThen = Context->Pin && Context->Pin == GetNextPin();
 		const bool bHasJump = !ThenGoto.TrimStartAndEnd().IsEmpty();
 		const bool bMergeable = GetMergeableJumpSource() != nullptr;
-		if ((bOnThen && CanHaveThenJump()) || bHasJump || bMergeable)
+		const bool bHasBadge = !InLabel.TrimStartAndEnd().IsEmpty() && CanHaveLabelBadge();
+		const bool bCollapsible = GetLabelCollapseTarget() != nullptr;
+		if ((bOnThen && CanHaveThenJump()) || bHasJump || bMergeable || bHasBadge || bCollapsible)
 		{
 			FToolMenuSection& Section = Menu->AddSection(TEXT("BangoThenJump"), LOCTEXT("ThenJumpSection", "Jump"));
 			if (bOnThen && CanHaveThenJump())
@@ -1369,7 +1728,7 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 						for (const UEdGraphNode* Each : Graph->Nodes)
 						{
 							const UBangoEdGraphNode* Label = Cast<UBangoEdGraphNode>(Each);
-							const FString Name = Label && Label->GetKind() == EBangoGraphNodeKind::Label ? Label->Text.TrimStartAndEnd() : FString();
+							const FString Name = Label ? Label->GetLabelName() : FString();
 							if (!Name.IsEmpty() && !Names.Contains(Name))
 							{
 								Names.Add(Name);
@@ -1428,6 +1787,32 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 						if (UBangoEdGraphNode* Target = Weak.Get())
 						{
 							Target->SplitThenJump(Error);
+						}
+					})));
+			}
+			if (bCollapsible)
+			{
+				Section.AddMenuEntry(TEXT("CollapseLabel"), LOCTEXT("CollapseLabelItem", "Collapse Label"),
+					LOCTEXT("CollapseLabelTooltip", "Removes this Label node and puts its label on the input of the node it's wired into, as a badge (still written 'label name;' before that node's line)."), FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([Weak]()
+					{
+						FString Error;
+						if (UBangoEdGraphNode* Target = Weak.Get())
+						{
+							Target->CollapseLabel(Error);
+						}
+					})));
+			}
+			if (!InLabel.TrimStartAndEnd().IsEmpty() && CanHaveLabelBadge())
+			{
+				Section.AddMenuEntry(TEXT("SplitLabelBadge"), LOCTEXT("SplitLabelBadgeItem", "Split into Label Node"),
+					LOCTEXT("SplitLabelBadgeTooltip", "Turns the label on this node's input into a Label node wired into it (written 'label name;' with its own node)."), FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([Weak]()
+					{
+						FString Error;
+						if (UBangoEdGraphNode* Target = Weak.Get())
+						{
+							Target->SplitLabelBadge(Error);
 						}
 					})));
 			}
@@ -2218,6 +2603,11 @@ bool UBangoEdGraphNode::CanMoveNodeIntoEntry(const UBangoEdGraphNode* Node, int3
 		OutError = TEXT("A node with a jump ('-> label') can't go into an entry: a line in an entry has no Then of its own. Remove the jump first.");
 		return false;
 	}
+	if (Node->bOnce)
+	{
+		OutError = TEXT("A node that runs only once (<once:...>) can't go into an entry: an entry has its own once flag. Turn its once badge off first.");
+		return false;
+	}
 	// The statement as an entry would hold it (one with a block, with an empty one).
 	const FString Statement = Node->GetKind() == EBangoGraphNodeKind::BlockCall ? Node->Text + TEXT(" { }") : Node->Text;
 	FBangoGraphNode Parsed;
@@ -2489,6 +2879,7 @@ bool UBangoEdGraphNode::SetStatementFieldValue(int32 Entry, int32 Index, int32 F
 	const FScopedTransaction Transaction(LOCTEXT("EditEntryStatement", "Edit Bango Node"));
 	Modify();
 	Statement.Text = Edited.Text;
+	FillUniqueIds(/*bReplaceAll*/ false); // `Once()` typed in gets a UID
 	UpdateLayout();
 	return true;
 }
@@ -2526,6 +2917,7 @@ bool UBangoEdGraphNode::SetEntryStatementText(int32 Entry, int32 Index, const FS
 	const FScopedTransaction Transaction(LOCTEXT("SetEntryStatementText", "Edit Bango Node"));
 	Modify();
 	Statement.Text = Edited.Text; // its NodeID, comment, disabled state, position and pin stay
+	FillUniqueIds(/*bReplaceAll*/ false); // `Once()` typed in gets a UID
 	UpdateEntryKeyed(Entry);
 	UpdateLayout();
 	return true;

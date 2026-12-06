@@ -76,6 +76,7 @@ void SBangoGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 				+ SCanvas::Slot()
 				.Position(this, &SBangoGraphPin::GetJumpTagPosition)
 				.Size(this, &SBangoGraphPin::GetJumpTagSlotSize)
+				.HAlign(InPin->Direction == EGPD_Input ? HAlign_Right : HAlign_Left) // an input's badge hangs to its left
 				.VAlign(VAlign_Center)
 				[
 					JumpTag.ToSharedRef()
@@ -88,8 +89,8 @@ void SBangoGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 
 const FSlateBrush* SBangoGraphPin::GetCircleBrush() const
 {
-	// A Then with a jump is filled: it leads somewhere.
-	return FBangoEditorStyle::GetPinBrush(IsConnected() || !GetJumpLabel().IsEmpty());
+	// A Then with a jump is filled: it leads somewhere. So is an input with a label badge: jumps come in there.
+	return FBangoEditorStyle::GetPinBrush(IsConnected() || !GetJumpLabel().IsEmpty() || GetBadgeNode() != nullptr);
 }
 
 namespace BangoGraphPinStyle
@@ -115,8 +116,50 @@ FString SBangoGraphPin::GetJumpLabel() const
 	return Node ? Node->ThenGoto.TrimStartAndEnd() : FString();
 }
 
+UBangoEdGraphNode* SBangoGraphPin::GetBadgeNode() const
+{
+	const UEdGraphPin* Pin = GetPinObj();
+	UBangoEdGraphNode* Node = Pin && Pin->Direction == EGPD_Input ? Cast<UBangoEdGraphNode>(Pin->GetOwningNodeUnchecked()) : nullptr;
+	return Node && Pin == Node->GetInputPin() && Node->CanHaveLabelBadge() && !Node->InLabel.TrimStartAndEnd().IsEmpty() ? Node : nullptr;
+}
+
 TSharedRef<SWidget> SBangoGraphPin::MakeJumpTag()
 {
+	if (GetPinObj() && GetPinObj()->Direction == EGPD_Input)
+	{
+		// An input: its node's label badge (made by merging a second wire into it: UBangoEdGraphSchema::TryCreateConnection).
+		return SNew(SBangoJumpTag)
+			.ForInput(true)
+			.Visibility_Lambda([this]() { return GetBadgeNode() ? EVisibility::Visible : EVisibility::Collapsed; })
+			.Label_Lambda([this]()
+			{
+				const UBangoEdGraphNode* Node = GetBadgeNode();
+				return Node ? Node->InLabel.TrimStartAndEnd() : FString();
+			})
+			.LabelExists_Lambda([this]()
+			{
+				const UBangoEdGraphNode* Node = GetBadgeNode();
+				return !Node || Node->CountGraphLabels(Node->InLabel) <= 1;
+			})
+			.OnSetLabel([this](const FString& NewLabel, FString& OutError)
+			{
+				UBangoEdGraphNode* Node = GetBadgeNode();
+				if (!Node)
+				{
+					OutError = TEXT("This node has no label badge.");
+					return false;
+				}
+				return Node->RenameInLabel(NewLabel, OutError);
+			})
+			.OnDrawn([this](const FVector2f& LineEnd)
+			{
+				if (UBangoEdGraphNode* Node = GetBadgeNode())
+				{
+					Node->InLabelAnchor.Point = LineEnd;
+					Node->InLabelAnchor.Frame = GFrameCounter;
+				}
+			});
+	}
 	// The jump tag (SBangoJumpTag), bound to its node's Then jump; its goto line starts where it's drawn.
 	return SNew(SBangoJumpTag)
 		.Visibility(this, &SBangoGraphPin::GetJumpTagVisibility)
@@ -155,18 +198,16 @@ EVisibility SBangoGraphPin::GetJumpTagVisibility() const
 FVector2D SBangoGraphPin::GetJumpTagPosition() const
 {
 	using namespace BangoGraphPinStyle;
+	if (GetPinObj() && GetPinObj()->Direction == EGPD_Input)
+	{
+		return FVector2D(-JumpTagGap, PinSize * 0.5f); // right-aligned: its right side this far left of the circle
+	}
 	float X = PinSize + JumpTagGap;
-	// After the end cap, and after the Then icon (OnPaint) when there's one.
+	// After the end cap, when there's one.
 	const UBangoEdGraphNode* Node = GetJumpTagNode();
 	if (Node && Node->bSectionChainEnd)
 	{
 		X += EndCapSpace;
-	}
-	const UEdGraphPin* Pin = GetPinObj();
-	const FSlateBrush* ThenIcon = FBangoEditorStyle::GetThenIcon();
-	if (bPaintsLabel && Pin && Node && ThenIcon && !Node->GetPinDisplayName(Pin).IsEmpty())
-	{
-		X += ThenIcon->ImageSize.X + JumpTagGap;
 	}
 	return FVector2D(X, PinSize * 0.5f);
 }
@@ -224,19 +265,13 @@ int32 SBangoGraphPin::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedG
 		return MaxLayer;
 	}
 
-	// A Then output (beside other outputs: a plain node's one output has no label) shows an icon in place of its name:
-	// a dot with an arrow pointing away from it, in the Then wires' colour. Its name is still in its tooltip.
-	const FVector2f Size = AllottedGeometry.GetLocalSize();
-	const FSlateBrush* ThenIcon = Pin->PinName == UBangoEdGraphNode::NextPinName && GetDirection() == EGPD_Output ? FBangoEditorStyle::GetThenIcon() : nullptr;
-	if (ThenIcon)
+	// A Then output (beside other outputs) shows no label: its wire's colour, and its jump tag, say what it is. Its
+	// name is still in its tooltip.
+	if (Pin->PinName == UBangoEdGraphNode::NextPinName && GetDirection() == EGPD_Output)
 	{
-		const FVector2f IconSize(ThenIcon->ImageSize);
-		const FLinearColor IconColor = GetDefault<UBangoEditorSettings>()->ThenWireColor.CopyWithNewOpacity(1.0f);
-		FSlateDrawElement::MakeBox(OutDrawElements, MaxLayer + 1,
-			AllottedGeometry.ToPaintGeometry(IconSize, FSlateLayoutTransform(FVector2f(Size.X + LabelGap, Size.Y * 0.5f - IconSize.Y * (0.5f + LabelRaise)))),
-			ThenIcon, ESlateDrawEffect::None, InWidgetStyle.GetColorAndOpacityTint() * IconColor);
-		return MaxLayer + 1;
+		return MaxLayer;
 	}
+	const FVector2f Size = AllottedGeometry.GetLocalSize();
 
 	// Outside the circle, in the circle's own (unscaled) units: Slate scales it with the graph's zoom.
 	const FSlateFontInfo Font = FCoreStyle::GetDefaultFontStyle("Regular", 8);

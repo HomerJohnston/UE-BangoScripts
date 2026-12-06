@@ -266,7 +266,7 @@ public:
 	// UTickableWorldSubsystem
 	virtual void Initialize(FSubsystemCollectionBase& Collection) override;
 	virtual void Deinitialize() override;
-	/** Runs the level's start script (UBangoLevelStartScript): this comes before any actor's BeginPlay. */
+	/** Starts the level's start script (UBangoLevelStartScript), if no script has started yet: before any actor's BeginPlay. */
 	virtual void OnWorldBeginPlay(UWorld& InWorld) override;
 	virtual void Tick(float DeltaTime) override;
 	virtual TStatId GetStatId() const override;
@@ -346,8 +346,12 @@ private:
 	bool StartSpawnBlock(const FBangoInstance& Parent, int32 BlockIP, int64& OutId, FString& OutError);
 	/** The next id for a script (or a condition's run): in order, skipping any still in use if they ever wrap around. */
 	int32 AllocateId();
-	/** OnWorldBeginPlay: runs the level's start script, if it has one, failing it if it waits. */
-	void RunLevelStartScript(UWorld& InWorld);
+	/**
+	 * Starts the level's start script, if it has one, once per world: from OnWorldBeginPlay, or from StartScript if a
+	 * script is started before that, so it's always the first script to start in the world. It can wait. ForcedBy is
+	 * that early script's path (logged as a warning), or nullptr from OnWorldBeginPlay.
+	 */
+	void RunLevelStartScript(UWorld& InWorld, const FString* ForcedBy);
 	/** Compiles a script's text (SpawnFromSource, and loading one that was saved). */
 	static bool CompileFromSource(const FString& Source, const FString& Name, TSharedPtr<const FBangoProgram>& OutProgram, FString& OutError);
 	/** A restored inline script's program: compiled with its saved inputs signature, if it had one. */
@@ -384,6 +388,8 @@ private:
 	int32 NextId = 1;
 	/** How many scripts are being started inside each other (a script that Execs a script that Execs ...), to stop runaway recursion. */
 	int32 StartDepth = 0;
+	/** Whether RunLevelStartScript has run (or been skipped) in this world. */
+	bool bLevelStartScriptHandled = false;
 	static constexpr int32 MaxStartDepth = 32;
 	/** Checks entity names against this world's UBangoActorRegistry. */
 	TUniquePtr<IBangoEntityResolver> EntityResolver;

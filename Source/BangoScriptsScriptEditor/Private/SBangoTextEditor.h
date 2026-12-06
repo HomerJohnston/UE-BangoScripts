@@ -179,6 +179,12 @@ public:
 private:
 	FReply HandleKeyDown(const FGeometry& Geometry, const FKeyEvent& KeyEvent);
 
+	/** The text's right-click menu: the caller's entries (ContextMenuExtender), then Insert New Once UID. */
+	void ExtendContextMenu(FMenuBuilder& MenuBuilder);
+	/** Types a random free UID at the cursor (spec section 7, Unique IDs: UBangoEdGraphNode::MakeRandomUniqueId). */
+	void InsertNewUniqueId();
+	FMenuExtensionDelegate CallerContextMenu;
+
 	/** Enter: a line break and the line's indentation (FBangoEditingAids::NewLine). */
 	void InsertNewLine();
 

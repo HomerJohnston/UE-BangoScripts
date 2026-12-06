@@ -416,6 +416,42 @@ bool FBangoConnectionDrawingPolicy::GetPinCenter(const UEdGraphPin* Pin, FVector
 	return true;
 }
 
+void FBangoConnectionDrawingPolicy::DrawMidArrow(int32 LayerId, const TArray<FVector2f>& Points, float Size, float Thickness, const FLinearColor& Color)
+{
+	float Length = 0.0f;
+	for (int32 i = 1; i < Points.Num(); ++i)
+	{
+		Length += FVector2f::Distance(Points[i - 1], Points[i]);
+	}
+	if (Points.Num() < 2 || Length < Size * 2.0f)
+	{
+		return;
+	}
+	// Halfway along the path, and the way the path goes there.
+	float Left = Length * 0.5f;
+	for (int32 i = 1; i < Points.Num(); ++i)
+	{
+		const FVector2f Segment = Points[i] - Points[i - 1];
+		const float SegmentLength = Segment.Size();
+		if (SegmentLength <= KINDA_SMALL_NUMBER || Left > SegmentLength)
+		{
+			Left -= SegmentLength;
+			continue;
+		}
+		const FVector2f Along = Segment / SegmentLength;
+		const FVector2f Across(-Along.Y, Along.X);
+		const FVector2f Middle = Points[i - 1] + Along * Left;
+		const FVector2f Tip = Middle + Along * (Size * 0.5f);
+		const FVector2f Back = Middle - Along * (Size * 0.5f);
+		const FVector2f Wings[2] = { Back + Across * (Size * 0.5f), Back - Across * (Size * 0.5f) };
+		for (const FVector2f& Wing : Wings)
+		{
+			FSlateDrawElement::MakeDrawSpaceSpline(DrawElementsList, LayerId, Wing, Tip - Wing, Tip, Tip - Wing, Thickness, ESlateDrawEffect::None, Color);
+		}
+		return;
+	}
+}
+
 void FBangoConnectionDrawingPolicy::MakeSplinePoints(const FVector2f& Start, const FVector2f& StartTangent, const FVector2f& End, const FVector2f& EndTangent, TArray<FVector2f>& OutPoints)
 {
 	// Slate draws a spline as the cubic Bezier through these control points.
@@ -485,6 +521,22 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 		const FVector2f Size(Arranged.Geometry.GetAbsoluteSize());
 		const FVector2f RightMiddle(Position.X + Size.X, Position.Y + Size.Y * 0.5f);
 		const EBangoGraphNodeKind Kind = Node->GetKind();
+		if (Kind != EBangoGraphNodeKind::Label && Node->CanHaveLabelBadge() && !Node->InLabel.TrimStartAndEnd().IsEmpty())
+		{
+			// A label badge: its goto lines end at the badge's left side, where it was drawn this frame or the last
+			// (else the node's input pin).
+			FLabelEnd& Label = Labels.AddDefaulted_GetRef();
+			Label.bSelected = bNodeSelected;
+			Label.Top = Position.Y;
+			Label.Bottom = Position.Y + Size.Y;
+			Label.Name = Node->InLabel.TrimStartAndEnd();
+			Label.End = FVector2f(Position.X, Position.Y + Size.Y * 0.5f);
+			GetPinPoint(Node->GetInputPin(), Label.End);
+			if (GFrameCounter - Node->InLabelAnchor.Frame <= 1)
+			{
+				Label.End = Node->InLabelAnchor.Point;
+			}
+		}
 		if (Kind == EBangoGraphNodeKind::Label)
 		{
 			// Its input pin, where a wire into it ends (else its left side, halfway down); a compact label's knot.
@@ -587,12 +639,18 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 			// shaped as Bango's wires are.
 			const float GraphDistance = FVector2f::Distance(Jump.Start, Label.End) / FMath::Max(ZoomFactor, KINDA_SMALL_NUMBER);
 			const bool bCurved = GraphDistance > Wires->GotoLineCurveDistance;
-			if (Label.End.X < Jump.Start.X + Kink * 2.0f)
+			if (bCurved)
+			{
+				// A Blueprint wire's curve, whichever way it goes (going back, it loops round as Blueprint's do).
+				const FVector2f Tangent = ComputeSplineTangent(Jump.Start, Label.End);
+				MakeSplinePoints(Jump.Start, Tangent, Label.End, Tangent, Points);
+			}
+			else if (Label.End.X < Jump.Start.X + Kink * 2.0f)
 			{
 				// The label is to the left (back): out of the goto to the right, sharply up or down, across clear of
 				// both nodes, and down or up into the label from its left. Between the nodes when there's room;
-				// otherwise above them both. Curved lines turn wider, so they still read as curves.
-				const float Turn = bCurved ? Kink * 2.0f : Kink;
+				// otherwise above them both.
+				const float Turn = Kink;
 				float Y;
 				if (Jump.Bottom + Kink * 2.0f <= Label.Top)
 				{
@@ -613,13 +671,7 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 				Corners.Add(FVector2f(Label.End.X - Turn, Y));
 				Corners.Add(FVector2f(Label.End.X - Turn, Label.End.Y));
 				Corners.Add(Label.End);
-				const float Radius = bCurved ? Turn : Wires->KinkRadius * ZoomFactor;
-				MakeRoundedPoints(Corners, Radius, Points);
-			}
-			else if (bCurved)
-			{
-				const FVector2f Tangent = ComputeSplineTangent(Jump.Start, Label.End);
-				MakeSplinePoints(Jump.Start, Tangent, Label.End, Tangent, Points);
+				MakeRoundedPoints(Corners, Wires->KinkRadius * ZoomFactor, Points);
 			}
 			else
 			{
@@ -628,9 +680,17 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 				MakeWirePath(Jump.Start, Label.End, Kink, Kink, Wires->BackWireDrop * ZoomFactor, Corners);
 				MakeRoundedPoints(Corners, Wires->KinkRadius * ZoomFactor, Points);
 			}
-			// Light blue while the goto (or the entry's node) or the label is selected.
+			// Light blue while the goto (or the entry's node) or the label is selected. A curved (far) line is drawn at
+			// half its colour's opacity, so long lines across the graph stay in the background.
+			FLinearColor LineColor = bSelected ? Wires->GotoLineSelectedColor : Wires->GotoLineColor;
+			if (bCurved)
+			{
+				LineColor.A *= 0.5f;
+			}
 			DrawDashedPath(WireLayerID, Points, Wires->GotoLineDash * ZoomFactor, Wires->GotoLineGap * ZoomFactor,
-				Wires->GotoLineThickness, bSelected ? Wires->GotoLineSelectedColor : Wires->GotoLineColor);
+				Wires->GotoLineThickness, LineColor);
+			// Which way it goes: an arrow halfway along.
+			DrawMidArrow(WireLayerID, Points, 8.0f * ZoomFactor, Wires->GotoLineThickness * 1.5f, LineColor);
 		}
 	}
 }

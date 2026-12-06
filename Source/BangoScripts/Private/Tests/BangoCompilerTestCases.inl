@@ -667,4 +667,22 @@ static const FBangoCompilerTestCase GBangoCompilerTestCases[] =
 	{ TEXT("IgnoreHold is a bool"), TEXT("global bool b;\nwaitUntil (b) heldFor (2) timeout (5, 1)\n{\n}"), nullptr, TEXT("(2:39)"), TEXT("A timeout's second value (IgnoreHold) needs a bool, but this is an int.") },
 	{ TEXT("waitUntil: a condition that can't change, with heldFor"), TEXT("bool _b = false;\nwaitUntil (_b) heldFor (5);"), nullptr, TEXT("(2:1)"), TEXT("can't change while the script waits") },
 	{ TEXT("number: signature in errors"), TEXT("int _b;\n_b = Max(1);"), nullptr, TEXT("(2:6)"), TEXT("Max(number A, number B) -> number") },
+
+	// ---- Unique IDs: Once(UID) (spec section 7, Unique IDs) ----
+	{ TEXT("Once: a UID written in the call"), TEXT("if (Once(482913))\n{\n\tTalk(\"hi\");\n}\nbool _b = Once(-7);"), TEXT("*"), nullptr, nullptr },
+	{ TEXT("Once: the UID must be a number written in the call"), TEXT("int _u = 5;\nbool _b = Once(_u);"), nullptr, TEXT("(2:16)"), TEXT("'Once' takes a UID first, which must be a whole number written in the call, like Once(482913)") },
+	{ TEXT("Once: not a sum either"), TEXT("bool _b = Once(1 + 2);"), nullptr, TEXT("(1:"), TEXT("must be a whole number written in the call") },
+	{ TEXT("Once: a UID used twice in the file"), TEXT("bool _a = Once(482913);\nfunction void F()\n{\n\tbool _b = Once(482913);\n}\nF();"), nullptr, TEXT("(4:17)"), TEXT("The UID 482913 is already used by Once on line 1. Every UID is unique") },
+	{ TEXT("Once: by value"), TEXT("bool _a = Once(56);\nbool _b = Once(000056);"), nullptr, TEXT("(2:"), TEXT("The UID 56 is already used by Once on line 1.") },
+	{ TEXT("Once: its result must be used"), TEXT("Once(5);"), nullptr, TEXT("(1:1)"), TEXT("Once") },
+	{ TEXT("Once: in a waitUntil, checked every frame"), TEXT("waitUntil (Once(9));"), TEXT("*"), nullptr, nullptr },
+
+	// ---- <once:UID> on a call statement (spec section 8, once) ----
+	{ TEXT("<once>: on a call, skipped by a jump"), TEXT("Talk(\"hi\") <once:482913>;\nTalk(\"on\");"),
+		TEXT("function <main>:\n  0 PushConst 482913\n  1 CallCommand Once 1\n  2 JumpIfFalse -> 5\n  3 PushConst \"hi\"\n  4 CallCommand Talk 1\n  5 PushConst \"on\"\n  6 CallCommand Talk 1\n  7 Halt\n"), nullptr, nullptr },
+	{ TEXT("<once>: with a Then jump and a target, and on a function call"), TEXT("@john Speak(\"x\") <once:-7> -> _a;\nlabel _a;\nF() <once:000012>;\nfunction void F()\n{\n}"), TEXT("*"), nullptr, nullptr },
+	{ TEXT("<once>: needs a UID"), TEXT("Talk(\"hi\") <once>;"), nullptr, TEXT("(1:12)"), TEXT("<once> on a statement needs a UID") },
+	{ TEXT("<once>: only on a call"), TEXT("int _x;\n_x = 5 <once:3>;"), nullptr, TEXT("(2:8)"), TEXT("<once:...> goes on a call") },
+	{ TEXT("<once>: its UID is unique with Once's"), TEXT("bool _b = Once(482913);\nTalk(\"hi\") <once:482913>;"), nullptr, TEXT("(2:18)"), TEXT("The UID 482913 is already used by Once on line 1.") },
+	{ TEXT("<once>: and with another <once>"), TEXT("Talk(\"a\") <once:5>;\nTalk(\"b\") <once:5>;"), nullptr, TEXT("(2:"), TEXT("already used by <once> on line 1") },
 };

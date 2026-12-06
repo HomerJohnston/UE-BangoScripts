@@ -589,6 +589,13 @@ private:
 	friend struct FBangoCommandCall;
 	/** FBangoCommandCall::FindOpenBlock: the state of the nearest open block of the command named, in any frame. */
 	const FBangoValue* FindOpenBlock(const FString& CommandName) const;
+	/**
+	 * FBangoCommandCall::IsUniqueIdUsedUp and UseUpUniqueId: UID Uid, kept per owner in the globals' persistent part.
+	 * UseUpUniqueId changes the globals the instance runs with (not the instance), and is false without any.
+	 */
+	bool IsUniqueIdUsedUp(int64 Uid) const;
+	bool UseUpUniqueId(int64 Uid) const;
+	FString GetUniqueIdKey(int64 Uid) const;
 	/** GetPersistentKey's, for each of Program's persistent locals, and the program they were made for. */
 	mutable TArray<FString> PersistentKeys;
 	mutable const FBangoProgram* PersistentKeysProgram = nullptr;

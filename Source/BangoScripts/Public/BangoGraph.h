@@ -167,6 +167,21 @@ struct BANGOSCRIPTS_API FBangoGraphNode
 	 */
 	FString ThenGoto;
 
+	/**
+	 * A label badge: the label on its input pin, written `label name;` (without node metadata) on the line before its
+	 * own. Empty for none. Reading text, a `label` without `//@` followed by a statement is its badge (no Label node).
+	 * Counts as a label everywhere a Label node does (Bango::GetNodeLabel): gotos, sections, the LABELS list.
+	 */
+	FString InLabel;
+
+	/**
+	 * `<once:UID>` (spec section 8, once): a Call node that runs only the first time it's reached, per owner, written
+	 * after its call (`Talk("Hi.") <once:482913>;`). OnceUid is its UID, unique across the project. Not on an entry's
+	 * command or a node of another kind.
+	 */
+	bool bOnce = false;
+	int64 OnceUid = 0;
+
 	bool operator==(const FBangoGraphNode& Other) const;
 	bool operator!=(const FBangoGraphNode& Other) const { return !(*this == Other); }
 };
@@ -424,6 +439,18 @@ namespace Bango
 	 * sections and nothing is wired from it. The editor draws an end cap on those pins.
 	 */
 	BANGOSCRIPTS_API TArray<int32> FindSectionChainEnds(const FBangoGraph& Graph);
+
+	/** The label a node is: a Label node's name, or another node's badge (FBangoGraphNode::InLabel); empty for none. */
+	BANGOSCRIPTS_API FString GetNodeLabel(const FBangoGraphNode& Node);
+
+	/** Whether a node can have a label badge: it has an exec input and isn't an entry, Label node or reroute. */
+	BANGOSCRIPTS_API bool CanHaveLabelBadge(EBangoGraphNodeKind Kind);
+
+	/**
+	 * Whether Name is an automatic label name (spec v0.198): `_` and then only digits (`_001`), as merging wires makes
+	 * them. The graph editor shows such a label and its jumps as arrows alone, without the name.
+	 */
+	BANGOSCRIPTS_API bool IsAutoLabelName(const FString& Name);
 
 	/**
 	 * Whether WriteGraphText writes Document compact: no section headings and no node metadata (so no reroutes).

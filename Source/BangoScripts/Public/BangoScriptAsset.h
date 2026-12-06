@@ -48,6 +48,8 @@ public:
 	static const FName EntryIdsTag;
 	/** The asset registry tag with the keys of its entries keyed by their text (one per line), as EntryIdsTag. */
 	static const FName EntryKeysTag;
+	/** The asset registry tag with the UIDs of its UniqueId commands' calls (`Once(482913)`: "482913,-7,..."), as EntryIdsTag. */
+	static const FName UniqueIdsTag;
 #endif
 };
 
@@ -56,6 +58,16 @@ public:
 struct FBangoEntryKeyUse
 {
 	FString Key;
+	/** The script's name (its asset path, as UBangoScriptAsset::GetScriptName). */
+	FString Script;
+	/** Its line, from 1; 0 if it was read from the asset's tag (an asset that isn't loaded). */
+	int32 Line = 0;
+};
+
+/** Where a UID is used (Bango::CollectProjectUniqueIds). */
+struct FBangoUniqueIdUse
+{
+	int64 Id = 0;
 	/** The script's name (its asset path, as UBangoScriptAsset::GetScriptName). */
 	FString Script;
 	/** Its line, from 1; 0 if it was read from the asset's tag (an asset that isn't loaded). */
@@ -86,5 +98,11 @@ namespace Bango
 	 * Entries keyed by their text), as CollectProjectEntryIds, with the commands registered now (Bango::FindEntryTextKeys).
 	 */
 	BANGOSCRIPTS_API void CollectProjectEntryKeys(TArray<FBangoEntryKeyUse>& OutUses);
+
+	/**
+	 * Every UID in the project's Bango Script assets (spec section 7, Unique IDs: UniqueId commands' calls, like
+	 * `Once(482913)`), as CollectProjectEntryIds, with the commands registered now (Bango::FindUniqueIds).
+	 */
+	BANGOSCRIPTS_API void CollectProjectUniqueIds(TArray<FBangoUniqueIdUse>& OutUses);
 }
 #endif

@@ -1,11 +1,13 @@
 #include "SBangoJumpTag.h"
 
 #include "BangoEditorSettings.h"
+#include "BangoGraph.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SEditableText.h"
 #include "Widgets/Layout/SBorder.h"
+#include "Widgets/Layout/SBox.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
@@ -35,11 +37,41 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 	LabelExists = InArgs._LabelExists;
 	OnSetLabel = InArgs._OnSetLabel;
 	OnDrawn = InArgs._OnDrawn;
+	bForInput = InArgs._ForInput;
 	EmptyToolTip = InArgs._EmptyToolTip.IsEmpty()
 		? LOCTEXT("EmptyTip", "Jump: type a label's name here to go there (written '-> label').")
 		: InArgs._EmptyToolTip;
 
 	const FSlateFontInfo Font = FCoreStyle::GetDefaultFontStyle("Regular", 8);
+	// The arrow: before the name for a jump (`-> name`), after it for a label badge (`name ->`, into the pin).
+	const TSharedRef<SWidget> Arrow = SNew(STextBlock)
+		.Text(FText::FromString(FString(TEXT("\u2192"))))
+		.Font(Font)
+		.ColorAndOpacity_Lambda([this]() { return FSlateColor(GetTextColor()); })
+		.Visibility_Lambda([this]() { return IsInUse() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; });
+	// The name, in a box that's 0 wide while it's hidden (an automatic name, `_001`, not being typed): the box stays
+	// in the widget tree, so a click on the arrow can still give it keyboard focus (OnMouseButtonDown).
+	const TSharedRef<SWidget> Box = SNew(SBox)
+		.WidthOverride_Lambda([this]() { return IsNameShown() ? FOptionalSize() : FOptionalSize(0.0f); })
+		.Clipping(EWidgetClipping::ClipToBounds)
+		[
+			SNew(SBox)
+			.Padding_Lambda([this]() // the gap to the arrow, when there's one
+			{
+				return !IsInUse() ? FMargin(0.0f) : bForInput ? FMargin(0.0f, 0.0f, 2.0f, 0.0f) : FMargin(2.0f, 0.0f, 0.0f, 0.0f);
+			})
+			[
+				SAssignNew(TextBox, SEditableText)
+				.Text_Lambda([this]() { return FText::FromString(GetLabel()); })
+				.Font(Font)
+				.ColorAndOpacity_Lambda([this]() { return FSlateColor(GetTextColor()); })
+				.MinDesiredWidth(this, &SBangoJumpTag::GetMinWidth)
+				.SelectAllTextWhenFocused(true)
+				.RevertTextOnEscape(true)
+				.ClearKeyboardFocusOnCommit(true)
+				.OnTextCommitted(this, &SBangoJumpTag::OnCommitted)
+			]
+		];
 	// Two rounded boxes: the outline colour, and the fill 1 unit inside it.
 	ChildSlot
 	[
@@ -47,7 +79,8 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 		.BorderImage(GetBrush())
 		.BorderBackgroundColor(this, &SBangoJumpTag::GetOutlineColor)
 		.Padding(1.0f)
-		.ToolTipText(this, &SBangoJumpTag::GetToolTip)
+		.ToolTipText(this, &SBangoJumpTag::GetTagToolTip)
+		.Cursor(EMouseCursor::Default) // not its node's move cursor
 		[
 			SNew(SBorder)
 			.BorderImage(GetBrush())
@@ -58,27 +91,14 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
-				.Padding(0.0f, 0.0f, 2.0f, 0.0f)
 				[
-					SNew(STextBlock)
-					.Text(FText::FromString(FString(TEXT("\u2192"))))
-					.Font(Font)
-					.ColorAndOpacity_Lambda([this]() { return FSlateColor(GetTextColor()); })
-					.Visibility_Lambda([this]() { return IsInUse() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
+					bForInput ? Box : Arrow
 				]
 				+ SHorizontalBox::Slot()
 				.AutoWidth()
 				.VAlign(VAlign_Center)
 				[
-					SAssignNew(TextBox, SEditableText)
-					.Text_Lambda([this]() { return FText::FromString(GetLabel()); })
-					.Font(Font)
-					.ColorAndOpacity_Lambda([this]() { return FSlateColor(GetTextColor()); })
-					.MinDesiredWidth(this, &SBangoJumpTag::GetMinWidth)
-					.SelectAllTextWhenFocused(true)
-					.RevertTextOnEscape(true)
-					.ClearKeyboardFocusOnCommit(true)
-					.OnTextCommitted(this, &SBangoJumpTag::OnCommitted)
+					bForInput ? Arrow : Box
 				]
 			]
 		]
@@ -93,6 +113,22 @@ FString SBangoJumpTag::GetLabel() const
 bool SBangoJumpTag::IsInUse() const
 {
 	return !GetLabel().IsEmpty() || (TextBox.IsValid() && TextBox->HasKeyboardFocus());
+}
+
+bool SBangoJumpTag::IsNameShown() const
+{
+	// Not while empty (the empty pill is the box itself), being typed in, or a name the designer chose.
+	return !Bango::IsAutoLabelName(GetLabel()) || (TextBox.IsValid() && TextBox->HasKeyboardFocus());
+}
+
+FReply SBangoJumpTag::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	// An arrow alone (its name hidden): clicking it opens the name to type in.
+	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && !IsNameShown() && TextBox.IsValid())
+	{
+		return FReply::Handled().SetUserFocus(TextBox.ToSharedRef(), EFocusCause::Mouse);
+	}
+	return SCompoundWidget::OnMouseButtonDown(MyGeometry, MouseEvent);
 }
 
 bool SBangoJumpTag::IsMissing() const
@@ -120,12 +156,18 @@ float SBangoJumpTag::GetMinWidth() const
 	return IsInUse() ? 0.0f : BangoJumpTagStyle::EmptyWidth;
 }
 
-FText SBangoJumpTag::GetToolTip() const
+FText SBangoJumpTag::GetTagToolTip() const
 {
 	const FString Name = GetLabel();
 	if (Name.IsEmpty())
 	{
 		return EmptyToolTip;
+	}
+	if (bForInput)
+	{
+		return IsMissing()
+			? FText::Format(LOCTEXT("DuplicateBadgeTip", "label {0}: this graph has another label {0}, and a label's name must be its own. Type to rename it (its jumps are renamed too)."), FText::FromString(Name))
+			: FText::Format(LOCTEXT("BadgeTip", "label {0}: jumps to {0} (gotos, Then jumps, entries' ->) come in here. Type to rename it (its jumps are renamed too); empty it to take it off, if nothing jumps to it. Right-click the node for Split into Label Node."), FText::FromString(Name));
 	}
 	if (IsMissing())
 	{
@@ -166,7 +208,7 @@ int32 SBangoJumpTag::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGe
 	{
 		// Where it's drawn, render transforms included (a tag hung outside its node).
 		const FSlateRect Bounds = AllottedGeometry.GetRenderBoundingRect();
-		OnDrawn(FVector2f(Bounds.Right, (Bounds.Top + Bounds.Bottom) * 0.5f));
+		OnDrawn(FVector2f(bForInput ? Bounds.Left : Bounds.Right, (Bounds.Top + Bounds.Bottom) * 0.5f));
 	}
 	return SCompoundWidget::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
 }

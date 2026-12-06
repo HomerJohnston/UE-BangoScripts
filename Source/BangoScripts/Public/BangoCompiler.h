@@ -96,4 +96,10 @@ namespace Bango
 	 * read as one call of a command that takes its ID from a text key, with a keyed text there.
 	 */
 	BANGOSCRIPTS_API bool FindEntryCommandTextKey(const FString& CommandText, const IBangoCommandLookup& Commands, FString& OutKey, FString& OutError);
+
+	/**
+	 * Unique IDs (FBangoCommandSignature::UniqueId, spec section 7): the UID Arg writes, a whole number (`482913`, or
+	 * negated, `-7`). False for anything else.
+	 */
+	BANGOSCRIPTS_API bool GetUniqueIdLiteral(const FBangoExpr& Arg, int64& OutId);
 }

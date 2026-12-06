@@ -1896,6 +1896,11 @@ FBangoValue* FBangoInstance::FindPlaceToChange(const FBangoPlace& Place, TConstA
 
 bool FBangoInstance::PrepareCommandCall(const FBangoCommandSignature& Signature, FBangoCommandCall& Call, const FBangoExecContext& Context)
 {
+	if (Signature.bUniqueId && Call.Args.Num() > 0 && IsScalar(Call.Args[0], EBangoBaseType::Int))
+	{
+		Call.UniqueId = Call.Args[0].GetInt();
+		Call.bHasUniqueId = true;
+	}
 	// Its type parameters, from the target and arguments as they are now (an undeclared global passed for one is
 	// only checked here), and those arguments as the types they came out as.
 	if (Signature.TypeParams.Num() > 0)
@@ -3014,6 +3019,46 @@ const FBangoValue* FBangoInstance::FindOpenBlock(const FString& CommandName) con
 const FBangoValue* FBangoCommandCall::FindOpenBlock(const FString& CommandName) const
 {
 	return Instance ? Instance->FindOpenBlock(CommandName) : nullptr;
+}
+
+bool FBangoCommandCall::IsUniqueIdUsedUp() const
+{
+	return bHasUniqueId && Instance && Instance->IsUniqueIdUsedUp(UniqueId);
+}
+
+bool FBangoCommandCall::UseUpUniqueId()
+{
+	return bHasUniqueId && Instance && Instance->UseUpUniqueId(UniqueId);
+}
+
+FString FBangoInstance::GetUniqueIdKey(int64 Uid) const
+{
+	// The owner (the component holding the script, or the actor), as for used-up entries, then the UID: unique across
+	// the project among UniqueId commands' calls, which have a namespace of their own (not entry IDs').
+	return FString::Printf(TEXT("%s%s|%lld"), Bango::UsedUpUniqueIdPrefix, *Bango::EntityNameToText(Owner.GetKeeper()), (long long)Uid);
+}
+
+bool FBangoInstance::IsUniqueIdUsedUp(int64 Uid) const
+{
+	const FBangoValue* Value = LastGlobals ? LastGlobals->Find(GetUniqueIdKey(Uid)) : nullptr;
+	return Value && !Value->IsNil();
+}
+
+bool FBangoInstance::UseUpUniqueId(int64 Uid) const
+{
+	if (!LastGlobals)
+	{
+		return false;
+	}
+	const FString Key = GetUniqueIdKey(Uid);
+	LastGlobals->DeclarePersistentLocal(Key, FBangoType::Bool());
+	FBangoValue* Value = LastGlobals->FindMutable(Key);
+	if (!Value)
+	{
+		return false;
+	}
+	*Value = FBangoValue::MakeBool(true);
+	return true;
 }
 
 bool FBangoInstance::FinishCommand(EBangoCommandResult Result)

@@ -199,6 +199,8 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	FString EntryIdTextParam;
 	/** With bEntries: the flags its entries may have besides <once> and <fallback>, in order. See EntryFlag. */
 	TArray<FBangoEntryFlagInfo> EntryFlags;
+	/** The first parameter, an int, is a UID unique across the project, written as a number in each call. See UniqueId. */
+	bool bUniqueId = false;
 	/** What's wrong with how the signature was built (a type parameter that doesn't exist, ...): FBangoCommandTable::Add fails with it. */
 	FString BuildError;
 	/**
@@ -345,6 +347,14 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	 * have no `ID:`, and it isn't given an ID: its parameters are only its own. Anywhere else, it's an ordinary command.
 	 */
 	FBangoCommandSignature& EntryIdFromTextKey(const FString& ParamName);
+	/**
+	 * The command's first parameter, an int, is a **UID** (spec section 7, Unique IDs): each call writes it as a whole
+	 * number (`Once(482913)`), unique across the project among every UniqueId command's calls (the compiler checks the
+	 * file, saving checks the project, the graph editor gives a new node a random free one). What the command keeps for
+	 * it, it keeps per owner and UID: FBangoCommandCall::IsUniqueIdUsedUp and UseUpUniqueId. Not with Entries, or on an
+	 * entry's command.
+	 */
+	FBangoCommandSignature& UniqueId();
 	/**
 	 * With Entries: a flag its entries may have besides <once> and <fallback>, written `<FlagName>` (`<showOnce>`). The
 	 * plugin keeps it and tells the command (FBangoCommandCall::IsEntryFlagSet); what it means is the command's, which
@@ -605,6 +615,21 @@ struct FBangoCommandCall
 	 */
 	BANGOSCRIPTS_API const FBangoValue* FindOpenBlock(const FString& CommandName) const;
 
+	// ---- Unique IDs (FBangoCommandSignature::UniqueId) ----
+
+	/** For a UniqueId command: its UID, this call's first argument. Set by the VM; 0 for any other command. */
+	int64 UniqueId = 0;
+	/** Whether UniqueId is set: the command is a UniqueId one, called by the VM. */
+	bool bHasUniqueId = false;
+	/**
+	 * For a UniqueId command, in Start: whether this call's UID has been used up (UseUpUniqueId) for the script's owner,
+	 * in this game. Kept in the globals' persistent part, as used-up entries are: saved, kept between levels, cleared
+	 * by Reset Bango State. False for any other command.
+	 */
+	BANGOSCRIPTS_API bool IsUniqueIdUsedUp() const;
+	/** For a UniqueId command, in Start: uses this call's UID up for the script's owner. False if it can't (not one). */
+	BANGOSCRIPTS_API bool UseUpUniqueId();
+
 	/** Done with a return value: put it here. */
 	FBangoValue Result;
 	/** Failed: put the reason here. */
@@ -651,6 +676,8 @@ struct FBangoCommandCall
 		bRecheckEntries = false;
 		WatchEntriesRequest = -1;
 		BlockEntryNumber = -1;
+		UniqueId = 0;
+		bHasUniqueId = false;
 		Result = FBangoValue();
 		Error.Reset();
 	}

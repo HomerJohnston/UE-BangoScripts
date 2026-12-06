@@ -168,6 +168,13 @@ namespace Bango
 		const FString Flow = TEXT("Flow Control");
 		Menu.Add(Flow, EBangoGraphNodeKind::If, FString(), TEXT("branch condition else"))
 			.Description = TEXT("Runs Do if the condition is true, otherwise Else; then carries on from Then.");
+		if (const FBangoCommandSignature* OnceSignature = Context.Commands ? Context.Commands->FindCommand(TEXT("Once")) : nullptr; OnceSignature && OnceSignature->bUniqueId)
+		{
+			// An If on `Once()`: the editor gives it a random free UID as it's added (spec section 7, Unique IDs).
+			FBangoNodeMenuEntry& IfOnce = Menu.Add(Flow, EBangoGraphNodeKind::If, TEXT("Once()"), TEXT("once first time only one-time do once uid"));
+			IfOnce.Title = TEXT("If Once");
+			IfOnce.Description = TEXT("Runs Do the first time it's reached (for this actor), and Else every time after; then carries on from Then. It's Once(UID), with a new random UID: kept with the game's save.");
+		}
 		Menu.Add(Flow, EBangoGraphNodeKind::While, FString(), TEXT("loop"))
 			.Description = TEXT("Runs Do again and again while the condition is true; then carries on from Then.");
 		const FString Counter = MakeUniqueName(TEXT("_i"), Used);

@@ -38,6 +38,8 @@ namespace Bango
 	constexpr uint8 EntryHasTarget = 8;
 	/** The global-store key a used-up entry is kept under (FBangoGlobalStore::DeclarePersistentLocal): this, the owner, '|', the ID. */
 	inline const TCHAR* UsedUpEntryPrefix = TEXT("%entry ");
+	/** The global-store key a used-up UID is kept under (FBangoCommandCall::UseUpUniqueId): this, the owner, '|', the UID. */
+	inline const TCHAR* UsedUpUniqueIdPrefix = TEXT("%uid ");
 	/** In a used-up entry's value: it ran (counts for a <once> entry), the command used it up (FBangoCommandCall::UseUpEntry; counts for any). */
 	constexpr int64 UsedUpRan = 1;
 	constexpr int64 UsedUpByCommand = 2;

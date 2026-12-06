@@ -674,6 +674,72 @@ namespace BangoParserPrivate
 		 * writes `}`). Without one, the next statement must start on a new line, as any statement does.
 		 */
 		/**
+		 * Before a simple statement on Line is parsed: its `<once:UID>` tag (or a bare `<once>`, to say what's missing),
+		 * just before its `-> label` or ';', has its '<' and '>' made flag brackets, so the expression stops before it.
+		 */
+		void MarkOnceTag(int32 Line)
+		{
+			const int32 Semicolon = FindLineSemicolon(Pos);
+			if (!Tokens.IsValidIndex(Semicolon) || Tokens[Semicolon].Kind != EBangoTokenKind::Semicolon)
+			{
+				return;
+			}
+			int32 End = Semicolon; // the tag ends just before here
+			if (End - 2 > Pos && Tokens[End - 2].Kind == EBangoTokenKind::Arrow)
+			{
+				End -= 2;
+			}
+			if (End - 1 <= Pos || Tokens[End - 1].Kind != EBangoTokenKind::Greater)
+			{
+				return;
+			}
+			int32 At = End - 2;
+			if (At > Pos && Tokens[At].Kind == EBangoTokenKind::IntLiteral)
+			{
+				--At;
+				if (At > Pos && Tokens[At].Kind == EBangoTokenKind::Minus)
+				{
+					--At;
+				}
+				if (At <= Pos || Tokens[At].Kind != EBangoTokenKind::Colon)
+				{
+					return;
+				}
+				--At;
+			}
+			if (At - 1 >= Pos && Tokens[At].Kind == EBangoTokenKind::Identifier && Tokens[At].Text == TEXT("once")
+				&& Tokens[At - 1].Kind == EBangoTokenKind::Less && Tokens[At - 1].Loc.Line == Line)
+			{
+				Tokens[At - 1].Kind = EBangoTokenKind::EntryFlagOpen;
+				Tokens[End - 1].Kind = EBangoTokenKind::EntryFlagClose;
+			}
+		}
+
+		/** `<once:UID>` after a statement (MarkOnceTag found it): on a call only, with its UID. */
+		bool ParseOnceTag(FBangoStmt& Stmt)
+		{
+			const FBangoSourceLocation OpenLoc = Cur().Loc;
+			Advance(); // '<'
+			Advance(); // once
+			FBangoCallStmt* CallStmt = Stmt.As<FBangoCallStmt>();
+			if (!CallStmt)
+			{
+				return Fail(OpenLoc, TEXT("<once:...> goes on a call, like 'Talk(\"Hi.\") <once:482913>;'. For anything else, put it in an if (Once(482913))."));
+			}
+			if (!Match(EBangoTokenKind::Colon))
+			{
+				return Fail(OpenLoc, TEXT("<once> on a statement needs a UID, unique across the project: <once:482913>. In the graph, its node's once badge gives one; in the text editor, right-click > Insert New Once UID."));
+			}
+			const bool bNegative = Match(EBangoTokenKind::Minus);
+			CallStmt->OnceLoc = Cur().Loc;
+			CallStmt->OnceUid = bNegative ? -Cur().IntValue : Cur().IntValue;
+			CallStmt->bOnce = true;
+			Advance(); // the number (MarkOnceTag checked it)
+			Advance(); // '>'
+			return true;
+		}
+
+		/**
 		 * `-> label` after a statement (before its ';', or after a block's '}'): a Then jump, kept in PendingThenJump
 		 * for AddStatement. It means `goto label;` after the statement.
 		 */
@@ -1038,6 +1104,7 @@ namespace BangoParserPrivate
 				}
 				else
 				{
+					MarkOnceTag(First.Loc.Line);
 					Stmt = ParseSimpleStatement(TEXT("statement"));
 				}
 				break;
@@ -1048,9 +1115,25 @@ namespace BangoParserPrivate
 			}
 			Stmt->Loc = First.Loc;
 
+			// `Call(...) <once:UID>`: only the first time (spec section 8, once). The node's text ends before it.
+			int32 OnceTok = INDEX_NONE;
+			if (Check(EBangoTokenKind::EntryFlagOpen))
+			{
+				OnceTok = Pos;
+				if (!ParseOnceTag(*Stmt))
+				{
+					return nullptr;
+				}
+			}
+
 			if (Stmt->Kind == EBangoStmtKind::Call && Check(EBangoTokenKind::LBrace))
 			{
 				// `@john Speech(0, 1) { ... }`: a command with a block. Its line is the call, up to its ')'.
+				if (Stmt->As<FBangoCallStmt>()->bOnce)
+				{
+					Fail(Stmt->As<FBangoCallStmt>()->OnceLoc, TEXT("<once:...> goes on a call on one line, not on a command with a block. Put the block's command in an if (Once(482913)) instead."));
+					return nullptr;
+				}
 				TUniquePtr<FBangoBlockCallStmt> BlockCall = MakeUnique<FBangoBlockCallStmt>();
 				BlockCall->Loc = First.Loc;
 				BlockCall->Call = MoveTemp(Stmt->As<FBangoCallStmt>()->Call);
@@ -1085,8 +1168,8 @@ namespace BangoParserPrivate
 				return nullptr;
 			}
 
-			// The node's text ends before its '-> label'.
-			const int32 SemicolonTok = ArrowTok != INDEX_NONE ? ArrowTok : Pos - 1;
+			// The node's text ends before its '<once:...>' and '-> label'.
+			const int32 SemicolonTok = OnceTok != INDEX_NONE ? OnceTok : ArrowTok != INDEX_NONE ? ArrowTok : Pos - 1;
 			switch (Stmt->Kind)
 			{
 			case EBangoStmtKind::Break:

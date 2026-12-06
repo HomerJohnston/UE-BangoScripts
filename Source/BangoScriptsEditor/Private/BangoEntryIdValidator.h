@@ -5,6 +5,9 @@
 #include "BangoEntryIdValidator.generated.h"
 
 /**
+ * Also checks its UIDs (spec section 7, Unique IDs: Once(482913) and other UniqueId commands' calls), the same way,
+ * among UIDs only (Bango::CollectProjectUniqueIds).
+ *
  * Checks a Bango Script asset's entry IDs (spec section 7, Commands with entries), which are meant to be unique across
  * the project: an ID used twice in the script, or also used in another Bango Script asset, is an error naming where.
  * Other scripts are read as they are if loaded, else from their saved tag (Bango::CollectProjectEntryIds). Inline

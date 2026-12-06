@@ -682,6 +682,22 @@ static const FBangoRuntimeTestCase GBangoRuntimeTestCases[] =
 	{ TEXT("command returns the wrong type"), TEXT("int _x;\n_x = BadReturn();"), TEXT(""), TEXT("(2:6)"), TEXT("returned a string, but it should return an int") },
 	{ TEXT("error inside a function"), TEXT("function void F()\n{\n\tint _x;\n\tTalk(\"{0}\", _x);\n};\nF();"), TEXT(""), TEXT("(4:14) in F()"), TEXT("'_x' is nil") },
 	{ TEXT("Talk with a missing value"), TEXT("Talk(\"{1}\", 5);"), TEXT(""), TEXT("(1:1)"), TEXT("uses {1}, but only 1 value(s)") },
+
+	// ---- Once(UID): true the first time, per owner and UID, kept in the globals (spec section 7, Unique IDs) ----
+	{ TEXT("Once: true the first time only"),
+		TEXT("for (int _i = 0; _i < 3; _i++)\n{\n\tif (Once(482913))\n\t{\n\t\tTalk(\"first {0}\", _i);\n\t}\n\telse\n\t{\n\t\tTalk(\"again {0}\", _i);\n\t}\n}"),
+		TEXT("first 0|again 1|again 2"), nullptr, nullptr },
+	{ TEXT("Once: each UID on its own, in functions too"),
+		TEXT("function bool F()\n{\n\treturn Once(2);\n}\nTalk(\"{0} {1} {2} {3}\", Once(1), F(), Once(-3), F());"),
+		TEXT("true true true false"), nullptr, nullptr },
+	{ TEXT("Once: with no owner too"),
+		TEXT("for (int _i = 0; _i < 2; _i++)\n{\n\tTalk(\"{0} {1}\", Once(7), Once(8));\n}"), TEXT("true true|false false"), nullptr, nullptr, nullptr },
+	{ TEXT("<once:UID>: the call runs the first time only"),
+		TEXT("for (int _i = 0; _i < 3; _i++)\n{\n\tTalk(\"once {0}\", _i) <once:482913>;\n\tTalk(\"each {0}\", _i);\n}"),
+		TEXT("once 0|each 0|each 1|each 2"), nullptr, nullptr },
+	{ TEXT("<once:UID>: skipped, its Then jump still goes"),
+		TEXT("for (int _i = 0; _i < 2; _i++)\n{\n\tTalk(\"a\") <once:5> -> _b;\n\tTalk(\"never\");\n\tlabel _b;\n\tTalk(\"b\");\n}"),
+		TEXT("a|b|b"), nullptr, nullptr },
 };
 
 /** Checks one case; returns an empty string if it passed. */
@@ -1968,7 +1984,7 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 			{
 				// Many calls one after another, each with locals of its own.
 				FCallRun Run;
-				if (RunCalls(TEXT("global int out;\nint _sum = 0;\nfor (int _i = 0; _i < 50; _i++)\n{\n\t_sum = _sum + Twice(_i) - Once(_i);\n}\nout = _sum;\n\nfunction int Twice(int _n)\n{\n\tint _a = _n;\n\tint _b = _n;\n\treturn _a + _b;\n}\n\nfunction int Once(int _n)\n{\n\tstring _s = \"x\";\n\treturn _n;\n}"), Run))
+				if (RunCalls(TEXT("global int out;\nint _sum = 0;\nfor (int _i = 0; _i < 50; _i++)\n{\n\t_sum = _sum + Twice(_i) - Single(_i);\n}\nout = _sum;\n\nfunction int Twice(int _n)\n{\n\tint _a = _n;\n\tint _b = _n;\n\treturn _a + _b;\n}\n\nfunction int Single(int _n)\n{\n\tstring _s = \"x\";\n\treturn _n;\n}"), Run))
 				{
 					Expect(Run.Status == EBangoInstanceStatus::Finished && IntOf(Run.Globals, TEXT("out")) == 1225, TEXT("calls: many calls in a row"));
 				}

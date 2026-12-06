@@ -60,6 +60,8 @@ public:
 
 	/** Draws the path through Points as dashes Dash long with Gap between them (panel units), sharp at its corners. */
 	void DrawDashedPath(int32 LayerId, const TArray<FVector2f>& Points, float Dash, float Gap, float Thickness, const FLinearColor& Color);
+	/** An arrowhead (a solid chevron, Size across) halfway along Points, pointing the way the path goes. */
+	void DrawMidArrow(int32 LayerId, const TArray<FVector2f>& Points, float Size, float Thickness, const FLinearColor& Color);
 
 	/**
 	 * A faint dashed line from each enabled Go To node to each enabled Label node with its name, behind the nodes

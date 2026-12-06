@@ -13,7 +13,8 @@ bool FBangoGraphNode::operator==(const FBangoGraphNode& Other) const
 	return Kind == Other.Kind && NodeID == Other.NodeID && X == Other.X && Y == Other.Y
 		&& Text.Equals(Other.Text, ESearchCase::CaseSensitive) && Comment.Equals(Other.Comment, ESearchCase::CaseSensitive) && Next == Other.Next
 		&& Branches == Other.Branches && bDisabled == Other.bDisabled && CaseValues.Num() == Other.CaseValues.Num()
-		&& ThenGoto.Equals(Other.ThenGoto, ESearchCase::CaseSensitive)
+		&& ThenGoto.Equals(Other.ThenGoto, ESearchCase::CaseSensitive) && InLabel.Equals(Other.InLabel, ESearchCase::CaseSensitive)
+		&& bOnce == Other.bOnce && OnceUid == Other.OnceUid
 		&& bEntries == Other.bEntries && EntryDisabled == Other.EntryDisabled && bEntryDefault == Other.bEntryDefault
 		&& EntrySlots == Other.EntrySlots && EntryIds == Other.EntryIds && EntryFlags == Other.EntryFlags && EntryCustomFlags == Other.EntryCustomFlags
 		&& EntryGotos.Num() == Other.EntryGotos.Num() && [&]()
@@ -868,6 +869,7 @@ namespace BangoGraphPrivate
 			int32 First = INDEX_NONE;
 			int32 Previous = INDEX_NONE;
 			bool bChainEnded = false;
+			FString PendingBadge; // a label read as the next node's badge
 			bool bInBlockChain = true; // false once a section starts
 			for (int32 i = Start; i < Block.Num(); ++i)
 			{
@@ -884,6 +886,19 @@ namespace BangoGraphPrivate
 					bInBlockChain = false;
 				}
 				bChainEnded = false;
+				// A label without `//@` followed by a statement that becomes a node with an input: that node's badge.
+				if (Stmt.Kind == EBangoStmtKind::Label && !Stmt.bDisabled && !Stmt.Node.bHasMetadata && i + 1 < Block.Num()
+					&& !Stmt.As<FBangoLabelStmt>()->Name.IsEmpty())
+				{
+					const FBangoStmt& Next = *Block[i + 1];
+					const bool bHiddenDone = Next.Kind == EBangoStmtKind::Done && !Next.Node.bHasMetadata;
+					const FBangoGotoStmt* NextJump = Next.As<FBangoGotoStmt>();
+					if (!bHiddenDone && !(NextJump && NextJump->bThenJump) && Bango::CanHaveLabelBadge(NodeKindFor(Next.Kind)))
+					{
+						PendingBadge = Stmt.As<FBangoLabelStmt>()->Name;
+						continue;
+					}
+				}
 				// A Then jump (`statement -> label;`) goes on its statement's node, unless something other than a label
 				// follows it (it can't then be written back as one: it stays a Go To node).
 				if (const FBangoGotoStmt* Jump = Stmt.As<FBangoGotoStmt>(); Jump && Jump->bThenJump && Previous != INDEX_NONE
@@ -894,6 +909,11 @@ namespace BangoGraphPrivate
 					continue;
 				}
 				const int32 Node = BuildNode(Graph, Stmt, Targets);
+				if (!PendingBadge.IsEmpty())
+				{
+					GraphAt(Graph).Nodes[Node].InLabel = MoveTemp(PendingBadge);
+					PendingBadge.Reset();
+				}
 				if (Previous == INDEX_NONE && !bInBlockChain)
 				{
 					FBangoGraphDocument::FSectionHome& Home = Doc.SectionHomes.AddDefaulted_GetRef();
@@ -944,6 +964,11 @@ namespace BangoGraphPrivate
 					Node.Text = Bango::MakeGlobalNodeText(Node.Text);
 				}
 				Node.bDisabled = Stmt.bDisabled;
+				if (const FBangoCallStmt* OnceCall = Stmt.As<FBangoCallStmt>(); OnceCall && OnceCall->bOnce)
+				{
+					Node.bOnce = true;
+					Node.OnceUid = OnceCall->OnceUid;
+				}
 				if (Stmt.Node.bHasMetadata)
 				{
 					Node.NodeID = Stmt.Node.NodeID;
@@ -1451,4 +1476,30 @@ namespace Bango
 		}
 		return true;
 	}
+}
+
+FString Bango::GetNodeLabel(const FBangoGraphNode& Node)
+{
+	return (Node.Kind == EBangoGraphNodeKind::Label ? Node.Text : Node.InLabel).TrimStartAndEnd();
+}
+
+bool Bango::CanHaveLabelBadge(EBangoGraphNodeKind Kind)
+{
+	return Kind != EBangoGraphNodeKind::Entry && Kind != EBangoGraphNodeKind::Label && Kind != EBangoGraphNodeKind::Reroute;
+}
+
+bool Bango::IsAutoLabelName(const FString& Name)
+{
+	if (Name.Len() < 2 || Name[0] != TEXT('_'))
+	{
+		return false;
+	}
+	for (int32 i = 1; i < Name.Len(); ++i)
+	{
+		if (Name[i] < TEXT('0') || Name[i] > TEXT('9'))
+		{
+			return false;
+		}
+	}
+	return true;
 }

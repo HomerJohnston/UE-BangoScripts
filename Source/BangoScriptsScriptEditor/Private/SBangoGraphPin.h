@@ -41,7 +41,10 @@ private:
 
 	/** Its node, if this is an unwired Then pin that can carry a jump (it shows the jump tag); else null. */
 	class UBangoEdGraphNode* GetJumpTagNode() const;
+	/** The jump tag beside a free Then pin, or (on an input) its node's label badge. */
 	TSharedRef<SWidget> MakeJumpTag();
+	/** Its node, if this is the input of a node with a label badge; else null. */
+	class UBangoEdGraphNode* GetBadgeNode() const;
 	EVisibility GetJumpTagVisibility() const;
 	FVector2D GetJumpTagPosition() const;
 	FVector2D GetJumpTagSlotSize() const;

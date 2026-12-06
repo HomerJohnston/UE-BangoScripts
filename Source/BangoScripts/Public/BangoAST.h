@@ -389,6 +389,13 @@ struct FBangoCallStmt : FBangoStmt
 	FBangoCallStmt() : FBangoStmt(StaticKind) {}
 
 	FBangoExprPtr Call;
+	/**
+	 * `<once:UID>` after the call (spec section 8, once): it runs only the first time it's reached, per owner, as
+	 * `if (Once(UID))` around it would. OnceLoc is where the tag's UID is.
+	 */
+	bool bOnce = false;
+	int64 OnceUid = 0;
+	FBangoSourceLocation OnceLoc;
 };
 
 /** `if (c) {...} else {...};`  An `else if` is an Else block holding a single If. */

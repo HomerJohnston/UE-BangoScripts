@@ -9,9 +9,9 @@ class UWorld;
 
 /**
  * The level's start script (spec section 15, Level start scripts): kept on the main level's World Settings as Asset
- * User Data, and run by UBangoScriptSubsystem when the world begins play, before any actor's BeginPlay, so before
- * anything else can start a script. It must finish straight away (it can't wait; it can spawn blocks that do), and
- * has no `self`. The editor's Bango toolbar menu opens, chooses and removes it.
+ * User Data, and started by UBangoScriptSubsystem when the world begins play, before any actor's BeginPlay. It's
+ * always the first script to start in its world (if something starts one sooner, it starts just before that). It can
+ * wait, as any script can, and has no `self`. The editor's Bango toolbar menu opens, chooses and removes it.
  */
 UCLASS(meta = (DisplayName = "Bango Level Start Script"))
 class BANGOSCRIPTS_API UBangoLevelStartScript : public UAssetUserData

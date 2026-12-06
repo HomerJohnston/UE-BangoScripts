@@ -74,8 +74,6 @@ void FBangoEditorStyle::Initialize()
 	const FVector2D DiamondSize(SBangoGraphPin::PinSize + 2.0f, SBangoGraphPin::PinSize + 2.0f);
 	StyleSet->Set("Bango.Knot.Diamond.Connected", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/KnotDiamondConnected"), TEXT(".svg")), DiamondSize));
 	StyleSet->Set("Bango.Knot.Diamond.Disconnected", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/KnotDiamondDisconnected"), TEXT(".svg")), DiamondSize));
-	// A Then output's label: a dot, and an arrow pointing away from it (Resources/Icons/PinThen.svg, 14 by 8).
-	StyleSet->Set("Bango.Pin.Then", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/PinThen"), TEXT(".svg")), FVector2D(14.0f, 8.0f)));
 	// A Go To node's button that shows its label: an arrow into a ring (Resources/Icons/GotoLabel.svg, 12 by 12).
 	StyleSet->Set("Bango.GotoLabel", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/GotoLabel"), TEXT(".svg")), FVector2D(12.0f, 12.0f)));
 	// An entry's flags' icons (the toggles in its row), drawn 12 high: <once> (a play triangle and a 1), <fallback> (an
@@ -200,11 +198,6 @@ const FSlateBrush* FBangoEditorStyle::GetEntryFlagIcon(uint8 Flag)
 	case Bango::GraphEntryFallback: return StyleSet->GetBrush("Bango.Flag.Fallback");
 	default:                        return nullptr;
 	}
-}
-
-const FSlateBrush* FBangoEditorStyle::GetThenIcon()
-{
-	return StyleSet.IsValid() ? StyleSet->GetBrush("Bango.Pin.Then") : nullptr;
 }
 
 const FSlateBrush* FBangoEditorStyle::GetDiamondKnotBrush(bool bConnected)

@@ -24,6 +24,9 @@
 #include "Widgets/SNullWidget.h"
 #include "Widgets/Text/STextBlock.h"
 #include "BangoSyntaxMarshaller.h"
+#include "BangoEdGraphNode.h"
+#include "BangoGraphEdit.h"
+#include "Framework/MultiBox/MultiBoxBuilder.h"
 #include "BangoScriptReferences.h"
 #include "BangoEditorSettings.h"
 #include "Bango.h"
@@ -97,6 +100,7 @@ void SBangoTextEditor::Construct(const FArguments& InArgs)
 	{
 		bMetadataShown = false;
 	}
+	CallerContextMenu = InArgs._ContextMenuExtender;
 	const TAttribute<bool> CallerReadOnly = InArgs._IsReadOnly;
 	const TAttribute<bool> ReadOnly = bInlineScriptEditor
 		? TAttribute<bool>::CreateLambda([this, CallerReadOnly]() { return CallerReadOnly.Get(false) || bGutterHasMetadata; })
@@ -139,7 +143,7 @@ void SBangoTextEditor::Construct(const FArguments& InArgs)
 								.TextStyle(&SyntaxStyle->GetDefaultStyle()) // the text the marshaller doesn't colour, like an empty line, and the cursor's height
 								.AutoWrapText(false)
 								.IsReadOnly(ReadOnly)
-								.ContextMenuExtender(InArgs._ContextMenuExtender)
+								.ContextMenuExtender(this, &SBangoTextEditor::ExtendContextMenu)
 								.HScrollBar(HScrollBar)
 								.VScrollBar(VScrollBar)
 								.OnTextChanged(this, &SBangoTextEditor::HandleTextChanged)
@@ -163,6 +167,7 @@ void SBangoTextEditor::Construct(const FArguments& InArgs)
 					.AutoWidth()
 					[
 						SAssignNew(DividerButton, SButton)
+						.Cursor(EMouseCursor::Default)
 						.ButtonStyle(FAppStyle::Get(), "InvisibleButton")
 						.ContentPadding(0.0f)
 						.Visibility_Lambda([this]() { return bGutterHasMetadata && !bInlineScriptEditor ? EVisibility::Visible : EVisibility::Collapsed; })
@@ -247,6 +252,7 @@ void SBangoTextEditor::Construct(const FArguments& InArgs)
 							.Padding(0, 7, 3, 0)
 							[
 								SNew(SCheckBox)
+								.Cursor(EMouseCursor::Default)
 								.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
 								.IsChecked_Lambda([this]() { return bGraphSync ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
 								.OnCheckStateChanged_Lambda([this](ECheckBoxState NewState) { SetGraphSyncEnabled(NewState == ECheckBoxState::Checked); })
@@ -1761,4 +1767,33 @@ TSharedRef<ITableRow> SBangoTextEditor::MakeCompletionRow(TSharedPtr<FBangoCompl
 				.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 			]
 		];
+}
+
+void SBangoTextEditor::ExtendContextMenu(FMenuBuilder& MenuBuilder)
+{
+	CallerContextMenu.ExecuteIfBound(MenuBuilder);
+	MenuBuilder.BeginSection(TEXT("BangoUniqueIds"), NSLOCTEXT("BangoTextEditor", "UniqueIdsSection", "Bango"));
+	MenuBuilder.AddMenuEntry(
+		NSLOCTEXT("BangoTextEditor", "InsertNewUid", "Insert New Once UID"),
+		NSLOCTEXT("BangoTextEditor", "InsertNewUidTooltip", "Types a random 6-digit UID at the cursor that no Once (or other command that takes a UID) in the project or this text uses yet, for Once(...). UIDs are unique across the project."),
+		FSlateIcon(),
+		FUIAction(
+			FExecuteAction::CreateSP(this, &SBangoTextEditor::InsertNewUniqueId),
+			FCanExecuteAction::CreateLambda([this]() { return TextBox.IsValid() && !TextBox->IsTextReadOnly(); })));
+	MenuBuilder.EndSection();
+}
+
+void SBangoTextEditor::InsertNewUniqueId()
+{
+	if (!TextBox.IsValid() || TextBox->IsTextReadOnly())
+	{
+		return;
+	}
+	// Free in the project (as saved, or as loaded) and in this text as it is now.
+	const IBangoCommandLookup& Commands = FBangoModule::Get().GetCommands();
+	TArray<int64> InText;
+	Bango::FindUniqueIds(TextBox->GetText().ToString(), Commands, InText);
+	TSet<int64> Taken(InText);
+	const int64 Uid = UBangoEdGraphNode::MakeRandomUniqueId(nullptr, Commands, Taken);
+	TextBox->InsertTextAtCursor(FString::Printf(TEXT("%06lld"), (long long)Uid));
 }

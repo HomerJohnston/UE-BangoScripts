@@ -259,6 +259,7 @@ public:
 					}))
 					[
 						SAssignNew(EditButton, SButton)
+						.Cursor(EMouseCursor::Default)
 						.ButtonStyle(FAppStyle::Get(), "HoverHintOnly")
 						.RenderOpacity(EditButtonOpacity)
 						.HAlign(HAlign_Center)

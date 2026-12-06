@@ -287,4 +287,19 @@ namespace Bango
 	 * finding IDs used across the project (the next free one, and repeats).
 	 */
 	BANGOSCRIPTS_API void FindEntryIds(const FString& Text, TArray<int32>& OutIds, TArray<int32>* OutLines = nullptr);
+
+	/**
+	 * The UIDs written in a script's text (spec section 7, Unique IDs): each call of a UniqueId command in Commands
+	 * whose first argument is a number (`Once(482913)`, `Once(-7)`), disabled or in a disconnected chain too, with its
+	 * line (from 1), in order. Read from the text alone (strings and `//` comments skipped), as FindEntryIds.
+	 */
+	BANGOSCRIPTS_API void FindUniqueIds(const FString& Text, const IBangoCommandLookup& Commands, TArray<int64>& OutIds, TArray<int32>* OutLines = nullptr);
+	/**
+	 * Gives UniqueId commands' calls in Text a UID from MakeId (written with at least 6 digits): those with none yet
+	 * (`Once()`), or, with bReplaceAll, every one (a pasted copy's). True if anything changed. As FindUniqueIds, from the
+	 * text alone.
+	 */
+	BANGOSCRIPTS_API bool FillUniqueIds(FString& Text, const IBangoCommandLookup& Commands, bool bReplaceAll, const TFunction<int64()>& MakeId);
+	/** The names of Commands' UniqueId commands (FBangoCommandSignature::UniqueId). */
+	BANGOSCRIPTS_API void GetUniqueIdCommandNames(const IBangoCommandLookup& Commands, TArray<FString>& OutNames);
 }

@@ -1489,7 +1489,7 @@ namespace Bango
 				continue;
 			}
 			// (A Then jump stays on a node: a row's statement has no Then of its own.)
-			if ((Statement.Kind != EBangoGraphNodeKind::Call && Statement.Kind != EBangoGraphNodeKind::BlockCall) || Statement.bEntries || !Statement.ThenGoto.IsEmpty())
+			if ((Statement.Kind != EBangoGraphNodeKind::Call && Statement.Kind != EBangoGraphNodeKind::BlockCall) || Statement.bEntries || !Statement.ThenGoto.IsEmpty() || !Statement.InLabel.IsEmpty() || Statement.bOnce)
 			{
 				return false;
 			}
@@ -1769,6 +1769,249 @@ FBangoEntryHold FBangoEntryHold::FromSignature(const FBangoCommandSignature& Sig
 	Hold.bMany = false; // an entry is one command
 	Hold.bDefaultHoldsAnything = false;
 	return Hold;
+}
+
+void Bango::GetUniqueIdCommandNames(const IBangoCommandLookup& Commands, TArray<FString>& OutNames)
+{
+	OutNames.Reset();
+	TArray<FString> All;
+	Commands.GetCommandNames(All);
+	for (const FString& Name : All)
+	{
+		const FBangoCommandSignature* Signature = Commands.FindCommand(Name);
+		if (Signature && Signature->bUniqueId)
+		{
+			OutNames.Add(Name);
+		}
+	}
+}
+
+namespace BangoGraphEditPrivate
+{
+	/** A UniqueId command's call found in text (ScanUniqueIdCalls): its argument's span, [Start, End), and what's there. */
+	struct FUniqueIdCallMatch
+	{
+		int32 Start = 0;
+		int32 End = 0;
+		/** Nothing in the parentheses: `Once()`. */
+		bool bEmpty = false;
+		int64 Value = 0;
+		int32 Line = 1;
+	};
+
+	/**
+	 * Each call of one of Names in Text with a number for its first argument (`Once(482913)`, `Once(-7)`), or nothing
+	 * at all (`Once()`), in order. Strings and `//` comments are skipped, but not `//~` lines or block comments (disabled
+	 * code); the text isn't parsed.
+	 */
+	void ScanUniqueIdCalls(const FString& Text, const TArray<FString>& Names, const TFunction<void(const FUniqueIdCallMatch&)>& OnCall)
+	{
+		const auto IsDigit = [](TCHAR C) { return C >= TEXT('0') && C <= TEXT('9'); };
+		const auto IsNameChar = [&IsDigit](TCHAR C) { return C == TEXT('_') || (C >= TEXT('a') && C <= TEXT('z')) || (C >= TEXT('A') && C <= TEXT('Z')) || IsDigit(C); };
+		const auto IsSpace = [](TCHAR C) { return C == TEXT(' ') || C == TEXT('\t') || C == TEXT('\r') || C == TEXT('\n'); };
+		const int32 Len = Text.Len();
+		int32 Line = 1;
+		int32 At = 0;
+		while (At < Len)
+		{
+			const TCHAR C = Text[At];
+			if (C == TEXT('\n'))
+			{
+				++Line;
+				++At;
+				continue;
+			}
+			if (C == TEXT('"'))
+			{
+				// A string: skipped (a line break ends it, as the lexer's error would).
+				++At;
+				while (At < Len && Text[At] != TEXT('"') && Text[At] != TEXT('\n'))
+				{
+					At += Text[At] == TEXT('\\') && At + 1 < Len && Text[At + 1] != TEXT('\n') ? 2 : 1;
+				}
+				if (At < Len && Text[At] == TEXT('"'))
+				{
+					++At;
+				}
+				continue;
+			}
+			if (C == TEXT('/') && At + 1 < Len && Text[At + 1] == TEXT('/'))
+			{
+				if (At + 2 < Len && Text[At + 2] == TEXT('~'))
+				{
+					At += 3; // a disconnected chain's line: code
+					continue;
+				}
+				while (At < Len && Text[At] != TEXT('\n'))
+				{
+					++At; // a comment, or node metadata
+				}
+				continue;
+			}
+			if (C == TEXT('<'))
+			{
+				// A statement's `<once:UID>` (spec section 8, once): a UID as Once(UID)'s is.
+				int32 Pos = At + 1;
+				const auto SkipBlanks = [&]() { while (Pos < Len && (Text[Pos] == TEXT(' ') || Text[Pos] == TEXT('\t'))) { ++Pos; } };
+				SkipBlanks();
+				if (Pos + 4 <= Len && Text.Mid(Pos, 4) == TEXT("once") && (Pos + 4 == Len || !IsNameChar(Text[Pos + 4])))
+				{
+					Pos += 4;
+					SkipBlanks();
+					if (Pos < Len && Text[Pos] == TEXT(':'))
+					{
+						++Pos;
+						SkipBlanks();
+						FUniqueIdCallMatch Match;
+						Match.Line = Line;
+						Match.Start = Pos;
+						const bool bNegative = Pos < Len && Text[Pos] == TEXT('-');
+						if (bNegative)
+						{
+							++Pos;
+						}
+						const int32 DigitsStart = Pos;
+						int64 Value = 0;
+						while (Pos < Len && IsDigit(Text[Pos]) && Value <= MAX_int64 / 10 - 1)
+						{
+							Value = Value * 10 + (Text[Pos] - TEXT('0'));
+							++Pos;
+						}
+						Match.End = Pos;
+						Match.Value = bNegative ? -Value : Value;
+						SkipBlanks();
+						if (Pos > DigitsStart && Pos < Len && Text[Pos] == TEXT('>'))
+						{
+							OnCall(Match);
+							At = Pos + 1;
+							continue;
+						}
+					}
+				}
+				++At;
+				continue;
+			}
+			if (!IsNameChar(C))
+			{
+				++At;
+				continue;
+			}
+			const int32 NameStart = At;
+			while (At < Len && IsNameChar(Text[At]))
+			{
+				++At;
+			}
+			if (IsDigit(C) || !Names.Contains(Text.Mid(NameStart, At - NameStart)))
+			{
+				continue;
+			}
+			// `Name ( [-] digits )`, `Name ( [-] digits , ...`, or `Name ( )`
+			int32 Pos = At;
+			int32 PosLine = Line;
+			const auto SkipSpace = [&]()
+			{
+				while (Pos < Len && IsSpace(Text[Pos]))
+				{
+					PosLine += Text[Pos] == TEXT('\n') ? 1 : 0;
+					++Pos;
+				}
+			};
+			SkipSpace();
+			if (Pos >= Len || Text[Pos] != TEXT('('))
+			{
+				continue;
+			}
+			++Pos;
+			const int32 Inside = Pos;
+			SkipSpace();
+			FUniqueIdCallMatch Match;
+			Match.Line = PosLine;
+			if (Pos < Len && Text[Pos] == TEXT(')'))
+			{
+				Match.Start = Inside;
+				Match.End = Pos;
+				Match.bEmpty = true;
+				OnCall(Match);
+				continue;
+			}
+			Match.Start = Pos;
+			const bool bNegative = Pos < Len && Text[Pos] == TEXT('-');
+			if (bNegative)
+			{
+				++Pos;
+				SkipSpace();
+			}
+			const int32 DigitsStart = Pos;
+			int64 Value = 0;
+			while (Pos < Len && IsDigit(Text[Pos]) && Value <= MAX_int64 / 10 - 1)
+			{
+				Value = Value * 10 + (Text[Pos] - TEXT('0'));
+				++Pos;
+			}
+			if (Pos == DigitsStart || (Pos < Len && IsNameChar(Text[Pos])))
+			{
+				continue;
+			}
+			Match.End = Pos;
+			Match.Value = bNegative ? -Value : Value;
+			SkipSpace();
+			if (Pos < Len && (Text[Pos] == TEXT(')') || Text[Pos] == TEXT(',')))
+			{
+				OnCall(Match);
+			}
+		}
+	}
+}
+
+void Bango::FindUniqueIds(const FString& Text, const IBangoCommandLookup& Commands, TArray<int64>& OutIds, TArray<int32>* OutLines)
+{
+	OutIds.Reset();
+	if (OutLines)
+	{
+		OutLines->Reset();
+	}
+	TArray<FString> Names;
+	GetUniqueIdCommandNames(Commands, Names);
+	if (Names.Num() == 0)
+	{
+		return;
+	}
+	BangoGraphEditPrivate::ScanUniqueIdCalls(Text, Names, [&OutIds, OutLines](const BangoGraphEditPrivate::FUniqueIdCallMatch& Match)
+	{
+		if (!Match.bEmpty)
+		{
+			OutIds.Add(Match.Value);
+			if (OutLines)
+			{
+				OutLines->Add(Match.Line);
+			}
+		}
+	});
+}
+
+bool Bango::FillUniqueIds(FString& Text, const IBangoCommandLookup& Commands, bool bReplaceAll, const TFunction<int64()>& MakeId)
+{
+	TArray<FString> Names;
+	GetUniqueIdCommandNames(Commands, Names);
+	if (Names.Num() == 0)
+	{
+		return false;
+	}
+	TArray<BangoGraphEditPrivate::FUniqueIdCallMatch> Matches;
+	BangoGraphEditPrivate::ScanUniqueIdCalls(Text, Names, [&Matches, bReplaceAll](const BangoGraphEditPrivate::FUniqueIdCallMatch& Match)
+	{
+		if (Match.bEmpty || bReplaceAll)
+		{
+			Matches.Add(Match);
+		}
+	});
+	// From the end, so the spans before stay where they are.
+	for (int32 Index = Matches.Num() - 1; Index >= 0; --Index)
+	{
+		const BangoGraphEditPrivate::FUniqueIdCallMatch& Match = Matches[Index];
+		Text = Text.Left(Match.Start) + FString::Printf(TEXT("%06lld"), (long long)MakeId()) + Text.Mid(Match.End);
+	}
+	return Matches.Num() > 0;
 }
 
 void Bango::FindEntryIds(const FString& Text, TArray<int32>& OutIds, TArray<int32>* OutLines)

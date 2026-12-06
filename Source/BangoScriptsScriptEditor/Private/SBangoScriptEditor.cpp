@@ -139,6 +139,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 
 	EmptyMessage = InArgs._EmptyMessage;
 	GConfig->GetBool(TEXT("BangoScriptEditor"), TEXT("GraphShown"), bGraphShown, GEditorPerProjectIni);
+	GConfig->GetBool(TEXT("BangoScriptEditor"), TEXT("LabelsAlphabetical"), bLabelsAlphabetical, GEditorPerProjectIni);
 
 	ChildSlot
 	[
@@ -333,6 +334,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 								]
 								],
 								SNew(SButton)
+								.Cursor(EMouseCursor::Default)
 								.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 								.ContentPadding(FMargin(4.0f, 0.0f))
 								.ToolTipText_Lambda([this]()
@@ -380,6 +382,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 									})
 								],
 								SNew(SButton)
+								.Cursor(EMouseCursor::Default)
 								.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 								.ContentPadding(FMargin(4.0f, 0.0f))
 								.ToolTipText(LOCTEXT("GlobalsHeadingAddTooltip", "Declare a global: a variable shared by every script, which keeps its value between levels. It starts as nil until something sets it."))
@@ -421,6 +424,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 									]
 								],
 								SNew(SButton)
+								.Cursor(EMouseCursor::Default)
 								.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 								.ContentPadding(FMargin(4.0f, 0.0f))
 								.ToolTipText(LOCTEXT("ScriptVarsHeadingAddTooltip", "Add a script variable to the script, with the value it starts with. (For a local, which can be given its value anywhere, add a Local node.) While a function is shown, its own are added in its panel."))
@@ -480,6 +484,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 									})
 								],
 								SNew(SButton)
+								.Cursor(EMouseCursor::Default)
 								.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 								.ContentPadding(FMargin(4.0f, 0.0f))
 								.ToolTipText(LOCTEXT("AddFunctionTooltip", "Add a function to this script."))
@@ -496,6 +501,46 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 						.Padding(0.0f, 0.0f, 0.0f, 2.0f)
 						[
 							MakeFoldout(LOCTEXT("LabelsHeading", "LABELS"), &bLabelsExpanded,
+								SNew(SVerticalBox)
+								// The controls row: how the labels are sorted.
+								+ SVerticalBox::Slot()
+								.AutoHeight()
+								.Padding(6.0f, 4.0f, 6.0f, 2.0f)
+								[
+									SNew(SHorizontalBox)
+									+ SHorizontalBox::Slot()
+									.AutoWidth()
+									.VAlign(VAlign_Center)
+									.Padding(0.0f, 0.0f, 6.0f, 0.0f)
+									[
+										SNew(STextBlock)
+										.Text(LOCTEXT("LabelsSortBy", "Sort"))
+										.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+									]
+									+ SHorizontalBox::Slot()
+									.AutoWidth()
+									.VAlign(VAlign_Center)
+									[
+										SNew(SSegmentedControl<bool>)
+										.Cursor(EMouseCursor::Default)
+										.Value_Lambda([this]() { return bLabelsAlphabetical; })
+										.OnValueChanged_Lambda([this](bool bAlphabetical)
+										{
+											bLabelsAlphabetical = bAlphabetical;
+											GConfig->SetBool(TEXT("BangoScriptEditor"), TEXT("LabelsAlphabetical"), bAlphabetical, GEditorPerProjectIni);
+											UpdateVariablesNow();
+										})
+										+ SSegmentedControl<bool>::Slot(false)
+										.Text(LOCTEXT("LabelsSortAppearance", "As in Script"))
+										.ToolTip(LOCTEXT("LabelsSortAppearanceTooltip", "In the order the labels come in the script's text (names only jumped to, with no label, after them)."))
+										+ SSegmentedControl<bool>::Slot(true)
+										.Text(LOCTEXT("LabelsSortAlphabetical", "A to Z"))
+										.ToolTip(LOCTEXT("LabelsSortAlphabeticalTooltip", "By name, ignoring case."))
+									]
+								]
+								+ SVerticalBox::Slot()
+								.AutoHeight()
+								[
 								SNew(SBox)
 								.HeightOverride_Lambda([this]() { return VariableListHeight(LabelItems.Num()); })
 								[
@@ -514,6 +559,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 											Name->EnterEditingMode(); // double-click renames
 										}
 									})
+								]
 								])
 						]
 
@@ -536,6 +582,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 									.OnGenerateRow(this, &SBangoScriptEditor::OnGenerateDefineRow)
 								],
 								SNew(SButton)
+								.Cursor(EMouseCursor::Default)
 								.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 								.ContentPadding(FMargin(4.0f, 0.0f))
 								.ToolTipText(LOCTEXT("EditDefinesTooltip", "Defines are named values every script can use, and none can change, like SELECT_RANDOM. They're the project's: edit them in Project Settings > Plugins > Bango > Defines."))
@@ -640,6 +687,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 								.Padding(8.0f, 0.0f, 4.0f, 0.0f)
 								[
 									SNew(SButton)
+									.Cursor(EMouseCursor::Default)
 									.Text(LOCTEXT("ReloadFromDisk", "Reload"))
 									.ToolTipText(LOCTEXT("ReloadFromDiskTooltip", "Read the changed file, throwing away your unsaved changes here."))
 									.OnClicked_Lambda([this]()
@@ -652,6 +700,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 								.AutoWidth()
 								[
 									SNew(SButton)
+									.Cursor(EMouseCursor::Default)
 									.Text(LOCTEXT("KeepMine", "Keep Mine"))
 									.ToolTipText(LOCTEXT("KeepMineTooltip", "Keep your changes. Saving will then overwrite the changed file."))
 									.OnClicked_Lambda([this]()
@@ -712,6 +761,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 										.Padding(0.0f, 0.0f, 4.0f, 0.0f)
 										[
 											SNew(SButton)
+											.Cursor(EMouseCursor::Default)
 											.Text(LOCTEXT("GraphLockedApply", "Apply (Ctrl+Enter)"))
 											.OnClicked_Lambda([this]()
 											{
@@ -723,6 +773,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 										.AutoWidth()
 										[
 											SNew(SButton)
+											.Cursor(EMouseCursor::Default)
 											.Text(LOCTEXT("GraphLockedRevert", "Revert"))
 											.OnClicked_Lambda([this]()
 											{
@@ -990,6 +1041,7 @@ TSharedRef<ITableRow> SBangoScriptEditor::OnGenerateFunctionRow(TSharedPtr<FGrap
 			.VAlign(VAlign_Center)
 			[
 				SNew(SButton)
+				.Cursor(EMouseCursor::Default)
 				.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 				.ContentPadding(FMargin(3.0f, 0.0f))
 				.ToolTipText(LOCTEXT("DeleteFunctionTooltip", "Delete this function (asks first)."))
@@ -1109,7 +1161,7 @@ void SBangoScriptEditor::RenameFunction(TSharedPtr<FGraphEntry> Item, const FStr
 
 // ---- LABELS ----
 
-void SBangoScriptEditor::UpdateLabelItems()
+void SBangoScriptEditor::UpdateLabelItems(const FBangoGraphDocument* Document)
 {
 	// Each name once, in the order they're first met: label nodes, then names only jumped to (missing labels).
 	TArray<TSharedPtr<FLabelEntry>> Items;
@@ -1139,7 +1191,7 @@ void SBangoScriptEditor::UpdateLabelItems()
 			}
 			if (Pass == 0)
 			{
-				const FString Name = BangoNode->GetKind() == EBangoGraphNodeKind::Label ? BangoNode->Text.TrimStartAndEnd() : FString();
+				const FString Name = BangoNode->GetLabelName(); // a Label node, or a node's badge
 				if (!Name.IsEmpty())
 				{
 					++Find(Name)->Labels;
@@ -1165,7 +1217,65 @@ void SBangoScriptEditor::UpdateLabelItems()
 			}
 		}
 	}
-	FString Shape = FString::Printf(TEXT("%d|"), ShownGraph);
+	if (bLabelsAlphabetical)
+	{
+		Items.StableSort([](const TSharedPtr<FLabelEntry>& A, const TSharedPtr<FLabelEntry>& B)
+		{
+			const int32 Order = A->Name.Compare(B->Name, ESearchCase::IgnoreCase);
+			return Order != 0 ? Order < 0 : A->Name.Compare(B->Name, ESearchCase::CaseSensitive) < 0;
+		});
+	}
+	else if (FString Text, Error; Document && Bango::WriteGraphText(*Document, Text, Error))
+	{
+		// As in the script's text: the shown graph's `label Name;` lines, in order. The main graph's come first, then
+		// each function's (a line starting `function ` at the left edge starts the next one).
+		TArray<FString> Lines;
+		Text.ParseIntoArrayLines(Lines, /*bCullEmpty*/ false);
+		TArray<FString> Order;
+		int32 TextGraph = 0;
+		for (const FString& Line : Lines)
+		{
+			if (Line.StartsWith(TEXT("function "), ESearchCase::CaseSensitive))
+			{
+				++TextGraph;
+				continue;
+			}
+			if (TextGraph != ShownGraph)
+			{
+				continue;
+			}
+			FString Code = Line.TrimStart();
+			Code.RemoveFromStart(TEXT("/*"));
+			Code.TrimStartInline();
+			if (!Code.StartsWith(TEXT("label"), ESearchCase::CaseSensitive) || Code.Len() < 6 || !FChar::IsWhitespace(Code[5]))
+			{
+				continue;
+			}
+			int32 End = 5;
+			while (End < Code.Len() && FChar::IsWhitespace(Code[End]))
+			{
+				++End;
+			}
+			const int32 Start = End;
+			while (End < Code.Len() && (FChar::IsAlnum(Code[End]) || Code[End] == TEXT('_')))
+			{
+				++End;
+			}
+			const FString Name = Code.Mid(Start, End - Start);
+			if (!Name.IsEmpty() && !Order.Contains(Name))
+			{
+				Order.Add(Name);
+			}
+		}
+		// Names in the text in its order; the rest (only jumped to) after them, as they were.
+		Items.StableSort([&Order](const TSharedPtr<FLabelEntry>& A, const TSharedPtr<FLabelEntry>& B)
+		{
+			const int32 AtA = Order.IndexOfByKey(A->Name);
+			const int32 AtB = Order.IndexOfByKey(B->Name);
+			return (AtA == INDEX_NONE ? MAX_int32 : AtA) < (AtB == INDEX_NONE ? MAX_int32 : AtB);
+		});
+	}
+	FString Shape = FString::Printf(TEXT("%d %d|"), ShownGraph, bLabelsAlphabetical ? 1 : 0);
 	for (const TSharedPtr<FLabelEntry>& Item : Items)
 	{
 		Shape += FString::Printf(TEXT("%s %d %d|"), *Item->Name, Item->Labels, Item->Jumps);
@@ -1290,7 +1400,7 @@ void SBangoScriptEditor::OnLabelClicked(TSharedPtr<FLabelEntry> Item)
 	for (UEdGraphNode* Each : EdGraphs[ShownGraph]->Nodes)
 	{
 		const UBangoEdGraphNode* BangoNode = Cast<UBangoEdGraphNode>(Each);
-		if (BangoNode && BangoNode->GetKind() == EBangoGraphNodeKind::Label && BangoNode->Text.TrimStartAndEnd().Equals(Item->Name, ESearchCase::CaseSensitive))
+		if (BangoNode && BangoNode->GetLabelName().Equals(Item->Name, ESearchCase::CaseSensitive))
 		{
 			Found.Add(Each);
 		}
@@ -1343,43 +1453,8 @@ void SBangoScriptEditor::RenameLabel(const FString& OldName, const FString& NewN
 	// One undoable edit: the label (each, if there are several), and every jump to it in this graph. Labels belong to
 	// their graph (the script's top level, or a function), so other graphs aren't touched.
 	const FScopedTransaction Transaction(LOCTEXT("RenameLabel", "Rename Bango Label"));
-	UEdGraph* Graph = EdGraphs[ShownGraph].Get();
-	for (UEdGraphNode* Each : Graph->Nodes)
-	{
-		UBangoEdGraphNode* BangoNode = Cast<UBangoEdGraphNode>(Each);
-		if (!BangoNode)
-		{
-			continue;
-		}
-		bool bChanged = false;
-		const auto Rename = [&](FString& Target)
-		{
-			if (Target.TrimStartAndEnd().Equals(OldName, ESearchCase::CaseSensitive))
-			{
-				if (!bChanged)
-				{
-					BangoNode->Modify();
-					bChanged = true;
-				}
-				Target = NewName;
-			}
-		};
-		if (BangoNode->GetKind() == EBangoGraphNodeKind::Label || BangoNode->GetKind() == EBangoGraphNodeKind::Goto)
-		{
-			Rename(BangoNode->Text);
-		}
-		Rename(BangoNode->ThenGoto);
-		for (FString& EntryGoto : BangoNode->EntryGotos)
-		{
-			Rename(EntryGoto);
-		}
-		if (bChanged)
-		{
-			BangoNode->UpdateLayout();
-			Graph->NotifyNodeChanged(BangoNode);
-		}
-	}
-	UpdateLabelItems();
+	UBangoEdGraphNode::RenameLabelInGraph(EdGraphs[ShownGraph].Get(), OldName, NewName);
+	UpdateVariablesNow();
 }
 
 FReply SBangoScriptEditor::OnAddFunctionClicked()
@@ -2031,6 +2106,7 @@ TSharedRef<ITableRow> SBangoScriptEditor::OnGenerateInputRow(TSharedPtr<FInputEn
 			.Padding(0.0f, 0.0f, 4.0f, 0.0f)
 			[
 				SNew(SComboButton)
+				.Cursor(EMouseCursor::Default)
 				.ComboButtonStyle(FAppStyle::Get(), "SimpleComboButton")
 				.HasDownArrow(false)
 				.ContentPadding(FMargin(2.0f, 1.0f))
@@ -2084,6 +2160,7 @@ TSharedRef<ITableRow> SBangoScriptEditor::OnGenerateInputRow(TSharedPtr<FInputEn
 			.Padding(2.0f, 0.0f, 0.0f, 0.0f)
 			[
 				SNew(SButton)
+				.Cursor(EMouseCursor::Default)
 				.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 				.ContentPadding(FMargin(3.0f, 0.0f))
 				.ToolTipText(LOCTEXT("DeleteInputTooltip", "Remove this parameter. Its uses in the graph are left as they are."))
@@ -2385,7 +2462,7 @@ void SBangoScriptEditor::UpdateVariablesNow()
 
 void SBangoScriptEditor::UpdateVariables(const FBangoGraphDocument& Document, const FBangoNodeLayoutContext& Context)
 {
-	UpdateLabelItems();
+	UpdateLabelItems(&Document);
 	TArray<FBangoGraphVariable> Variables;
 	if (EdGraphs.IsValidIndex(ShownGraph))
 	{
@@ -2981,6 +3058,7 @@ TSharedRef<ITableRow> SBangoScriptEditor::OnGenerateDeclRow(TSharedPtr<FDeclEntr
 		{
 			const FString Name = Entry.Decl.Name;
 			Action = SNew(SComboButton)
+				.Cursor(EMouseCursor::Default)
 				.ComboButtonStyle(FAppStyle::Get(), "SimpleComboButton")
 				.HasDownArrow(false)
 				.ContentPadding(FMargin(3.0f, 0.0f))
@@ -3124,6 +3202,7 @@ TSharedRef<ITableRow> SBangoScriptEditor::OnGenerateDeclRow(TSharedPtr<FDeclEntr
 			.Padding(6.0f, 0.0f, 0.0f, 0.0f)
 			[
 				SNew(SCheckBox)
+				.Cursor(EMouseCursor::Default)
 				.IsChecked(Entry.Decl.bPersistent ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
 				.ToolTipText(bGlobal
 					? LOCTEXT("PersistentGlobalTooltip", "Persistent: the global lasts the whole game, carrying over from level to level (persistent global). Unchecked, it's a world global, gone when the level ends. Its Set Global nodes are changed to match.")
@@ -3149,6 +3228,7 @@ TSharedRef<ITableRow> SBangoScriptEditor::OnGenerateDeclRow(TSharedPtr<FDeclEntr
 			.Padding(2.0f, 0.0f, 0.0f, 0.0f)
 			[
 				SNew(SButton)
+				.Cursor(EMouseCursor::Default)
 				.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 				.ContentPadding(FMargin(3.0f, 0.0f))
 				.ToolTipText(bGlobal
@@ -3417,6 +3497,7 @@ void SBangoScriptEditor::ShowGraph(int32 GraphIndex, bool bZoomToFit)
 			.Padding(8.0f)
 			[
 				SNew(SButton)
+				.Cursor(EMouseCursor::Default)
 				.ToolTipText(FText::Format(LOCTEXT("CloseFunctionTooltip", "Close {0} and go back to the Script graph."),
 					FText::FromString(GraphItems.IsValidIndex(GraphIndex) ? GraphItems[GraphIndex]->Label : FString())))
 				.ContentPadding(FMargin(8.0f, 3.0f))
@@ -3511,6 +3592,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeFunctionPanel()
 								})
 							],
 							SNew(SButton)
+							.Cursor(EMouseCursor::Default)
 							.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 							.ContentPadding(FMargin(4.0f, 0.0f))
 							.ToolTipText(LOCTEXT("AddFunctionInputTooltip", "Add a parameter to this function. Calls to it need a value for it."))
@@ -3545,6 +3627,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeFunctionPanel()
 								})
 							],
 							SNew(SButton)
+							.Cursor(EMouseCursor::Default)
 							.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 							.ContentPadding(FMargin(4.0f, 0.0f))
 							.ToolTipText(LOCTEXT("AddFunctionLocalTooltip", "Add a script variable to this function: one with a fixed starting value, given again on each call. (For a local, which can be given its value anywhere, add a Local node.)"))
@@ -3567,6 +3650,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeFoldout(const FText& Title, bool* bE
 		.FillWidth(1.0f)
 		[
 			SNew(SButton)
+			.Cursor(EMouseCursor::Default)
 			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 			.ContentPadding(FMargin(4.0f, 4.0f))
 			.ToolTipText(LOCTEXT("FoldoutTooltip", "Click to show or hide this section."))
@@ -4236,6 +4320,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeTextTab()
 	static const FSlateRoundedBoxBrush TabBrush(FLinearColor::White, FVector4(0.0f, 6.0f, 6.0f, 0.0f), FSlateColor(FStyleColors::InputOutline), 1.0f);
 
 	return SAssignNew(TextTabButton, SButton)
+		.Cursor(EMouseCursor::Default)
 		.ButtonStyle(FAppStyle::Get(), "NoBorder")
 		.ContentPadding(FMargin(0.0f))
 		.ToolTipText_Lambda([this]()
@@ -4283,6 +4368,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeScriptDataTab()
 	static const FSlateRoundedBoxBrush TabBrush(FLinearColor::White, FVector4(0.0f, 6.0f, 6.0f, 0.0f), FSlateColor(FStyleColors::InputOutline), 1.0f);
 
 	return SAssignNew(ScriptDataTabButton, SButton)
+		.Cursor(EMouseCursor::Default)
 		.ButtonStyle(FAppStyle::Get(), "NoBorder")
 		.ContentPadding(FMargin(0.0f))
 		.ToolTipText_Lambda([this]()
@@ -4535,6 +4621,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeCommandsTab()
 	static const FSlateRoundedBoxBrush TabBrush(FLinearColor::White, FVector4(6.0f, 0.0f, 0.0f, 6.0f), FSlateColor(FStyleColors::InputOutline), 1.0f);
 
 	return SAssignNew(CommandsTabButton, SButton)
+		.Cursor(EMouseCursor::Default)
 		.ButtonStyle(FAppStyle::Get(), "NoBorder")
 		.ContentPadding(FMargin(0.0f))
 		.ToolTipText_Lambda([this]()
@@ -4613,6 +4700,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeReferenceTab(FReferenceList& List, c
 			.Padding(4.0f, 0.0f, 0.0f, 0.0f)
 			[
 				SNew(SComboButton)
+				.Cursor(EMouseCursor::Default)
 				.ToolTipText(LOCTEXT("ReferenceOrderTooltip", "How the list is grouped: Native and Game, by name, or by category."))
 				.ButtonContent()
 				[
@@ -4679,6 +4767,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeCommandsPane()
 			.Padding(8.0f, 6.0f, 8.0f, 2.0f)
 			[
 				SNew(SSegmentedControl<int32>)
+				.Cursor(EMouseCursor::Default)
 				.Value_Lambda([this]() { return ReferenceMode; })
 				.OnValueChanged_Lambda([this](int32 NewMode)
 				{
@@ -4732,6 +4821,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeAssetsTab()
 	static const FSlateRoundedBoxBrush TabBrush(FLinearColor::White, FVector4(6.0f, 0.0f, 0.0f, 6.0f), FSlateColor(FStyleColors::InputOutline), 1.0f);
 
 	return SAssignNew(AssetsTabButton, SButton)
+		.Cursor(EMouseCursor::Default)
 		.ButtonStyle(FAppStyle::Get(), "NoBorder")
 		.ContentPadding(FMargin(0.0f))
 		.ToolTipText_Lambda([this]()
@@ -4987,6 +5077,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeTextPane()
 				.Padding(4.0f, 0.0f, 0.0f, 0.0f)
 				[
 					SNew(SButton)
+					.Cursor(EMouseCursor::Default)
 					.Text(LOCTEXT("ApplyText", "Apply"))
 					.ToolTipText(LOCTEXT("ApplyTextTooltip", "Make the graphs again from this text (Ctrl+Enter), keeping the view. It can't be undone with Undo, like Reload. If the text doesn't read, the graphs are left as they are."))
 					.IsEnabled_Lambda([this]() { return !OpenScript.IsEmpty() && (bTextEdited || EdGraphs.Num() == 0); })
@@ -6581,6 +6672,7 @@ void SBangoScriptEditor::ShowConditionExpressionMessage()
 			.Padding(0.0f, 12.0f, 0.0f, 0.0f)
 			[
 				SNew(SButton)
+				.Cursor(EMouseCursor::Default)
 				.Text(LOCTEXT("ConditionToScript", "Write as 'return ...;'"))
 				.ToolTipText(LOCTEXT("ConditionToScriptTooltip", "Writes the expression as 'return <expression>;', which means the same, and shows it in the graph, as a Return node. It's an unsaved change: Save keeps it."))
 				.OnClicked_Lambda([this]()
@@ -7053,6 +7145,7 @@ void SBangoScriptEditor::PasteNodesHere(const FVector2f& Location)
 		Node->bInFunctionGraph = Entry->bInFunctionGraph;
 		Node->LayoutContext = Entry->LayoutContext;
 		Node->ExpandedTextFields.Reset();
+		Node->FillUniqueIds(/*bReplaceAll*/ true); // a copy's Once(...) gets UIDs of its own (spec section 7, Unique IDs)
 		Node->UpdateLayout();
 	}
 

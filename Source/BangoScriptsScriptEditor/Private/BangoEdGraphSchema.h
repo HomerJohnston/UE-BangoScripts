@@ -46,6 +46,13 @@ public:
 
 	//~ Begin UEdGraphSchema
 	virtual const FPinConnectionResponse CanCreateConnection(const UEdGraphPin* PinA, const UEdGraphPin* PinB) const override;
+	/**
+	 * Wiring an output into an input that already has a wire asks "Add Label and merge?": yes gives the input's node a
+	 * label (its badge, `_L001` and so on; or the label it already is), and turns the wire already there and the new
+	 * one into jumps to it (each its Then jump, or a compact Go To node on a pin that can't carry one): nothing stays
+	 * wired into it. No: nothing.
+	 */
+	virtual bool TryCreateConnection(UEdGraphPin* PinA, UEdGraphPin* PinB) const override;
 	virtual FLinearColor GetPinTypeColor(const FEdGraphPinType& PinType) const override;
 	virtual bool ShouldHidePinDefaultValue(UEdGraphPin* Pin) const override { return true; }
 	/**

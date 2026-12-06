@@ -73,6 +73,8 @@ protected:
 	 * from MoveTo), it goes in there (UBangoEdGraphNode::MoveNodeIntoEntry), once the graph panel has finished the move.
 	 */
 	virtual void EndUserInteraction() const override;
+	/** The once badge (MakeOnceBadge), right of the title bar, outside the node: while it's on, or hovered or selected. */
+	virtual TArray<FOverlayWidgetInfo> GetOverlayWidgets(bool bSelected, const FVector2f& WidgetSize) const override;
 	//~ End SGraphNode
 
 	/** Draws the debugger's outline (see EBangoNodeDebugState) behind the node. */
@@ -81,6 +83,15 @@ protected:
 
 private:
 	UBangoEdGraphNode* BangoNode = nullptr;
+
+	/**
+	 * `<once:UID>` (spec section 8, once): a small toggle with the once icon, bright when on (UBangoEdGraphNode::SetOnce).
+	 * Made by UpdateGraphNode for a node that can have it (CanHaveOnce); null otherwise.
+	 */
+	TSharedPtr<SWidget> OnceBadge;
+	TSharedRef<SWidget> MakeOnceBadge();
+	/** When the node or its once badge was last hovered (FPlatformTime::Seconds): the badge stays a moment after. */
+	mutable double OnceBadgeHoverTime = -1.0;
 
 	/** The field being edited, or INDEX_NONE. */
 	int32 EditingField = INDEX_NONE;

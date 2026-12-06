@@ -80,6 +80,7 @@ namespace BangoSlotEntryRowsPrivate
 			.WidthOverride(24)
 			[
 				SNew(SCheckBox)
+				.Cursor(EMouseCursor::Default)
 				.Style(FAppStyle::Get(), "ToggleButtonCheckbox")
 				.IsChecked(bOn ? ECheckBoxState::Checked : ECheckBoxState::Unchecked)
 				.ToolTipText(FText::Format(LOCTEXT("FlagTip", "{0} ({1})\n{2}"), Label, bOn ? LOCTEXT("FlagOn", "on") : LOCTEXT("FlagOff", "off"), ToolTip))
@@ -426,6 +427,7 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 		.Padding(FMargin(Bango::NodePins::EdgeInset, 4.0f, 0.0f, 0.0f))
 		[
 			SNew(SButton)
+			.Cursor(EMouseCursor::Default)
 			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 			.ToolTipText(LOCTEXT("AddEntryTip", "Add an entry in the next slot, with a new ID"))
 			.OnClicked_Lambda([AddEntry]()

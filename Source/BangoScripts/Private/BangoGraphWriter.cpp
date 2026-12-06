@@ -573,7 +573,9 @@ namespace BangoGraphWriterPrivate
 			SectionBlock.Reset();
 			for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
 			{
-				if (Incoming[i] == 0 && Graph.Nodes[i].Kind == EBangoGraphNodeKind::Label && !Graph.Nodes[i].bDisabled)
+				// A Label node (enabled), or a node with a label badge, with nothing wired into it.
+				const FBangoGraphNode& Head = Graph.Nodes[i];
+				if (Incoming[i] == 0 && ((Head.Kind == EBangoGraphNodeKind::Label && !Head.bDisabled) || (!Head.InLabel.IsEmpty() && !Head.bEntryCommand)))
 				{
 					Sections.Add(i);
 					SectionBlock.AddDefaulted();
@@ -586,7 +588,7 @@ namespace BangoGraphWriterPrivate
 				for (int32 Section = 0; Section < Sections.Num(); ++Section)
 				{
 					const int32 Head = Sections[Section];
-					const FString Name = Graph.Nodes[Head].Text.TrimStartAndEnd();
+					const FString Name = Bango::GetNodeLabel(Graph.Nodes[Head]);
 					TArray<FBlockKey> Common;
 					bool bFirst = true;
 					for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
@@ -715,7 +717,7 @@ namespace BangoGraphWriterPrivate
 					Previous = i;
 					continue;
 				}
-				if (!bReroute && bWroteStatement && NeedsSpacer(PreviousStatement, Node))
+				if (!bReroute && bWroteStatement && (NeedsSpacer(PreviousStatement, Node) || !Node.InLabel.TrimStartAndEnd().IsEmpty()))
 				{
 					AddSpacer(Detached); // a blank line between statements of different kinds (above the next one's comment); none around reroutes
 				}
@@ -835,6 +837,13 @@ namespace BangoGraphWriterPrivate
 		{
 			Written[Index] = true;
 			const FBangoGraphNode& Node = Graph.Nodes[Index];
+			// Its label badge: `label name;` without metadata, before its comment and its line (so reading puts the
+			// comment on the node, and the label on its input again).
+			if (!Node.InLabel.TrimStartAndEnd().IsEmpty() && !Node.bEntryCommand && !bElseIf)
+			{
+				AddCode(Indent, Detached, FString(TEXT("label ")) + Node.InLabel.TrimStartAndEnd() + TEXT(";"), nullptr);
+				AddSpacer(Detached); // as after a Label node: a label is flow control
+			}
 			if (!CarriedComment.IsEmpty())
 			{
 				const FString Carried = MoveTemp(CarriedComment);
@@ -880,6 +889,12 @@ namespace BangoGraphWriterPrivate
 				return false;
 			}
 			const FBangoGraphNode& Node = Graph.Nodes[Index];
+			if (Node.bOnce && Node.Kind == EBangoGraphNodeKind::Call && !Node.bEntryCommand && Out.Num() > 0 && Out.Last().Code.EndsWith(TEXT(";")))
+			{
+				// `<once:UID>` after the call, before its '-> label' (spec section 8, once).
+				FString& OnceCode = Out.Last().Code;
+				OnceCode = OnceCode.Left(OnceCode.Len() - 1) + FString::Printf(TEXT(" <once:%lld>;"), (long long)Node.OnceUid);
+			}
 			const FString Jump = Node.ThenGoto.TrimStartAndEnd();
 			if (Jump.IsEmpty() || Node.bEntryCommand || Out.Num() == 0)
 			{
@@ -1120,7 +1135,7 @@ namespace BangoGraphWriterPrivate
 					FalseStart = Graph.Nodes[FalseStart].Next;
 				}
 				const FBangoGraphNode& FalseNode = Graph.Nodes[FalseStart];
-				if (FalseNode.Kind == EBangoGraphNodeKind::If && FalseNode.Next == INDEX_NONE && FalseNode.ThenGoto.IsEmpty() && !IsWrittenDisabled(FalseNode))
+				if (FalseNode.Kind == EBangoGraphNodeKind::If && FalseNode.Next == INDEX_NONE && FalseNode.ThenGoto.IsEmpty() && FalseNode.InLabel.IsEmpty() && !IsWrittenDisabled(FalseNode))
 				{
 					// A False branch that is just another if, with nothing after it, is written as `else if`.
 					if (Depth + 1 > MaxNestingDepth)
@@ -1295,7 +1310,7 @@ namespace Bango
 				{
 					if (Labels[Index] == Home.Label && (Owners[Index] != Home.Owner || Branches[Index] != Home.Branch))
 					{
-						Moved.Add(Graph.Nodes[Home.Label].Text.TrimStartAndEnd());
+						Moved.Add(Bango::GetNodeLabel(Graph.Nodes[Home.Label]));
 					}
 				}
 			}
