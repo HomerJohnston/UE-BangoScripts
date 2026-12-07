@@ -56,6 +56,39 @@ namespace Bango
 		return true;
 	}
 
+	bool GetTextKey(const FText& Text, FString& OutKey, FString* OutNamespace)
+	{
+		FText Current = Text;
+		for (int32 Level = 0; Level < 8; ++Level) // a pattern that's itself formatted: rare, and never deep
+		{
+			const TOptional<FString> Key = FTextInspector::GetKey(Current);
+			if (Key.IsSet() && !Key->IsEmpty())
+			{
+				OutKey = *Key;
+				if (OutNamespace)
+				{
+					*OutNamespace = FTextInspector::GetNamespace(Current).Get(FString());
+				}
+				return true;
+			}
+			// A formatted text keeps how it was made: the outermost format is the last one listed (its pattern's and
+			// its arguments' own formats come before it).
+			TArray<FHistoricTextFormatData> Formats;
+			FTextInspector::GetHistoricFormatData(Current, Formats);
+			if (Formats.Num() == 0)
+			{
+				break;
+			}
+			Current = Formats.Last().SourceFmt.GetSourceText();
+		}
+		OutKey.Reset();
+		if (OutNamespace)
+		{
+			OutNamespace->Reset();
+		}
+		return false;
+	}
+
 	FString MakeTextKey()
 	{
 		return FGuid::NewGuid().ToString(EGuidFormats::Digits);

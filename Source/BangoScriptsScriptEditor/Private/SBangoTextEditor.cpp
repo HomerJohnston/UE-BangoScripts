@@ -1561,13 +1561,17 @@ FVector2D SBangoTextEditor::GetHoverWordSize() const
 TSharedRef<SWidget> SBangoTextEditor::MakeHoverPopup()
 {
 	// The signature (or a variable's kind and type), in the text's colours, then the description, as the list shows them.
+	// Wrapped at a fixed width, not AutoWrapText: the popup is as wide as its content wants, and auto-wrapped text wants
+	// the width it was last given, so the popup stayed at whatever width it first opened with (as narrow as its first
+	// text, often a short name) instead of growing to the cap.
+	constexpr float HoverMaxWidth = 520.0f;
 	return SNew(SBorder)
 		.Visibility_Lambda([this]() { return bHoverOpen ? EVisibility::HitTestInvisible : EVisibility::Collapsed; })
 		.BorderImage(FAppStyle::GetBrush("Menu.Background"))
 		.Padding(FMargin(8.0f, 5.0f))
 		[
 			SNew(SBox)
-			.MaxDesiredWidth(520.0f)
+			.MaxDesiredWidth(HoverMaxWidth)
 			[
 				SNew(SVerticalBox)
 
@@ -1576,7 +1580,7 @@ TSharedRef<SWidget> SBangoTextEditor::MakeHoverPopup()
 				[
 					SNew(STextBlock)
 					.TextStyle(&SyntaxStyle->GetDefaultStyle())
-					.AutoWrapText(true)
+					.WrapTextAt(HoverMaxWidth)
 					.Text_Lambda([this]()
 					{
 						return FText::FromString(FBangoCompletion::GetHoverTitle(HoverItem));
@@ -1588,7 +1592,7 @@ TSharedRef<SWidget> SBangoTextEditor::MakeHoverPopup()
 				.Padding(FMargin(0.0f, 4.0f, 0.0f, 0.0f))
 				[
 					SNew(STextBlock)
-					.AutoWrapText(true)
+					.WrapTextAt(HoverMaxWidth)
 					.Font(FAppStyle::GetFontStyle("SmallFont"))
 					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 					.Visibility_Lambda([this]() { return HoverItem.Description.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })

@@ -82,7 +82,8 @@ namespace Bango
 	/**
 	 * Entries keyed by their text (FBangoCommandSignature::EntryIdFromTextKey, spec section 7): the key of Call's
 	 * argument for Signature's EntryIdTextParam, which must be a keyed text literal (`TEXT("KEY", "...")` or
-	 * `TEXT_NS(...)`). False, with why (and where, if OutLoc), for anything else, or a command without the option.
+	 * `TEXT_NS(...)`), or FormatText of one (`FormatText(TEXT("KEY", "... {0}"), ...)`: its pattern's key). False, with
+	 * why (and where, if OutLoc), for anything else, or a command without the option.
 	 */
 	BANGOSCRIPTS_API bool GetEntryTextKey(const FBangoCallExpr& Call, const FBangoCommandSignature& Signature, FString& OutKey, FString& OutError,
 		FBangoSourceLocation* OutLoc = nullptr);

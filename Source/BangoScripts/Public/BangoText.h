@@ -26,6 +26,14 @@ namespace Bango
 	 */
 	BANGOSCRIPTS_API bool FormatLocalizedText(const FText& Pattern, TConstArrayView<FBangoValue> Args, FText& OutText, FString& OutError);
 
+	/**
+	 * A text's key, and its namespace if OutNamespace: its own, or for a formatted text (FormatText, FText::Format) the
+	 * key of the pattern it was made from (FormatText(TEXT("UXA010", "{0} coins"), 5) is keyed UXA010). A formatted
+	 * text keeps its pattern through copies, saving and loading. False, and both empty, for a text with no key
+	 * (TEXT_INV, ToText, or formatted from one).
+	 */
+	BANGOSCRIPTS_API bool GetTextKey(const FText& Text, FString& OutKey, FString* OutNamespace = nullptr);
+
 	/** A new random key for a text, like the ones Unreal makes for text in assets: 32 hexadecimal characters. */
 	BANGOSCRIPTS_API FString MakeTextKey();
 }

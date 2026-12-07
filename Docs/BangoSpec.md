@@ -1,8 +1,10 @@
-# Bango Language Spec (draft v0.204)
+# Bango Language Spec (draft v0.205)
 
 Bango is a text scripting language for Unreal Engine 5. It is meant for level and dialogue scripting, not heavy computation. Every script can also be shown and edited as a Blueprint-style node graph, so the text format is designed around that.
 
 **Guiding rule:** any mistake, big or small, stops the script immediately and shows an error on screen. Nothing is quietly handled. Level designers have to fix every error.
+
+**Changes in v0.205:** **formatted lines keep their key** (section 7, Entries keyed by their text; section 7, Text formatting): an entry's line keyed by its text can be formatted, `01 @hojo Say(FormatText(TEXT("UXA010", "You have {0} coins."), _coins));`, and its ID is its pattern's key (`UXA010`); before, only a `TEXT` or `TEXT_NS` written out was allowed there. For commands, `Bango::GetTextKey(Text, OutKey, OutNamespace)` gives a text's key: its own, or for a formatted text the key of the pattern it was made from, which a formatted text keeps through copies, saving and loading (Unreal's `FTextInspector::GetKey` gives none for a formatted text).
 
 **Changes in v0.204:** **the flag badge, for decorators** (section 15, Node decorators; section 12, Once badges; BangoYap request 25): the once badge is a public widget, `SBangoFlagToggle` (an icon or a label, `IsOn`, `Warning` (red: set where it doesn't belong), `IsEditable` (by default, not while a game plays in the editor), `OnToggled`, called on the next tick). `Bango::GetEntryFlagIcon(Flag)` and `Bango::GetEntryFlagIcon(FlagInfo)` give the built-in flags' icons and a declared flag's. A decorator gets an entry's flag as a badge with `Context.MakeEntryFlagToggle(Entry, FlagName)` (`once`, `fallback` or a declared flag), bound to it: one undoable change, turning off what it excludes, red for a fallback out of place or a flag the command doesn't declare (which can now be taken off). `FBangoHoverReveal` gives the once badge's timing (shown while hovered, and 0.4 s after). Nothing changes in how the node's once badge looks or works.
 
@@ -1364,7 +1366,7 @@ The first time, slot 1 offers line 56; once it's been picked, slot 1 offers 1234
   }
   ```
   - Its entry line has **no `ID:`**: `<slot> [target] Command(args) [-> label] [if (condition)] [<flag>] ...;`. Writing one is an error (*"An entry of 'Say' has no 'ID:': its ID is its line's text key (the key of its 'Text'). Take out 'ID:3'."*), and so is leaving it out for any other command (*"Expected 'ID:' and the entry's ID after its slot number..."*).
-  - **Its ID is the key** (not the namespace): the argument given for the named parameter must be a keyed text written out, `TEXT("EWB702", "...")` or `TEXT_NS(...)`. `TEXT_INV`, a variable, a call or nil is an error on that entry (*"An entry's line needs a keyed text for 'Text' of 'Say', like TEXT("EWB702", "..."): its key is the entry's ID."*).
+  - **Its ID is the key** (not the namespace): the argument given for the named parameter must be a keyed text written out, `TEXT("EWB702", "...")` or `TEXT_NS(...)`, or `FormatText` of one (v0.205), whose ID is its pattern's key: `01 @hojo Say(FormatText(TEXT("UXA010", "You have {0} coins."), _coins));` is entry `UXA010`. `TEXT_INV` (formatted or not), a variable, any other call or nil is an error on that entry (*"An entry's line needs a keyed text for 'Text' of 'Say', like TEXT("EWB702", "...") or FormatText(TEXT("EWB702", "... {0}"), ...): its key is the entry's ID."*).
   - **The command isn't given an ID**: its parameters are all its own (`Say(Text, Mood)`, not `Say(ID, Text, Mood)`), and `ID` on its line is an ordinary name.
   - **Keys are unique in the file** (*"The key 'EWB702' is already the ID of the entry on line 3..."*) and meant to be across the project, whatever their namespace (the project-wide check, below, reports them). Keys that differ only in case count as the same.
   - What's used up is kept by the key: changing a line's key re-arms it, as changing an `ID:` does. A key never shares what's kept with a number (`"56"` and `ID:56` are two).
@@ -1495,6 +1497,7 @@ Strings and texts use the same placeholders, Unreal's: `{0}`, `{1}`, ..., with a
 
 - **Strings** (`WriteLog`, `Format`): described below.
 - **Texts** (`FormatText`): filled by `FText::Format`, so translators can move them around: `FormatText(TEXT("Left", "{0} things left"), _count)`. Ints and floats are formatted as numbers for the current language, texts are inserted as they are, and anything else (strings, entities, arrays, bools) is inserted as it would be by `Format`, untranslated. A backtick escapes the next character (`` `{ `` is a literal `{`). Named placeholders like `{Name}` aren't supported: they're a compile error when the text is a literal, and stop the script otherwise. Unreal's plural and gender forms (`{0}|plural(one=thing,other=things)`) work, since they're part of the translated text.
+- **A formatted text keeps its pattern** (v0.205): it changes language with the game, through copies, saving and loading, and it's still known by its pattern's key. In C++, `Bango::GetTextKey(Text, OutKey, OutNamespace)` gives that key (`UXA010` for `FormatText(TEXT("UXA010", "{0} coins"), 5)`), or a plain text's own; a command that finds things by a text's key (a line's voice-over, say) should use it, since Unreal's `FTextInspector::GetKey` gives no key for a formatted text. A text with no key (`TEXT_INV`, `ToText`, or formatted from one) gives none.
 
 The rules for which placeholders need values below apply to both kinds.
 

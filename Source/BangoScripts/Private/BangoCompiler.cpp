@@ -5317,14 +5317,21 @@ namespace Bango
 			return false;
 		}
 		const int32 ArgIndex = ParamIndex + (Call.bEntryId ? 1 : 0);
-		const FBangoLiteralExpr* Literal = Call.Args.IsValidIndex(ArgIndex) ? Call.Args[ArgIndex]->As<FBangoLiteralExpr>() : nullptr;
-		if (OutLoc && Call.Args.IsValidIndex(ArgIndex))
+		const FBangoExpr* Arg = Call.Args.IsValidIndex(ArgIndex) ? Call.Args[ArgIndex].Get() : nullptr;
+		if (OutLoc && Arg)
 		{
-			*OutLoc = Call.Args[ArgIndex]->Loc;
+			*OutLoc = Arg->Loc;
 		}
+		// A formatted line, FormatText(TEXT("KEY", "... {0}"), ...), is keyed by its pattern's key (Bango::GetTextKey).
+		const FBangoCallExpr* Format = Arg ? Arg->As<FBangoCallExpr>() : nullptr;
+		if (Format && !Format->Target && !Format->bReflect && Format->Name.Equals(TEXT("FormatText"), ESearchCase::CaseSensitive) && Format->Args.Num() > 0)
+		{
+			Arg = Format->Args[0].Get();
+		}
+		const FBangoLiteralExpr* Literal = Arg ? Arg->As<FBangoLiteralExpr>() : nullptr;
 		if (!Literal || Literal->LiteralKind != EBangoLiteralKind::Text || Literal->bTextInvariant || Literal->TextKey.IsEmpty())
 		{
-			OutError = FString::Printf(TEXT("An entry's line needs a keyed text for '%s' of '%s', like TEXT(\"EWB702\", \"...\"): its key is the entry's ID."),
+			OutError = FString::Printf(TEXT("An entry's line needs a keyed text for '%s' of '%s', like TEXT(\"EWB702\", \"...\") or FormatText(TEXT(\"EWB702\", \"... {0}\"), ...): its key is the entry's ID."),
 				*ParamName, *Call.Name);
 			return false;
 		}

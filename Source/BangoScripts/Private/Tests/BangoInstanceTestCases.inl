@@ -2719,6 +2719,13 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				Expect(!Bango::FindEntryCommandTextKey(TEXT("KSay(TEXT_INV(\"x\"), 1)"), EntryTable, FoundKey, FoundError) && FoundError.Contains(TEXT("needs a keyed text")),
 					TEXT("entries: a command's text without a key"));
 				Expect(!Bango::FindEntryCommandTextKey(TEXT("Line(1)"), EntryTable, FoundKey, FoundError), TEXT("entries: a command that isn't keyed"));
+				// A formatted line is keyed by its pattern's key.
+				Expect(Bango::FindEntryCommandTextKey(TEXT("KSay(FormatText(TEXT_NS(\"N\", \"B8\", \"x {0}\"), 2), 1)"), EntryTable, FoundKey, FoundError) && FoundKey == TEXT("B8"),
+					*FString::Printf(TEXT("entries: a formatted line's key: '%s' %s"), *FoundKey, *FoundError));
+				Expect(!Bango::FindEntryCommandTextKey(TEXT("KSay(FormatText(TEXT_INV(\"x {0}\"), 2), 1)"), EntryTable, FoundKey, FoundError) && FoundError.Contains(TEXT("needs a keyed text")),
+					TEXT("entries: a formatted line whose pattern has no key"));
+				Bango::FindEntryTextKeys(TEXT("KTalk()\n{\n\t1 KSay(FormatText(TEXT_NS(\"N\", \"F1\", \"a {0}\"), 3), 1);\n}"), EntryTable, Keys, &KeyLines);
+				Expect(Keys.Num() == 1 && Keys[0] == TEXT("F1"), *FString::Printf(TEXT("entries: a formatted line's key in a script: %d found"), Keys.Num()));
 			}
 		}
 
