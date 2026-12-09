@@ -356,8 +356,9 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 			MakeFlagToggle(Context, Entry, Bango::GraphEntryFallback, LOCTEXT("Fallback", "Fallback"), LOCTEXT("FallbackTip", "<fallback>: only when no other entry can be offered. Fallbacks go in the last slot."))
 		];
 
-		// The entry's pin: placed here only when its command is drawn as nodes (else it's hidden: nothing's wired to it).
-		const TSharedRef<SWidget> Pin = !bInRow && Context.MakePinWidget ? Context.MakePinWidget(Bango::NodePins::Entry(Entry)) : SNullWidget::NullWidget;
+		// The entry's pin. With its command drawn in the row, wiring it makes the entry jump there (-> label, drawn as a
+		// wire: spec v0.208); with its command drawn as nodes, it's wired to them as usual.
+		const TSharedRef<SWidget> Pin = Context.MakePinWidget ? Context.MakePinWidget(Bango::NodePins::Entry(Entry)) : SNullWidget::NullWidget;
 
 		const TSharedRef<SWidget> Header = SNew(SBorder)
 			.BorderImage(bRunning ? FAppStyle::GetBrush("Graph.Node.Body") : FAppStyle::GetNoBrush())

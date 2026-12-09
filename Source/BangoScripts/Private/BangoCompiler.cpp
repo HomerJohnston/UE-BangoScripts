@@ -362,6 +362,13 @@ namespace BangoCompilerPrivate
 		TArray<int32> SpawnOpenBlockBases;
 		/** The blocks (BlockParents indexes) that are a block command's block: a goto can't jump into one. */
 		TArray<int32> CommandBlockIds;
+		/** Per block (BlockParents index): the instructions it holds, [ScopeBegin, ScopeEnd), for the label table (FBangoFunctionCode::Labels). */
+		TArray<int32> ScopeBegin;
+		TArray<int32> ScopeEnd;
+		/** A block command's block, or one of its entries (BlockParents index), to its place in FBangoFunctionCode::Blocks. */
+		TMap<int32, int32> CommandScopeBlocks;
+		/** The labels, in the order they're written. */
+		TArray<FString> LabelOrder;
 		/** Set by CompileBlockCall for a block with entries, and taken by CompileCall, which checks them before its call (EmitEntryChecks). */
 		const FBangoBlockCallStmt* EntriesToCheck = nullptr;
 		/** Set by CompileBlockCall for the call that opens its block (FBangoFunctionCode::Blocks), and taken by CompileCall; otherwise -1. */
@@ -1267,6 +1274,10 @@ namespace BangoCompilerPrivate
 			OpenBlocks.Reset();
 			SpawnOpenBlockBases.Reset();
 			CommandBlockIds.Reset();
+			ScopeBegin.Reset();
+			ScopeEnd.Reset();
+			CommandScopeBlocks.Reset();
+			LabelOrder.Reset();
 			OpeningBlock = -1;
 			Labels = TBangoNameMap<FLabel>();
 			DisabledLabels = TBangoNameMap<int32>();
@@ -1323,7 +1334,47 @@ namespace BangoCompilerPrivate
 			}
 			PopScope();
 
-			return ResolveGotos();
+			return ResolveGotos() && MakeLabelTable();
+		}
+
+		/** The function's labels and spawn blocks, for jumps taken at runtime (FBangoCommandCall::TakeJump). */
+		bool MakeLabelTable()
+		{
+			const auto RangeOf = [this](int32 Block)
+			{
+				FBangoCodeRange Range;
+				Range.Begin = ScopeBegin.IsValidIndex(Block) ? ScopeBegin[Block] : 0;
+				Range.End = ScopeEnd.IsValidIndex(Block) && ScopeEnd[Block] >= 0 ? ScopeEnd[Block] : Here();
+				return Range;
+			};
+			for (const int32 Block : SpawnBlockIds)
+			{
+				Fn->SpawnRanges.Add(RangeOf(Block));
+			}
+			for (const FString& Name : LabelOrder)
+			{
+				const FLabel* Label = Labels.Find(Name);
+				if (!Label)
+				{
+					continue;
+				}
+				FBangoLabelInfo& Info = Fn->Labels.AddDefaulted_GetRef();
+				Info.Name = Name;
+				Info.Address = Label->Address;
+				Info.Line = Label->Line;
+				for (int32 Block = Label->BlockId; Block >= 0; Block = BlockParents[Block])
+				{
+					if (LoopBlockIds.Contains(Block) || SpawnBlockIds.Contains(Block))
+					{
+						Info.Inside.Add(RangeOf(Block));
+					}
+					if (const int32* Index = CommandScopeBlocks.Find(Block))
+					{
+						Info.CommandBlocks.AddUnique(*Index);
+					}
+				}
+			}
+			return true;
 		}
 
 		/** Evaluates an inputs default (a literal, negated number or array of those) as a value of Type. */
@@ -1593,11 +1644,17 @@ namespace BangoCompilerPrivate
 			FScope Scope;
 			Scope.BlockId = BlockParents.Num();
 			BlockParents.Add(Scopes.Num() > 0 ? Scopes.Last().BlockId : -1);
+			ScopeBegin.Add(Here());
+			ScopeEnd.Add(-1);
 			Scopes.Add(MoveTemp(Scope));
 		}
 
 		void PopScope()
 		{
+			if (ScopeEnd.IsValidIndex(Scopes.Last().BlockId))
+			{
+				ScopeEnd[Scopes.Last().BlockId] = Here();
+			}
 			Scopes.Pop();
 		}
 
@@ -2475,6 +2532,8 @@ namespace BangoCompilerPrivate
 						}
 					}
 					Info.EntryKeys.Add(EntryKey);
+					Info.EntryGotoLabels.Add(Entry.GotoLabel);
+					Info.EntryLines.Add(Entry.Loc.Line);
 					Info.EntryStatic.Add((Entry.bOnce ? Bango::EntryOnce : 0) | (Entry.bFallback ? Bango::EntryFallback : 0)
 						| (EntryCallExpr && EntryCallExpr->Target ? Bango::EntryHasTarget : 0));
 					// Its block command's own flags (checked in CheckEntries): bit i for EntryFlags[i].
@@ -2513,6 +2572,7 @@ namespace BangoCompilerPrivate
 			Open.LoopDepth = Loops.Num();
 			Open.Name = Call.Name;
 			CommandBlockIds.Add(Open.BlockId);
+			CommandScopeBlocks.Add(Open.BlockId, Index);
 			OpenBlocks.Add(Open);
 			const bool bCompiled = bEntries ? CompileEntries(BlockCall, Index) : CompileBlock(BlockCall.Body);
 			OpenBlocks.Pop();
@@ -2767,6 +2827,7 @@ namespace BangoCompilerPrivate
 				}
 				const int32 Number = Fn->Blocks[Block].EntryAt.Num();
 				Fn->Blocks[Block].EntryAt.Add(Here());
+				CommandScopeBlocks.Add(BlockParents.Num(), Block);
 				CommandBlockIds.Add(BlockParents.Num()); // the block CompileBlock is about to open
 				const FBangoCallExpr* BlockCallExpr = BlockCall.Call ? BlockCall.Call->As<FBangoCallExpr>() : nullptr;
 				const FString BlockName = BlockCallExpr ? BlockCallExpr->Name : FString();
@@ -3360,6 +3421,7 @@ namespace BangoCompilerPrivate
 			Info.Line = Label.Loc.Line;
 			Info.SlotsInScope = GetSlotsInScope();
 			Labels.Add(Label.Name, Info);
+			LabelOrder.Add(Label.Name);
 			return true;
 		}
 

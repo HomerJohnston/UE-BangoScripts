@@ -10,8 +10,6 @@ class SEditableText;
  * a faint solid grey pill; in use (a label typed, or being typed), it's a small dark tag, `-> name` (an arrow), in the goto lines'
  * colour, red when the graph has no such label. Click it to type: Enter or clicking away puts it in, Esc goes back, and
  * emptying it removes the jump. A name that's refused is reported in a notification, and the box goes back.
- * An automatic name (`_001`, Bango::IsAutoLabelName) isn't shown: the tag is its arrow alone, and clicking it shows the
- * name to type in (spec v0.198).
  *
  * SBangoGraphPin puts one beside each free Then pin; FBangoNodeDecoratorContext::MakeEntryJumpTag makes one for an
  * entry's `->` (BangoScripts' own slot entry rows use it, and so can a decorator's).
@@ -41,12 +39,20 @@ public:
 		 * OnDrawn gives its left side (where goto lines end).
 		 */
 		SLATE_ARGUMENT(bool, ForInput)
+		/** Show it empty even with Show Empty Label Badges off (a label badge while a wire is dragged over its pin). */
+		SLATE_ATTRIBUTE(bool, ShowWhenEmpty)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
 
 	/** Whether it shows a jump: it has one, or one is being typed. */
 	bool IsInUse() const;
+
+	/**
+	 * Whether the name shows beside the arrow: not an automatic one (`_001`) while the editor setting Collapse
+	 * Automatic Labels is on, unless it's being typed in (clicking the arrow opens it).
+	 */
+	bool IsNameShown() const;
 
 	//~ Begin SWidget
 	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
@@ -56,8 +62,6 @@ public:
 
 private:
 	FString GetLabel() const;
-	/** Whether the name shows beside the arrow: not for an automatic name (`_001`) unless it's being typed. */
-	bool IsNameShown() const;
 	bool IsMissing() const;
 	FLinearColor GetTextColor() const;
 	FSlateColor GetOutlineColor() const;
@@ -72,5 +76,6 @@ private:
 	FOnDrawn OnDrawn;
 	FText EmptyToolTip;
 	bool bForInput = false;
+	TAttribute<bool> ShowWhenEmpty;
 	TSharedPtr<SEditableText> TextBox;
 };

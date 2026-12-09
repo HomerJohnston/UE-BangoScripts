@@ -14,6 +14,9 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 #include "SBangoJumpTag.h"
+#include "SGraphPanel.h"
+#include "BangoEdGraphSchema.h"
+#include "GraphEditorDragDropAction.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Widgets/Notifications/SNotificationList.h"
 #include "CoreGlobals.h"
@@ -29,10 +32,11 @@ namespace BangoGraphPinStyle
 {
 	/** Space between the circle and its name. */
 	static constexpr float LabelGap = 3.0f;
-	/** Space between an unwired Then's circle and its end cap (SBangoGraphPin::OnPaint). */
-	static constexpr float EndCapGap = 2.0f;
 	/** How far the name sits above the wire, as a fraction of its height (a little over half: just clear of the wire). */
 	static constexpr float LabelRaise = 0.6f;
+
+	static constexpr float JumpTagMaxWidth = 100.0f;
+	
 	static const FLinearColor CircleColor(0.85f, 0.85f, 0.85f);
 	static const FLinearColor HoveredCircleColor(1.0f, 1.0f, 1.0f);
 }
@@ -70,14 +74,13 @@ void SBangoGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 				PinImage.ToSharedRef()
 			]
 			+ SOverlay::Slot()
+			.Padding(InPin->Direction == EGPD_Input ? FMargin(-BangoGraphPinStyle::JumpTagMaxWidth - 10, -10, 10, -10) : FMargin(10, -10, -BangoGraphPinStyle::JumpTagMaxWidth - 10, -10))
+			.HAlign(InPin->Direction == EGPD_Input ? HAlign_Right : HAlign_Left)
+			.VAlign(VAlign_Center)
 			[
-				SNew(SCanvas)
-				.Visibility(EVisibility::SelfHitTestInvisible)
-				+ SCanvas::Slot()
-				.Position(this, &SBangoGraphPin::GetJumpTagPosition)
-				.Size(this, &SBangoGraphPin::GetJumpTagSlotSize)
-				.HAlign(InPin->Direction == EGPD_Input ? HAlign_Right : HAlign_Left) // an input's badge hangs to its left
-				.VAlign(VAlign_Center)
+				SNew(SBox)
+				.MaxDesiredWidth(BangoGraphPinStyle::JumpTagMaxWidth)
+				.HAlign(InPin->Direction == EGPD_Input ? HAlign_Right : HAlign_Left)
 				[
 					JumpTag.ToSharedRef()
 				]
@@ -90,13 +93,16 @@ void SBangoGraphPin::Construct(const FArguments& InArgs, UEdGraphPin* InPin)
 const FSlateBrush* SBangoGraphPin::GetCircleBrush() const
 {
 	// A Then with a jump is filled: it leads somewhere. So is an input with a label badge: jumps come in there.
-	return FBangoEditorStyle::GetPinBrush(IsConnected() || !GetJumpLabel().IsEmpty() || GetBadgeNode() != nullptr);
+	// An entry's pin with a jump too: it goes on there.
+	return FBangoEditorStyle::GetPinBrush(IsConnected() || !GetJumpLabel().IsEmpty() || GetBadgeNode() != nullptr || !GetEntryJumpLabel().IsEmpty());
 }
 
-namespace BangoGraphPinStyle
+FString SBangoGraphPin::GetEntryJumpLabel() const
 {
-	/** Space for the end cap (OnPaint) before the jump tag, when the pin has one. */
-	static constexpr float EndCapSpace = 4.0f;
+	const UEdGraphPin* Pin = GetPinObj();
+	const UBangoEdGraphNode* Node = Pin ? Cast<UBangoEdGraphNode>(Pin->GetOwningNodeUnchecked()) : nullptr;
+	int32 Entry = INDEX_NONE;
+	return Node && Node->IsEntryJumpPin(Pin, &Entry) && Node->EntryGotos.IsValidIndex(Entry) ? Node->EntryGotos[Entry].TrimStartAndEnd() : FString();
 }
 
 UBangoEdGraphNode* SBangoGraphPin::GetJumpTagNode() const
@@ -123,14 +129,93 @@ UBangoEdGraphNode* SBangoGraphPin::GetBadgeNode() const
 	return Node && Pin == Node->GetInputPin() && Node->CanHaveLabelBadge() && !Node->InLabel.TrimStartAndEnd().IsEmpty() ? Node : nullptr;
 }
 
+UBangoEdGraphNode* SBangoGraphPin::GetBadgeHostNode() const
+{
+	const UEdGraphPin* Pin = GetPinObj();
+	UBangoEdGraphNode* Node = Pin && Pin->Direction == EGPD_Input ? Cast<UBangoEdGraphNode>(Pin->GetOwningNodeUnchecked()) : nullptr;
+	return Node && Pin == Node->GetInputPin() && Node->CanHaveLabelBadge() ? Node : nullptr;
+}
+
+void SBangoGraphPin::OnDragEnter(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	SGraphPin::OnDragEnter(MyGeometry, DragDropEvent);
+	const TSharedPtr<FDragDropOperation> Operation = DragDropEvent.GetOperation();
+	bWireDragOver = Operation.IsValid() && Operation->IsOfType<FGraphEditorDragDropAction>() && GetBadgeHostNode() != nullptr;
+	UpdateWireOverBadge(DragDropEvent);
+}
+
+void SBangoGraphPin::OnDragLeave(const FDragDropEvent& DragDropEvent)
+{
+	bWireDragOver = false;
+	UpdateWireOverBadge(DragDropEvent);
+	SGraphPin::OnDragLeave(DragDropEvent);
+}
+
+FReply SBangoGraphPin::OnDragOver(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	UpdateWireOverBadge(DragDropEvent);
+	return SGraphPin::OnDragOver(MyGeometry, DragDropEvent);
+}
+
+FReply SBangoGraphPin::OnDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)
+{
+	UpdateWireOverBadge(DragDropEvent); // where it's dropped decides (TryCreateConnection reads it)
+	const FReply Reply = SGraphPin::OnDrop(MyGeometry, DragDropEvent);
+	bWireDragOver = false;
+	bWireOverBadge = false;
+	UBangoEdGraphSchema::SetBadgeDropPin(nullptr);
+	return Reply;
+}
+
+void SBangoGraphPin::UpdateWireOverBadge(const FDragDropEvent& DragDropEvent)
+{
+	const bool bWasOver = bWireOverBadge;
+	bWireOverBadge = bWireDragOver && JumpTag.IsValid() && JumpTag->GetVisibility().IsVisible()
+		&& JumpTag->GetTickSpaceGeometry().IsUnderLocation(DragDropEvent.GetScreenSpacePosition());
+	if (bWireOverBadge == bWasOver)
+	{
+		return;
+	}
+	UBangoEdGraphSchema::SetBadgeDropPin(bWireOverBadge ? GetPinObj() : nullptr);
+	// The drag's hint (CanCreateConnection's) is worked out as it comes onto a pin: come onto it again to update it.
+	const TSharedPtr<FGraphEditorDragDropAction> Operation = DragDropEvent.GetOperationAs<FGraphEditorDragDropAction>();
+	if (Operation.IsValid() && bWireDragOver)
+	{
+		Operation->SetHoveredPin(nullptr);
+		Operation->SetHoveredPin(GetPinObj());
+	}
+}
+
+EVisibility SBangoGraphPin::GetInputTagVisibility() const
+{
+	const UBangoEdGraphNode* Node = GetBadgeHostNode();
+	if (!Node)
+	{
+		return EVisibility::Collapsed;
+	}
+	const FString BadgeLabel = Node->InLabel.TrimStartAndEnd();
+	if (JumpTag.IsValid() && JumpTag->HasFocusedDescendants())
+	{
+		return EVisibility::Visible;
+	}
+	if (!BadgeLabel.IsEmpty() || bWireDragOver)
+	{
+		return EVisibility::Visible;
+	}
+	// The empty pill: only on an input with no wire, as a Then pin's is only on one with no wire.
+	return GetPinObj()->LinkedTo.Num() == 0 ? EVisibility::Visible : EVisibility::Collapsed;
+}
+
 TSharedRef<SWidget> SBangoGraphPin::MakeJumpTag()
 {
 	if (GetPinObj() && GetPinObj()->Direction == EGPD_Input)
 	{
-		// An input: its node's label badge (made by merging a second wire into it: UBangoEdGraphSchema::TryCreateConnection).
+		// An input: its node's label badge (typed in, or made by merging a second wire into it:
+		// UBangoEdGraphSchema::TryCreateConnection). Empty, it's the faint pill: type a name to put a label here.
 		return SNew(SBangoJumpTag)
 			.ForInput(true)
-			.Visibility_Lambda([this]() { return GetBadgeNode() ? EVisibility::Visible : EVisibility::Collapsed; })
+			.Visibility(this, &SBangoGraphPin::GetInputTagVisibility)
+			.ShowWhenEmpty_Lambda([this]() { return bWireDragOver; }) // to drop a wire on, for a jump
 			.Label_Lambda([this]()
 			{
 				const UBangoEdGraphNode* Node = GetBadgeNode();
@@ -143,14 +228,15 @@ TSharedRef<SWidget> SBangoGraphPin::MakeJumpTag()
 			})
 			.OnSetLabel([this](const FString& NewLabel, FString& OutError)
 			{
-				UBangoEdGraphNode* Node = GetBadgeNode();
+				UBangoEdGraphNode* Node = GetBadgeHostNode();
 				if (!Node)
 				{
-					OutError = TEXT("This node has no label badge.");
+					OutError = TEXT("This node can't have a label badge.");
 					return false;
 				}
 				return Node->RenameInLabel(NewLabel, OutError);
 			})
+			.EmptyToolTip(LOCTEXT("LabelBadgeEmptyTip", "Label: type a name here to put a label just before this node (written 'label name;' on the line before it), so gotos, Then jumps and entries' -> can come here."))
 			.OnDrawn([this](const FVector2f& LineEnd)
 			{
 				if (UBangoEdGraphNode* Node = GetBadgeNode())
@@ -202,14 +288,7 @@ FVector2D SBangoGraphPin::GetJumpTagPosition() const
 	{
 		return FVector2D(-JumpTagGap, PinSize * 0.5f); // right-aligned: its right side this far left of the circle
 	}
-	float X = PinSize + JumpTagGap;
-	// After the end cap, when there's one.
-	const UBangoEdGraphNode* Node = GetJumpTagNode();
-	if (Node && Node->bSectionChainEnd)
-	{
-		X += EndCapSpace;
-	}
-	return FVector2D(X, PinSize * 0.5f);
+	return FVector2D(PinSize + JumpTagGap, PinSize * 0.5f);
 }
 
 FVector2D SBangoGraphPin::GetJumpTagSlotSize() const
@@ -240,20 +319,6 @@ int32 SBangoGraphPin::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedG
 	int32 MaxLayer = SGraphPin::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
 
 	const UEdGraphPin* Pin = GetPinObj();
-
-	// An unwired Then that ends its chain in a block with labelled sections (it means done;): a short bar beside the
-	// circle, as an end cap, so it's clear the script doesn't run on into the next section.
-	const UBangoEdGraphNode* CapNode = Pin ? Cast<UBangoEdGraphNode>(Pin->GetOwningNodeUnchecked()) : nullptr;
-	if (CapNode && CapNode->bSectionChainEnd && Pin->PinName == UBangoEdGraphNode::NextPinName && GetDirection() == EGPD_Output && !IsConnected())
-	{
-		const FVector2f PinExtent = AllottedGeometry.GetLocalSize();
-		const FVector2f CapSize(2.0f, PinExtent.Y + 4.0f);
-		FSlateDrawElement::MakeBox(OutDrawElements, MaxLayer + 1,
-			AllottedGeometry.ToPaintGeometry(CapSize, FSlateLayoutTransform(FVector2f(PinExtent.X + EndCapGap, -2.0f))),
-			FAppStyle::GetBrush("WhiteBrush"), ESlateDrawEffect::None,
-			InWidgetStyle.GetColorAndOpacityTint() * FBangoEditorStyle::GetDisconnectedPinColor() * 2.0f);
-		MaxLayer = MaxLayer + 1;
-	}
 
 	if (!bPaintsLabel || !Pin || !Pin->GetOwningNodeUnchecked() || UseLowDetailPinNames() || !FSlateApplication::IsInitialized())
 	{

@@ -491,6 +491,7 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 	{
 		FString Name;
 		FVector2f End;
+		/** Where a wire into it ends: its input pin (a compact label's knot). Wired jumps (below) end here. */
 		float Top = 0.0f;
 		float Bottom = 0.0f;
 		bool bSelected = false;

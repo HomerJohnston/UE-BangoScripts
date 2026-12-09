@@ -50,7 +50,7 @@ protected:
 /**
  * The knot of a compact label or goto (a name that starts with _; SBangoGraphNode's compact form). A label's is a
  * reroute's dot. A goto's is a diamond, and only its input is drawn, unless something is wired from its output. Red
- * with a compile error, faded while disabled; an end cap on a label's unwired output where its section's chain ends.
+ * with a compile error, faded while disabled.
  */
 class SBangoJumpKnotPin : public SBangoReroutePin
 {
@@ -62,9 +62,6 @@ public:
 
 	/** Whether the knot's output is drawn: a label's always, a goto's only while something is wired from it. */
 	static bool ShowsOutput(const UEdGraphNode* Node);
-
-	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
-		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 protected:
 	//~ Begin SGraphPin

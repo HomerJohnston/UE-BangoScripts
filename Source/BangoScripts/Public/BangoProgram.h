@@ -259,6 +259,10 @@ struct FBangoBlockInfo
 	TArray<int32> EntryIds;
 	/** Each entry's text key, for one keyed by its text (FBangoCommandSignature::EntryIdFromTextKey), else empty. */
 	TArray<FString> EntryKeys;
+	/** Each entry's `-> label`, or empty (FBangoCommandCall::GetEntryJump). */
+	TArray<FString> EntryGotoLabels;
+	/** Each entry's line, for messages. */
+	TArray<int32> EntryLines;
 	/** Each entry's Bango::EntryOnce, EntryFallback and EntryHasTarget bits. */
 	TArray<uint8> EntryStatic;
 	/** Each entry's flags of its block command's own (FBangoCommandSignature::EntryFlags): bit i for flag i. */
@@ -272,6 +276,27 @@ struct FBangoBlockInfo
 	TArray<FString> EntryGlobals;
 	/** Empty if only those globals can change its conditions' answers; else why a watched block is rechecked every frame. */
 	FString EntryPollReason;
+};
+
+/** Instructions [Begin, End) of a function's code. */
+struct FBangoCodeRange
+{
+	int32 Begin = 0;
+	int32 End = 0;
+	bool Contains(int32 IP) const { return IP >= Begin && IP < End; }
+	bool operator==(const FBangoCodeRange& Other) const { return Begin == Other.Begin && End == Other.End; }
+};
+
+/** A label of a function, for a jump taken at runtime (FBangoCommandCall::TakeJump): where it is, and what's around it. */
+struct FBangoLabelInfo
+{
+	FString Name;
+	int32 Address = 0;
+	int32 Line = 0;
+	/** The for and forEach loops and spawn blocks it's in: a jump to it must be taken inside each of them. */
+	TArray<FBangoCodeRange> Inside;
+	/** The block commands' blocks it's in (FBangoFunctionCode::Blocks): each must be open where a jump to it is taken. */
+	TArray<int32> CommandBlocks;
 };
 
 struct FBangoFunctionCode
@@ -302,6 +327,10 @@ struct FBangoFunctionCode
 	TArray<FBangoPlace> Places;
 	/** The block commands' blocks written in this function, in the order they're written. */
 	TArray<FBangoBlockInfo> Blocks;
+	/** Its labels, for jumps taken at runtime (FBangoCommandCall::TakeJump). */
+	TArray<FBangoLabelInfo> Labels;
+	/** Its spawn blocks' code: a jump taken in one must go to a label in it. */
+	TArray<FBangoCodeRange> SpawnRanges;
 	TArray<FBangoInstruction> Code;
 	/** One entry per instruction. */
 	TArray<FBangoDebugLoc> Debug;

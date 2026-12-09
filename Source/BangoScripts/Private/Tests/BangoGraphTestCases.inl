@@ -466,8 +466,6 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 			Expect(Doc.Main.Nodes[2].Next == INDEX_NONE && Doc.Main.Nodes[4].Next == INDEX_NONE, TEXT("sections: a goto and a hidden done end their chains"));
 			Expect(Doc.Main.Nodes[3].Kind == EBangoGraphNodeKind::Label && Doc.Main.Nodes[3].Next == 4 && Doc.Main.Nodes[5].Next == 6, TEXT("sections: each label heads its own chain"));
 			Expect(Doc.SectionHomes.Num() == 2 && Bango::FindMovedSections(Doc).Num() == 0, TEXT("sections: two sections, in the main script, not moved"));
-			const TArray<int32> Ends = Bango::FindSectionChainEnds(Doc.Main);
-			Expect(Ends.Num() == 2 && Ends.Contains(4) && Ends.Contains(6), TEXT("sections: end caps on the sections' last nodes, not on the goto"));
 			FString Text;
 			FString WriteError;
 			Expect(Bango::WriteGraphText(Doc, Text, WriteError), FString(TEXT("sections: write: ")) + WriteError);
@@ -487,6 +485,55 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 		FString MovedError;
 		Expect(bMovedBuilt && Bango::WriteGraphText(Moved, MovedText, MovedError) && MovedText.Contains(TEXT("\t\tgoto Skip;")) && MovedText.Contains(TEXT("\t\tlabel Skip;")),
 			FString(TEXT("sections: the section goes in the if's block:\n")) + MovedText);
+
+		// Kept entry jumps (EntryJumpsKeptWhen): a deferred call's `->` counts at the innermost command block around it,
+		// not the if between, so its section stays beside the command that takes the jump.
+		{
+			FBangoCommandTable KeptCommands;
+			FString AddError;
+			KeptCommands.Add(FBangoCommandSignature::Make(TEXT("QTalk")).Param(TEXT("Mode"), FBangoType::Int()).Block().Entries().EntryJumpsKeptWhen(TEXT("Mode"), TEXT("DEFER")), AddError);
+			const FString KeptSource = TEXT("Plain()\n{\n\tif (y)\n\t{\n\t\tQTalk(DEFER)\n\t\t{\n\t\t\t1 ID:1 Line(1) -> Pick;\n\t\t}\n\t}\n\tRunQ(0);\n\tdone;\n\tlabel Pick;\n\tTalk(\"p\");\n}\n");
+			FBangoGraphDocument Kept;
+			const bool bKeptBuilt = Bango::BuildGraph(KeptSource, TEXT("kept.bango"), Kept, Error);
+			const IBangoCommandLookup* OldCommands = Bango::GetGraphCommands();
+			Bango::SetGraphCommands(nullptr);
+			const TArray<FString> MovedWithout = bKeptBuilt ? Bango::FindMovedSections(Kept) : TArray<FString>();
+			Bango::SetGraphCommands(&KeptCommands);
+			const TArray<FString> MovedWith = bKeptBuilt ? Bango::FindMovedSections(Kept) : TArray<FString>();
+			FString KeptText;
+			FString KeptError;
+			const bool bKeptWritten = bKeptBuilt && Bango::WriteGraphText(Kept, KeptText, KeptError);
+			// An ordinary call (any other argument) is placed as before.
+			FBangoGraphDocument Plain;
+			FString PlainSource = KeptSource;
+			PlainSource.ReplaceInline(TEXT("QTalk(DEFER)"), TEXT("QTalk(0)"));
+			const bool bPlainBuilt = Bango::BuildGraph(PlainSource, TEXT("plain.bango"), Plain, Error);
+			const TArray<FString> MovedPlain = bPlainBuilt ? Bango::FindMovedSections(Plain) : TArray<FString>();
+			Bango::SetGraphCommands(OldCommands);
+			Expect(bKeptBuilt && MovedWithout.Num() == 1 && MovedWith.Num() == 0 && MovedPlain.Num() == 1,
+				FString::Printf(TEXT("sections: a deferred call's sections stay in its command block (moved without the command known: %d, with: %d, ordinary call: %d). %s"),
+					MovedWithout.Num(), MovedWith.Num(), MovedPlain.Num(), *Error.ToString()));
+			Expect(bKeptWritten && KeptText.Contains(TEXT("\tdone;\n\n\tlabel Pick;")), FString(TEXT("sections: a deferred call's section is written in the command block:\n")) + KeptText + KeptError);
+		}
+
+		// A section only disconnected code jumps to (and one only it jumps to) can't be reached: it's written as
+		// disconnected (//~) too, not as part of the script.
+		{
+			FBangoGraphDocument Dead;
+			const FString DeadSource = TEXT("if (true)\n{\n}\ndone;\n\nlabel asd;\nSpeech()\n{\n\t01 @guybrush Say(TEXT(\"ZUK405\", \"Hi.\")) -> more;\n}\n\nlabel more;\nTalk(\"more\");\n\n//~ WriteLog() -> asd;\n");
+			const bool bDeadBuilt = Bango::BuildGraph(DeadSource, TEXT("dead.bango"), Dead, Error);
+			FString DeadText;
+			FString DeadError;
+			const bool bDeadWritten = bDeadBuilt && Bango::WriteGraphText(Dead, DeadText, DeadError);
+			Expect(bDeadWritten && DeadText.Contains(TEXT("//~ label asd;")) && DeadText.Contains(TEXT("//~ label more;")) && DeadText.Contains(TEXT("//~ WriteLog() -> asd;"))
+				&& !DeadText.Contains(TEXT("\nlabel ")) && !DeadText.Contains(TEXT("\ndone;")),
+				FString(TEXT("sections: ones only disconnected code jumps to are disconnected too:\n")) + DeadText + DeadError + Error.ToString());
+			FBangoGraphDocument Again;
+			FString AgainText;
+			Expect(bDeadWritten && Bango::BuildGraph(DeadText, TEXT("dead2.bango"), Again, Error) && Bango::WriteGraphText(Again, AgainText, DeadError)
+				&& AgainText.Equals(DeadText, ESearchCase::CaseSensitive),
+				FString(TEXT("sections: disconnected sections read back as they were written:\n--- first ---\n")) + DeadText + TEXT("--- again ---\n") + AgainText + DeadError);
+		}
 
 		// No gotos at all, and nothing wired from Script Start: done; first, then the sections.
 		FBangoGraphDocument Empty;

@@ -199,8 +199,8 @@ struct FBangoNodeDecoratorContext
 	 * it's set; red when it's set where it doesn't belong (a fallback out of place, or a flag the command doesn't
 	 * declare), to be taken off; clicked, it's set or cleared (SetEntryFlag, SetEntryCustomFlag: turning one on turns
 	 * off those it excludes) as one undoable change, and a refusal is reported in a notification. Not clickable while a
-	 * game plays in the editor. For MakeRowsArea or MakeFieldsArea; the decorator places it, and decides when an off
-	 * one shows (FBangoHoverReveal gives the once badge's timing).
+	 * game plays in the editor. For MakeRowsArea or MakeFieldsArea; the decorator places it, and decides when it shows
+	 * (a node's once badge: while on; off, only while the node is selected, SBangoEntryDragRow::AreControlsShown).
 	 */
 	TFunction<TSharedRef<SWidget>(int32 Entry, const FString& FlagName)> MakeEntryFlagToggle;
 	/**
@@ -366,7 +366,12 @@ namespace Bango::NodePins
 	extern BANGOSCRIPTSSCRIPTEDITOR_API const FName Body;
 	/** The `default:` entry's output (it isn't also Entry(N)). */
 	extern BANGOSCRIPTSSCRIPTEDITOR_API const FName Default;
-	/** Entry Entry's output (counted as EntryConditions is): Entry0, Entry1, ... */
+	/**
+	 * Entry Entry's output (counted as EntryConditions is): Entry0, Entry1, ... For an entry drawn in its row (its
+	 * statements aren't nodes), it's the entry's jump pin (spec v0.208): wiring it to a node makes the entry jump there
+	 * (`-> label`, giving the node an automatic badge `_001` if it has no label), and Alt+click takes the jump off. The
+	 * jump is shown as any other: the entry's jump tag (MakeEntryJumpTag) and a goto line (v0.210).
+	 */
 	BANGOSCRIPTSSCRIPTEDITOR_API FName Entry(int32 Entry);
 	/** The output of statement Index of entry Entry, drawn in its row (one with a block of its own): Entry0.Statement1. */
 	BANGOSCRIPTSSCRIPTEDITOR_API FName Statement(int32 Entry, int32 Index);

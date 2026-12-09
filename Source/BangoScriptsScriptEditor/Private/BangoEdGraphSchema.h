@@ -47,10 +47,10 @@ public:
 	//~ Begin UEdGraphSchema
 	virtual const FPinConnectionResponse CanCreateConnection(const UEdGraphPin* PinA, const UEdGraphPin* PinB) const override;
 	/**
-	 * Wiring an output into an input that already has a wire asks "Add Label and merge?": yes gives the input's node a
-	 * label (its badge, `_L001` and so on; or the label it already is), and turns the wire already there and the new
-	 * one into jumps to it (each its Then jump, or a compact Go To node on a pin that can't carry one): nothing stays
-	 * wired into it. No: nothing.
+	 * Dropped on an input's pin, a wire is an ordinary wire (replacing the one there, as each input has one). Dropped on
+	 * its label badge (IsBadgeDrop), the output jumps to the node's label instead (its Then jump, or a compact Go To node
+	 * on a pin that can't carry one), giving the node an automatic badge (`_001`) if it has none; a wire already into
+	 * it stays. An entry's pin always jumps (UBangoEdGraphNode::JumpEntryTo).
 	 */
 	virtual bool TryCreateConnection(UEdGraphPin* PinA, UEdGraphPin* PinB) const override;
 	virtual FLinearColor GetPinTypeColor(const FEdGraphPinType& PinType) const override;
@@ -75,4 +75,27 @@ public:
 	/** Double-clicking a wire puts a reroute node on it there, like in Blueprint. */
 	virtual void OnPinConnectionDoubleCicked(UEdGraphPin* PinA, UEdGraphPin* PinB, const FVector2f& GraphPosition) const override;
 	//~ End UEdGraphSchema
+
+	/**
+	 * Set by SBangoGraphPin while a dragged wire is over an input's label badge (null when it's over the pin, or
+	 * anywhere else): CanCreateConnection and TryCreateConnection then make a jump to the label, not a wire.
+	 */
+	static void SetBadgeDropPin(const UEdGraphPin* Pin);
+	/** Whether a wire dragged to InputPin is over its label badge (SetBadgeDropPin), during a drag. */
+	static bool IsBadgeDrop(const UEdGraphPin* InputPin);
+
+	/** How a wire from OutputPin dropped on a label badge jumps there. */
+	enum class EBadgeJump : uint8
+	{
+		/** The node's Then pin carries the jump: `statement -> label;`. */
+		ThenJump,
+		/** A Go To node's own label is filled in. */
+		FillGoto,
+		/** Any other pin (not the node's end: an If's Then or Else, a loop's Do, ...): a full Go To node after it, to an explicit label (`L001`). */
+		GotoNode,
+	};
+	static EBadgeJump GetBadgeJump(const UEdGraphPin* OutputPin);
+
+private:
+	static const UEdGraphPin* BadgeDropPin;
 };

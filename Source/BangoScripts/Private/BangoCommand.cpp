@@ -544,6 +544,80 @@ FBangoCommandSignature& FBangoCommandSignature::UniqueId()
 	return *this;
 }
 
+FBangoCommandSignature& FBangoCommandSignature::OpensUnbrokenRun(const FString& RunName)
+{
+	OpensRuns.AddUnique(RunName);
+	return *this;
+}
+
+FBangoCommandSignature& FBangoCommandSignature::ClosesUnbrokenRun(const FString& RunName)
+{
+	ClosesRuns.AddUnique(RunName);
+	return *this;
+}
+
+FBangoCommandSignature& FBangoCommandSignature::EntryJumpsKeptWhen(const FString& ParamName, const FString& Value)
+{
+	KeptJumpsParam = ParamName;
+	KeptJumpsValue = Value;
+	return *this;
+}
+
+// ---- Kept jumps and entries, as values: "<kind>\n<part>\n<part>..." (names have no line breaks) ----
+
+FBangoValue FBangoKeptJump::ToValue() const
+{
+	return FBangoValue::MakeString(FString::Printf(TEXT("keptJump\n%s\n%s\n%d"), *Label, *Function, Line));
+}
+
+bool FBangoKeptJump::FromValue(const FBangoValue& Value, FBangoKeptJump& Out)
+{
+	if (Value.IsNil() || Value.GetType() != FBangoType::String())
+	{
+		return false;
+	}
+	TArray<FString> Parts;
+	Value.GetString().ParseIntoArray(Parts, TEXT("\n"), false);
+	if (Parts.Num() != 4 || Parts[0] != TEXT("keptJump") || Parts[1].IsEmpty())
+	{
+		return false;
+	}
+	Out.Label = Parts[1];
+	Out.Function = Parts[2];
+	Out.Line = 0;
+	for (int32 At = 0; At < Parts[3].Len(); ++At)
+	{
+		const TCHAR Char = Parts[3][At];
+		if (Char < TEXT('0') || Char > TEXT('9'))
+		{
+			return false;
+		}
+		Out.Line = Out.Line * 10 + (Char - TEXT('0'));
+	}
+	return true;
+}
+
+FBangoValue FBangoKeptEntry::ToValue() const
+{
+	return FBangoValue::MakeString(TEXT("keptEntry\n") + Key);
+}
+
+bool FBangoKeptEntry::FromValue(const FBangoValue& Value, FBangoKeptEntry& Out)
+{
+	if (Value.IsNil() || Value.GetType() != FBangoType::String())
+	{
+		return false;
+	}
+	const FString& Text = Value.GetString();
+	const FString Prefix = TEXT("keptEntry\n");
+	if (!Text.StartsWith(*Prefix, ESearchCase::CaseSensitive) || Text.Len() == Prefix.Len())
+	{
+		return false;
+	}
+	Out.Key = Text.Mid(Prefix.Len());
+	return true;
+}
+
 FBangoCommandSignature& FBangoCommandSignature::EntryFlag(const FString& FlagName, const FText& Label, const FText& ToolTip, FName IconStyle, FName IconBrush, const TArray<FString>& Excludes)
 {
 	FBangoEntryFlagInfo& Flag = EntryFlags.AddDefaulted_GetRef();
@@ -751,6 +825,35 @@ bool FBangoCommandTable::Add(const FBangoCommand& Command, FString& OutError)
 				OutError = FString::Printf(TEXT("'%s': its entry flag '%s' excludes '%s', which isn't once, fallback or one of its flags (EntryFlag)."), *Name, *Flag.Name, *Excluded);
 				return false;
 			}
+		}
+	}
+	for (const FString& Run : Command.Signature.OpensRuns)
+	{
+		if (Run.IsEmpty() || Command.Signature.ClosesRuns.Contains(Run))
+		{
+			OutError = FString::Printf(TEXT("'%s' opens and closes the unbroken run '%s' (OpensUnbrokenRun, ClosesUnbrokenRun): a run is opened by one command and closed by another."), *Name, *Run);
+			return false;
+		}
+	}
+	if (Command.Signature.ClosesRuns.Contains(FString()))
+	{
+		OutError = FString::Printf(TEXT("'%s' closes an unbroken run with no name (ClosesUnbrokenRun)."), *Name);
+		return false;
+	}
+	if (Command.UnbrokenRunEnded && Command.Signature.OpensRuns.Num() == 0)
+	{
+		OutError = FString::Printf(TEXT("'%s' has an UnbrokenRunEnded handler, but opens no unbroken run (OpensUnbrokenRun)."), *Name);
+		return false;
+	}
+	if (!Command.Signature.KeptJumpsParam.IsEmpty())
+	{
+		const FString& KeptParam = Command.Signature.KeptJumpsParam;
+		if (!Command.Signature.bEntries || Command.Signature.KeptJumpsValue.IsEmpty()
+			|| !Command.Signature.Params.ContainsByPredicate([&KeptParam](const FBangoCommandParam& Each) { return Each.Name.Equals(KeptParam, ESearchCase::CaseSensitive); }))
+		{
+			OutError = FString::Printf(TEXT("'%s' keeps its entries' jumps when '%s' is '%s' (EntryJumpsKeptWhen), but it doesn't take entries, has no parameter of that name, or gives no value."),
+				*Name, *KeptParam, *Command.Signature.KeptJumpsValue);
+			return false;
 		}
 	}
 	if (Command.EntryEnded && !Command.Signature.bEntries)

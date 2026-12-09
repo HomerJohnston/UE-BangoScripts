@@ -667,4 +667,39 @@ private:
 	void ReadUsedUpEntries(int32 Block, TArray<int64>& Values, const FBangoGlobalStore& Globals) const;
 	/** The command is waiting at an entry's `->` close (CloseBlock with B = 2): it closes as at its end, then the jump. */
 	bool IsPendingArrowClose() const;
+
+	// ---- Unbroken runs (FBangoCommandSignature::OpensUnbrokenRun) and kept jumps (FBangoCommandCall::TakeJump) ----
+	/** An unbroken run that's open: no waiting until a command closes it. Not saved: a run is never open while the instance waits. */
+	struct FOpenRun
+	{
+		FString Name;
+		/** The command that opened it, told if the instance ends with it open (FBangoCommand::UnbrokenRunEnded). */
+		const FBangoCommand* Command = nullptr;
+		FString CommandName;
+		int32 Line = 0;
+	};
+	TArray<FOpenRun> OpenRuns;
+	/** A jump a command took (FBangoCommandCall::TakeJump), to go to once the command is finished with. Never saved. */
+	FBangoKeptJump JumpToTake;
+	/** The line of the instruction being run (CurrentIP), or 0. */
+	int32 GetCurrentLine() const;
+	/** The command registered as Name, among those this instance calls, or null. */
+	const FBangoCommand* FindBoundCommand(const FString& Name) const;
+	/** Before the instance waits on What (a command, or waitUntil): fails, naming the run, if an unbroken run is open. */
+	bool FailIfRunOpen(const FString& What);
+	/** A command that closes runs (FBangoCommandSignature::ClosesUnbrokenRun) is called: they close. */
+	void CloseRuns(const FBangoCommandSignature& Signature);
+	/** The instance has finished: fine if no run is open, else it fails, saying which. */
+	void FinishRunning();
+	/** The instance has ended (finished, failed or stopped) with runs open: tells the commands that opened them. */
+	void NotifyRunsEnded();
+	/** After a handler: the runs it opened (OpenUnbrokenRun) and the jump it took (TakeJump), checked and kept. */
+	bool TakeRunAndJumpRequests(FBangoCommandCall& Call, EBangoCommandResult Result, const FString& CommandName);
+	/** After a command is finished with: goes to the jump it took, if it took one. */
+	bool GoToJumpTaken(const FString& CommandName);
+	/** FBangoCommandCall::GetEntryJump and KeepEntry. */
+	TOptional<FBangoKeptJump> GetEntryJump(int32 Block, int32 Entry) const;
+	FBangoKeptEntry KeepEntry(int32 Block, int32 Entry) const;
+	/** FBangoCommandCall::UseUpKeptEntry: changes the globals the instance runs with (not the instance). */
+	bool UseUpKeptEntry(const FBangoKeptEntry& Entry, bool bAsRan) const;
 };

@@ -606,12 +606,14 @@ bool UBangoEdGraphNode::SetEntryGoto(int32 Entry, const FString& Label, FString&
 		return true;
 	}
 	const FScopedTransaction Transaction(LOCTEXT("SetEntryGoto", "Set Entry Jump"));
+	const FString Old = EntryGotos[Entry].TrimStartAndEnd();
 	Modify();
 	EntryGotos[Entry] = Trimmed;
 	UpdateLayout();
 	if (UEdGraph* Graph = GetGraph())
 	{
 		Graph->NotifyNodeChanged(this);
+		RemoveUnusedAutoBadge(Graph, Old); // an automatic badge that only stood for this entry's wire
 	}
 	return true;
 }
@@ -619,6 +621,140 @@ bool UBangoEdGraphNode::SetEntryGoto(int32 Entry, const FString& Label, FString&
 namespace BangoEdGraphNodePrivate
 {
 	static UBangoEdGraphNode* MakeNodeLike(const UBangoEdGraphNode& From, UEdGraph* Graph, EBangoGraphNodeKind Kind, const FString& Text, const FVector2f& Position);
+}
+
+bool UBangoEdGraphNode::HasJumpsTo(const UEdGraph* Graph, const FString& Name)
+{
+	const FString Trimmed = Name.TrimStartAndEnd();
+	for (int32 i = 0; Graph && !Trimmed.IsEmpty() && i < Graph->Nodes.Num(); ++i)
+	{
+		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Graph->Nodes[i]);
+		if (Node && ((Node->GetKind() == EBangoGraphNodeKind::Goto && Node->Text.TrimStartAndEnd().Equals(Trimmed, ESearchCase::CaseSensitive))
+			|| Node->ThenGoto.TrimStartAndEnd().Equals(Trimmed, ESearchCase::CaseSensitive)
+			|| Node->EntryGotos.ContainsByPredicate([&Trimmed](const FString& Goto) { return Goto.TrimStartAndEnd().Equals(Trimmed, ESearchCase::CaseSensitive); })))
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void UBangoEdGraphNode::RemoveUnusedAutoBadge(UEdGraph* Graph, const FString& Name)
+{
+	const FString Trimmed = Name.TrimStartAndEnd();
+	if (!Graph || !IsGeneratedLabelName(Trimmed) || HasJumpsTo(Graph, Trimmed))
+	{
+		return;
+	}
+	for (UEdGraphNode* Each : Graph->Nodes)
+	{
+		UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Each);
+		if (Node && Node->InLabel.TrimStartAndEnd().Equals(Trimmed, ESearchCase::CaseSensitive))
+		{
+			Node->Modify();
+			Node->InLabel.Reset();
+			Node->UpdateLayout();
+			Graph->NotifyNodeChanged(Node);
+		}
+	}
+}
+
+bool UBangoEdGraphNode::IsGeneratedLabelName(const FString& Name)
+{
+	const FString Trimmed = Name.TrimStartAndEnd();
+	if (Bango::IsAutoLabelName(Trimmed))
+	{
+		return true;
+	}
+	if (Trimmed.Len() < 2 || Trimmed[0] != TEXT('L'))
+	{
+		return false;
+	}
+	for (int32 i = 1; i < Trimmed.Len(); ++i)
+	{
+		if (!FChar::IsDigit(Trimmed[i]))
+		{
+			return false;
+		}
+	}
+	return true;
+}
+
+TArray<FString> UBangoEdGraphNode::GetJumpLabels() const
+{
+	TArray<FString> Jumps;
+	const auto Add = [&Jumps](const FString& Jump)
+	{
+		if (!Jump.TrimStartAndEnd().IsEmpty())
+		{
+			Jumps.AddUnique(Jump.TrimStartAndEnd());
+		}
+	};
+	if (GetKind() == EBangoGraphNodeKind::Goto)
+	{
+		Add(Text);
+	}
+	Add(ThenGoto);
+	for (const FString& EntryGoto : EntryGotos)
+	{
+		Add(EntryGoto);
+	}
+	return Jumps;
+}
+
+bool UBangoEdGraphNode::IsEntryJumpPin(const UEdGraphPin* Pin, int32* OutEntry) const
+{
+	const int32 Entry = Pin && Pin->Direction == EGPD_Output && IsEntries() ? GetCaseOfPin(Pin) : INDEX_NONE;
+	if (Entry == INDEX_NONE || !IsEntryInRow(Entry) || IsDefaultEntry(Entry))
+	{
+		return false;
+	}
+	if (OutEntry)
+	{
+		*OutEntry = Entry;
+	}
+	return true;
+}
+
+bool UBangoEdGraphNode::JumpEntryTo(int32 Entry, UBangoEdGraphNode* Target)
+{
+	SyncEntryData();
+	UEdGraph* Graph = GetGraph();
+	if (!Graph || !Target || Target == this || !EntryGotos.IsValidIndex(Entry))
+	{
+		return false;
+	}
+	FString Name;
+	if (Target->GetKind() == EBangoGraphNodeKind::Label)
+	{
+		Name = Target->Text.TrimStartAndEnd();
+	}
+	else if (Target->CanHaveLabelBadge())
+	{
+		Name = Target->InLabel.TrimStartAndEnd();
+		if (Name.IsEmpty())
+		{
+			Name = MakeAutoLabelName(Graph);
+			Target->Modify();
+			Target->InLabel = Name;
+			Target->UpdateLayout();
+			Graph->NotifyNodeChanged(Target);
+		}
+	}
+	if (Name.IsEmpty())
+	{
+		return false;
+	}
+	const FString Old = EntryGotos[Entry].TrimStartAndEnd();
+	Modify();
+	EntryGotos[Entry] = Name;
+	UpdateLayout();
+	Graph->NotifyNodeChanged(this);
+	if (!Old.Equals(Name, ESearchCase::CaseSensitive))
+	{
+		RemoveUnusedAutoBadge(Graph, Old);
+	}
+	return true;
 }
 
 bool UBangoEdGraphNode::CanHaveThenJump() const
@@ -690,6 +826,7 @@ bool UBangoEdGraphNode::SetThenGoto(const FString& Label, FString& OutError)
 		return true;
 	}
 	const FScopedTransaction Transaction(Trimmed.IsEmpty() ? LOCTEXT("RemoveThenJump", "Remove Jump") : LOCTEXT("SetThenJump", "Jump to Label"));
+	const FString OldGoto = ThenGoto.TrimStartAndEnd();
 	Modify();
 	ThenGoto = Trimmed;
 	if (!Trimmed.IsEmpty() && Next && Next->LinkedTo.Num() > 0)
@@ -708,6 +845,10 @@ bool UBangoEdGraphNode::SetThenGoto(const FString& Label, FString& OutError)
 	if (UEdGraph* Graph = GetGraph())
 	{
 		Graph->NotifyNodeChanged(this);
+		if (!OldGoto.Equals(Trimmed, ESearchCase::CaseSensitive))
+		{
+			RemoveUnusedAutoBadge(Graph, OldGoto); // an automatic badge that only stood for this jump's wire
+		}
 	}
 	return true;
 }
@@ -875,6 +1016,16 @@ bool UBangoEdGraphNode::FillUniqueIds(bool bReplaceAll)
 
 FString UBangoEdGraphNode::MakeAutoLabelName(const UEdGraph* Graph)
 {
+	return MakeFreeLabelName(Graph, TEXT("_"));
+}
+
+FString UBangoEdGraphNode::MakeExplicitLabelName(const UEdGraph* Graph)
+{
+	return MakeFreeLabelName(Graph, TEXT("L"));
+}
+
+FString UBangoEdGraphNode::MakeFreeLabelName(const UEdGraph* Graph, const TCHAR* Prefix)
+{
 	TSet<FString> Used;
 	for (int32 i = 0; Graph && i < Graph->Nodes.Num(); ++i)
 	{
@@ -893,7 +1044,7 @@ FString UBangoEdGraphNode::MakeAutoLabelName(const UEdGraph* Graph)
 	}
 	for (int32 Number = 1;; ++Number)
 	{
-		const FString Name = FString::Printf(TEXT("_%03d"), Number);
+		const FString Name = FString::Printf(TEXT("%s%03d"), Prefix, Number);
 		if (!Used.Contains(Name))
 		{
 			return Name;
@@ -906,9 +1057,9 @@ bool UBangoEdGraphNode::RenameInLabel(const FString& NewName, FString& OutError)
 	const FString OldName = InLabel.TrimStartAndEnd();
 	const FString Trimmed = NewName.TrimStartAndEnd();
 	UEdGraph* Graph = GetGraph();
-	if (!Graph || !CanHaveLabelBadge() || OldName.IsEmpty())
+	if (!Graph || !CanHaveLabelBadge())
 	{
-		OutError = TEXT("This node has no label badge.");
+		OutError = TEXT("This node can't have a label badge.");
 		return false;
 	}
 	if (Trimmed.Equals(OldName, ESearchCase::CaseSensitive))
@@ -950,6 +1101,16 @@ bool UBangoEdGraphNode::RenameInLabel(const FString& NewName, FString& OutError)
 	{
 		OutError = FString::Printf(TEXT("This graph already has a label %s."), *Trimmed);
 		return false;
+	}
+	if (OldName.IsEmpty())
+	{
+		// A new badge: jumps already naming it (a missing label) come here now.
+		const FScopedTransaction Transaction(LOCTEXT("AddLabelBadge", "Add Label"));
+		Modify();
+		InLabel = Trimmed;
+		UpdateLayout();
+		Graph->NotifyNodeChanged(this);
+		return true;
 	}
 	const FScopedTransaction Transaction(LOCTEXT("RenameLabelBadge", "Rename Label"));
 	RenameLabelInGraph(Graph, OldName, Trimmed);
@@ -1138,9 +1299,11 @@ void UBangoEdGraphNode::PinConnectionListChanged(UEdGraphPin* Pin)
 	Super::PinConnectionListChanged(Pin);
 	if (Pin && Pin == GetNextPin() && Pin->LinkedTo.Num() > 0 && !ThenGoto.IsEmpty())
 	{
-		// Wired: what follows runs instead of the jump.
+		// Wired: what follows runs instead of the jump (and an automatic badge nothing else jumps to goes with it).
+		const FString Old = ThenGoto.TrimStartAndEnd();
 		Modify();
 		ThenGoto.Reset();
+		RemoveUnusedAutoBadge(GetGraph(), Old);
 	}
 }
 

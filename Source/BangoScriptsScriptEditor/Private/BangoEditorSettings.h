@@ -2,6 +2,7 @@
 
 #include "CoreMinimal.h"
 #include "Engine/DeveloperSettings.h"
+#include "BangoGraph.h"
 #include "BangoEditorSettings.generated.h"
 
 /**
@@ -115,4 +116,27 @@ public:
 	float GotoLineDash = 6.0f;
 	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines", ClampMin = "1.0", ClampMax = "64.0"))
 	float GotoLineGap = 5.0f;
+
+	/**
+	 * Show the empty jump tags in the graph: the faint grey pill beside a free Then pin, an entry's `->` with no label,
+	 * and left of a free input (to type a label badge in). Off, they're hidden, and only tags with a label show. Also a
+	 * checkbox in the script editor's toolbar (Appearance).
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Appearance", meta = (DisplayName = "Show Empty Label Badges"))
+	bool bShowEmptyLabelBadges = false;
+
+	/**
+	 * Collapse labels with an automatic name (`_` and digits, `_001`, as merging wires or wiring a jump makes): their
+	 * badges and the jump tags going to them show just their arrow, and their compact Go To and Label nodes no name.
+	 * Click such a tag (or double-click a compact node's arrow) to show the name and type in it. Also a checkbox in
+	 * the script editor's toolbar (Appearance).
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Appearance", meta = (DisplayName = "Collapse Automatic Labels"))
+	bool bCollapseAutomaticLabels = false;
+
+	/** Whether Name is shown, by this setting: not an automatic one while Collapse Automatic Labels is on. */
+	static bool ShowsLabelName(const FString& Name)
+	{
+		return !GetDefault<UBangoEditorSettings>()->bCollapseAutomaticLabels || !Bango::IsAutoLabelName(Name.TrimStartAndEnd());
+	}
 };

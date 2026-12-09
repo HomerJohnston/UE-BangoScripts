@@ -592,8 +592,6 @@ private:
 	void CheckMovedNodes();
 	/** Says which labelled sections saving would move to another block (Bango::FindMovedSections), for a document just read from text. */
 	void WarnOfMovedSections(const FBangoGraphDocument& Document);
-	/** Marks the nodes whose unwired Then gets an end cap (Bango::FindSectionChainEnds); Nodes as BuildCurrentDocument gives them. */
-	void UpdateSectionChainEnds(const FBangoGraphDocument& Document, const TArray<TArray<class UBangoEdGraphNode*>>& Nodes);
 
 	// Script text pane
 	TSharedRef<SWidget> MakeTextPane();

@@ -178,27 +178,6 @@ FSlateColor SBangoJumpKnotPin::GetPinColor() const
 	return Color;
 }
 
-int32 SBangoJumpKnotPin::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
-	FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
-{
-	int32 MaxLayer = SBangoReroutePin::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
-	// A label's unwired output where its section's chain ends (it means done;): a short bar just right of the knot,
-	// as an unwired Then pin's end cap (SBangoGraphPin::OnPaint).
-	const UEdGraphPin* Pin = GetPinObj();
-	const UBangoEdGraphNode* Node = Pin ? Cast<UBangoEdGraphNode>(Pin->GetOwningNodeUnchecked()) : nullptr;
-	if (Node && Node->bSectionChainEnd && Pin->Direction == EGPD_Output && !IsConnected())
-	{
-		const FVector2f Extent = AllottedGeometry.GetLocalSize();
-		const FVector2f CapSize(2.0f, Extent.Y + 4.0f);
-		FSlateDrawElement::MakeBox(OutDrawElements, MaxLayer + 1,
-			AllottedGeometry.ToPaintGeometry(CapSize, FSlateLayoutTransform(FVector2f(Extent.X + 2.0f, -2.0f))),
-			FAppStyle::GetBrush("WhiteBrush"), ESlateDrawEffect::None,
-			InWidgetStyle.GetColorAndOpacityTint() * FBangoEditorStyle::GetDisconnectedPinColor() * 2.0f);
-		MaxLayer = MaxLayer + 1;
-	}
-	return MaxLayer;
-}
-
 FSlateColor SBangoReroutePin::GetPinColor() const
 {
 	const UEdGraphPin* Pin = GetPinObj();

@@ -2,6 +2,8 @@
 
 #include "CoreMinimal.h"
 
+class IBangoCommandLookup;
+
 /**
  * The node-graph form of a Bango script, used by the graph editor.
  *
@@ -434,11 +436,13 @@ namespace Bango
 	BANGOSCRIPTS_API TArray<FString> FindMovedSections(const FBangoGraphDocument& Document);
 
 	/**
-	 * The nodes of Graph whose unwired Then ends a chain in a block that has labelled sections (so it means `done;`),
-	 * not counting gotos and the like, which end it anyway. The entry node is one when the graph's own block has
-	 * sections and nothing is wired from it. The editor draws an end cap on those pins.
+	 * The commands WriteGraphText and FindMovedSections ask about calls, for where labelled sections go: a command whose
+	 * entries' jumps are kept for later (FBangoCommandSignature::EntryJumpsKeptWhen). The runtime module sets its own
+	 * command table when it starts; null (as in a program without it) places every section by where its jumps are written.
 	 */
-	BANGOSCRIPTS_API TArray<int32> FindSectionChainEnds(const FBangoGraph& Graph);
+	BANGOSCRIPTS_API void SetGraphCommands(const IBangoCommandLookup* Commands);
+	BANGOSCRIPTS_API const IBangoCommandLookup* GetGraphCommands();
+
 
 	/** The label a node is: a Label node's name, or another node's badge (FBangoGraphNode::InLabel); empty for none. */
 	BANGOSCRIPTS_API FString GetNodeLabel(const FBangoGraphNode& Node);

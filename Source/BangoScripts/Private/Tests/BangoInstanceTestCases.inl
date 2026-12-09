@@ -2115,6 +2115,14 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 		// entries it chooses; <once> (and the command's UseUpEntry) use an entry up from the block's next opening; `->` closes, then jumps.
 		{
 			TArray<FString> EntryLog;
+			// QTalk's queue (deferred prompts): each option's entry ID, kept jump and kept entry.
+			struct FQueuedEntry
+			{
+				int32 Id = 0;
+				FBangoKeptJump Jump;
+				FBangoKeptEntry Kept;
+			};
+			TArray<FQueuedEntry> Queue;
 			FBangoCommandTable EntryTable;
 			bool bEntryTableMade = true;
 			bool bFlag = false;
@@ -2394,6 +2402,91 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				Plain.Signature = FBangoCommandSignature::Make(TEXT("Plain")).Block();
 				Plain.Start = [](FBangoCommandCall&) { return EBangoCommandResult::Done; };
 				AddEntryCommand(Plain);
+
+				// QTalk(Mode) { entries }: Mode 0 runs slot 0's candidate, as an ordinary prompt; Mode 1 (DEFER) queues each
+				// slot's candidate with its kept jump (and its kept entry, for a <once> one), opens the run 'Q', and ends.
+				FBangoCommand QTalk;
+				QTalk.Signature = FBangoCommandSignature::Make(TEXT("QTalk")).Param(TEXT("Mode"), FBangoType::Int()).Block().Entries()
+					.OpensUnbrokenRun(TEXT("Q")).EntryJumpsKeptWhen(TEXT("Mode"), TEXT("DEFER"));
+				QTalk.Start = [&EntryLog, &Queue](FBangoCommandCall& Call)
+				{
+					if (Call.Args[0].GetInt() == 0)
+					{
+						const int32 First = Call.GetSlotCandidate(0);
+						if (First >= 0)
+						{
+							Call.RunEntry(First);
+						}
+						return EBangoCommandResult::Done;
+					}
+					FString Ids;
+					for (int32 Slot = 0; Slot < Call.GetSlotCount(); ++Slot)
+					{
+						const int32 Candidate = Call.GetSlotCandidate(Slot);
+						if (Candidate >= 0)
+						{
+							FQueuedEntry& Queued = Queue.AddDefaulted_GetRef();
+							Queued.Id = Call.GetEntryId(Candidate);
+							TOptional<FBangoKeptJump> Jump = Call.GetEntryJump(Candidate);
+							Queued.Jump = Jump.IsSet() ? Jump.GetValue() : FBangoKeptJump();
+							Queued.Kept = Call.IsEntryOnce(Candidate) ? Call.KeepEntry(Candidate) : FBangoKeptEntry();
+							Ids += FString::Printf(TEXT(" %d"), Queued.Id);
+						}
+					}
+					EntryLog.Add(TEXT("queue") + Ids);
+					Call.OpenUnbrokenRun(TEXT("Q"));
+					return EBangoCommandResult::Done;
+				};
+				QTalk.UnbrokenRunEnded = [&EntryLog, &Queue](FBangoCommandCall& Call)
+				{
+					EntryLog.Add(TEXT("ended ") + Call.RunName);
+					Queue.Reset();
+					return EBangoCommandResult::Done;
+				};
+				AddEntryCommand(QTalk);
+
+				// RunQ(Pick): closes the run 'Q', waits a frame with the picked option kept as values, then uses it up (if
+				// it's kept) and takes its jump.
+				FBangoCommand RunQ;
+				RunQ.Signature = FBangoCommandSignature::Make(TEXT("RunQ")).Param(TEXT("Pick"), FBangoType::Int()).ClosesUnbrokenRun(TEXT("Q"));
+				RunQ.Start = [&EntryLog, &Queue](FBangoCommandCall& Call)
+				{
+					const int32 Picked = (int32)Call.Args[0].GetInt();
+					if (!Queue.IsValidIndex(Picked))
+					{
+						EntryLog.Add(TEXT("runq none"));
+						Queue.Reset();
+						return EBangoCommandResult::Done;
+					}
+					Call.LatentState.Add(Queue[Picked].Jump.ToValue());
+					Call.LatentState.Add(Queue[Picked].Kept.IsSet() ? Queue[Picked].Kept.ToValue() : FBangoValue::MakeString(FString()));
+					Queue.Reset();
+					return EBangoCommandResult::Pending;
+				};
+				RunQ.Poll = [&EntryLog](FBangoCommandCall& Call)
+				{
+					FBangoKeptJump Jump;
+					FBangoKeptEntry Kept;
+					const bool bJump = Call.LatentState.Num() == 2 && FBangoKeptJump::FromValue(Call.LatentState[0], Jump);
+					if (Call.LatentState.Num() == 2 && FBangoKeptEntry::FromValue(Call.LatentState[1], Kept))
+					{
+						Call.UseUpKeptEntry(Kept);
+					}
+					EntryLog.Add(FString::Printf(TEXT("runq %s"), bJump ? *Jump.Label : TEXT("-")));
+					if (bJump)
+					{
+						Call.TakeJump(Jump);
+					}
+					return EBangoCommandResult::Done;
+				};
+				AddEntryCommand(RunQ);
+
+				// Waiter(): waits one frame.
+				FBangoCommand Waiter;
+				Waiter.Signature = FBangoCommandSignature::Make(TEXT("Waiter"));
+				Waiter.Start = [](FBangoCommandCall&) { return EBangoCommandResult::Pending; };
+				Waiter.Poll = [](FBangoCommandCall&) { return EBangoCommandResult::Done; };
+				AddEntryCommand(Waiter);
 			}
 			{
 				// What a signature can't be.
@@ -2666,6 +2759,91 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 						Expect(Run.Status == EBangoInstanceStatus::Failed && Run.Instance.GetError().Message.Contains(Case.Contains),
 							*FString::Printf(TEXT("entries: %s. Got: %s"), Case.Name, *Run.Instance.GetError().Message));
 					}
+				}
+				// Unbroken runs and kept jumps (deferred prompts): QTalk(1) queues and opens the run 'Q'; RunQ closes it and
+				// takes the picked option's jump.
+				{
+					struct FKeptCase
+					{
+						const TCHAR* Name;
+						const TCHAR* Source;
+						const TCHAR* Log;
+						int64 Out;
+						const TCHAR* Error;   // empty: it finishes
+					};
+					const FKeptCase KeptCases[] =
+					{
+						{ TEXT("a queued option's jump, taken later, and its <once> used up when picked"),
+							TEXT("global int out;\nint _n = 0;\nlabel top;\nQTalk(1)\n{\n\t1 ID:70 Line(1) -> a <once>;\n\t1 ID:71 Line(2) -> b;\n\t2 ID:72 Line(3);\n}\nRunQ(0);\ndone;\nlabel a;\n_n = _n + 1;\ngoto top;\nlabel b;\nout = _n;"),
+							TEXT("queue 70 72, runq a, queue 71 72, runq b"), 1, TEXT("") },
+						{ TEXT("an option without a jump: the script carries on after the taker"),
+							TEXT("global int out;\nQTalk(1)\n{\n\t1 ID:73 Line(1);\n}\nRunQ(0);\nout = 2;"),
+							TEXT("queue 73, runq -"), 2, TEXT("") },
+						{ TEXT("two blocks queue into one prompt"),
+							TEXT("global int out;\nQTalk(1)\n{\n\t1 ID:74 Line(1) -> a;\n}\nif (true)\n{\n\tQTalk(1)\n\t{\n\t\t2 ID:75 Line(2) -> b;\n\t}\n}\nRunQ(1);\ndone;\nlabel a;\nout = 1;\ndone;\nlabel b;\nout = 3;"),
+							TEXT("queue 74, queue 75, runq b"), 3, TEXT("") },
+						{ TEXT("an ordinary call runs its entry and jumps, opening no run"),
+							TEXT("global int out;\nQTalk(0)\n{\n\t1 ID:76 Line(5) -> a;\n}\nWaiter();\nout = 9;\ndone;\nlabel a;\nWaiter();\nout = 4;"),
+							TEXT("line 76 5"), 4, TEXT("") },
+						{ TEXT("waiting while the run is open"),
+							TEXT("global int out;\nQTalk(1)\n{\n\t1 ID:77 Line(1) -> a;\n}\nWaiter();\nRunQ(0);\nlabel a;\nout = 1;"),
+							TEXT("queue 77, ended Q"), -1, TEXT("'Waiter' (line 6) waits, but the unbroken run 'Q' is open: QTalk on line 2 opened it") },
+						{ TEXT("a waitUntil while the run is open"),
+							TEXT("global int out;\nglobal bool flag;\nQTalk(1)\n{\n\t1 ID:78 Line(1);\n}\nwaitUntil (flag);\nRunQ(0);"),
+							TEXT("queue 78, ended Q"), -1, TEXT("'waitUntil' (line 7) waits, but the unbroken run 'Q' is open") },
+						{ TEXT("ending with the run open"),
+							TEXT("global int out;\nQTalk(1)\n{\n\t1 ID:79 Line(1);\n}\nout = 1;"),
+							TEXT("queue 79, ended Q"), 1, TEXT("The script ended with the unbroken run 'Q' open: QTalk on line 2 opened it") },
+						{ TEXT("a jump into a command's block that isn't open where it's taken"),
+							TEXT("global int out;\nPlain()\n{\n\tQTalk(1)\n\t{\n\t\t1 ID:80 Line(1) -> inside;\n\t}\n\tdone;\n\tlabel inside;\n\tout = 1;\n}\nRunQ(0);"),
+							TEXT("queue 80, runq inside"), -1, TEXT("label 'inside' (line 9) is inside the block of 'Plain', which isn't open here") },
+						{ TEXT("a jump out of a command's block"),
+							TEXT("global int out;\nQTalk(1)\n{\n\t1 ID:81 Line(1) -> top;\n}\nPlain()\n{\n\tRunQ(0);\n}\ndone;\nlabel top;\nout = 1;"),
+							TEXT("queue 81, runq top"), -1, TEXT("is outside the block of 'Plain', which is open here") },
+					};
+					for (const FKeptCase& Case : KeptCases)
+					{
+						FEntryRun Run;
+						Queue.Reset();
+						if (!StartEntries(Case.Source, Run))
+						{
+							continue;
+						}
+						for (int32 Frame = 0; Frame < 10 && Run.Status != EBangoInstanceStatus::Finished && Run.Status != EBangoInstanceStatus::Failed; ++Frame)
+						{
+							ResumeEntries(Run);
+						}
+						const FString RunLog = FString::Join(EntryLog, TEXT(", "));
+						const bool bWantError = Case.Error[0] != 0;
+						const bool bStatusRight = bWantError ? (Run.Status == EBangoInstanceStatus::Failed && Run.Instance.GetError().Message.Contains(Case.Error))
+							: Run.Status == EBangoInstanceStatus::Finished;
+						Expect(bStatusRight && RunLog == Case.Log && OutOfEntries(Run.Globals) == Case.Out,
+							*FString::Printf(TEXT("kept jumps: %s. Log: %s. Out: %lld. Error: %s"), Case.Name, *RunLog, (long long)OutOfEntries(Run.Globals), *Run.Instance.GetError().Message));
+					}
+					Queue.Reset();
+					// What a signature can't be.
+					FBangoCommandTable BadRuns;
+					FString RunsError;
+					FBangoCommand Both;
+					Both.Signature = FBangoCommandSignature::Make(TEXT("Both")).OpensUnbrokenRun(TEXT("R")).ClosesUnbrokenRun(TEXT("R"));
+					Expect(!BadRuns.Add(Both, RunsError) && RunsError.Contains(TEXT("opens and closes")), TEXT("runs: one command can't open and close a run"));
+					FBangoCommand Told;
+					Told.Signature = FBangoCommandSignature::Make(TEXT("Told"));
+					Told.UnbrokenRunEnded = [](FBangoCommandCall&) { return EBangoCommandResult::Done; };
+					Expect(!BadRuns.Add(Told, RunsError) && RunsError.Contains(TEXT("opens no unbroken run")), TEXT("runs: UnbrokenRunEnded needs OpensUnbrokenRun"));
+					FBangoCommand NoEntries;
+					NoEntries.Signature = FBangoCommandSignature::Make(TEXT("NoEntries")).Param(TEXT("Mode"), FBangoType::Int()).EntryJumpsKeptWhen(TEXT("Mode"), TEXT("DEFER"));
+					Expect(!BadRuns.Add(NoEntries, RunsError) && RunsError.Contains(TEXT("EntryJumpsKeptWhen")), TEXT("runs: EntryJumpsKeptWhen needs entries"));
+					// Kept values round trip, and something else isn't one.
+					FBangoKeptJump JumpIn;
+					JumpIn.Label = TEXT("hub");
+					JumpIn.Function = TEXT("Talk");
+					JumpIn.Line = 42;
+					FBangoKeptJump JumpOut;
+					FBangoKeptEntry EntryOut;
+					Expect(FBangoKeptJump::FromValue(JumpIn.ToValue(), JumpOut) && JumpOut.Label == TEXT("hub") && JumpOut.Function == TEXT("Talk") && JumpOut.Line == 42
+						&& !FBangoKeptJump::FromValue(FBangoValue::MakeString(TEXT("hub")), JumpOut) && !FBangoKeptEntry::FromValue(JumpIn.ToValue(), EntryOut),
+						TEXT("kept jumps: as values, and back"));
 				}
 				struct FEntryCompileError
 				{

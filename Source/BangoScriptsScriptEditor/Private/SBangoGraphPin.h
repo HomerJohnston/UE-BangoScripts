@@ -32,6 +32,14 @@ public:
 	//~ Begin SWidget
 	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
 		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
+	/**
+	 * A wire dragged over an input that can have a label badge shows the badge (empty too), and says whether it's over
+	 * the badge (UBangoEdGraphSchema::SetBadgeDropPin): dropped there, it jumps to the node's label; on the pin, it's a wire.
+	 */
+	virtual void OnDragEnter(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent) override;
+	virtual void OnDragLeave(const FDragDropEvent& DragDropEvent) override;
+	virtual FReply OnDragOver(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent) override;
+	virtual FReply OnDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent) override;
 	//~ End SWidget
 
 private:
@@ -45,11 +53,23 @@ private:
 	TSharedRef<SWidget> MakeJumpTag();
 	/** Its node, if this is the input of a node with a label badge; else null. */
 	class UBangoEdGraphNode* GetBadgeNode() const;
+	/** Its node, if this is the input of a node that can have a label badge (with one or not); else null. */
+	class UBangoEdGraphNode* GetBadgeHostNode() const;
+	/** An input's badge: shown with a label; empty (a pill to type a new label in) only while the input has no wire. */
+	EVisibility GetInputTagVisibility() const;
+	/** If this is an entry's pin (an entry drawn in its row, UBangoEdGraphNode::IsEntryJumpPin): the entry's `-> label`; else empty. */
+	FString GetEntryJumpLabel() const;
 	EVisibility GetJumpTagVisibility() const;
 	FVector2D GetJumpTagPosition() const;
 	FVector2D GetJumpTagSlotSize() const;
 
 	TSharedPtr<SWidget> JumpTag;
+	/** A wire is being dragged over this pin (or its badge), and it can have a badge. */
+	bool bWireDragOver = false;
+	/** ... and it's over the badge. */
+	bool bWireOverBadge = false;
+	/** Sets bWireOverBadge from where the drag is, telling the schema and the drag (its hint) when it changes. */
+	void UpdateWireOverBadge(const FDragDropEvent& DragDropEvent);
 	FSlateColor GetCircleColor() const;
 
 	bool bPaintsLabel = true;

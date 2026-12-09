@@ -74,7 +74,7 @@ protected:
 	 * from MoveTo), it goes in there (UBangoEdGraphNode::MoveNodeIntoEntry), once the graph panel has finished the move.
 	 */
 	virtual void EndUserInteraction() const override;
-	/** The once badge (MakeOnceBadge), right of the title bar, outside the node: while it's on, or hovered or selected. */
+	/** The once badge (MakeOnceBadge), right of the title bar, outside the node: while it's on; off, only while the node is selected (not while a game plays). */
 	virtual TArray<FOverlayWidgetInfo> GetOverlayWidgets(bool bSelected, const FVector2f& WidgetSize) const override;
 	//~ End SGraphNode
 
@@ -91,8 +91,6 @@ private:
 	 */
 	TSharedPtr<SWidget> OnceBadge;
 	TSharedRef<SWidget> MakeOnceBadge();
-	/** While the node or its once badge is hovered, and a moment after: the badge shows (off, too). */
-	FBangoHoverReveal OnceBadgeReveal;
 
 	/** The field being edited, or INDEX_NONE. */
 	int32 EditingField = INDEX_NONE;

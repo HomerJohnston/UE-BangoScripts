@@ -11,7 +11,8 @@ struct FSlateBrush;
  * a flag's icon (or its label, with none), bright when on and dim when off; red, at full strength, when it's set where
  * it doesn't belong (to be turned off); dim and not clickable while it can't be changed (a game playing in the editor).
  * A node's once badge is one; a decorator can make its own (FBangoNodeDecoratorContext::MakeEntryFlagToggle binds one to
- * an entry's flag) and decide where it goes and when it shows (FBangoHoverReveal, for the once badge's timing).
+ * an entry's flag) and decide where it goes and when it shows (the once badge: while on; off, only while its node is
+ * selected, SBangoEntryDragRow::AreControlsShown; or on hover, FBangoHoverReveal).
  *
  * OnToggled is called on the next tick, not while the click is handled, so a change that draws the node again (and
  * makes this widget anew) is safe.
@@ -51,7 +52,8 @@ private:
 
 /**
  * Shows something while an area is hovered and for a moment after (Linger seconds), so the pointer can cross a gap to
- * it: the once badge's rule (it shows while its node is hovered or selected). Call Update as it's drawn (or arranged).
+ * it. Call Update as it's drawn (or arranged). (A node's once badge doesn't use it any more: off, it shows only while
+ * its node is selected, as an entry row's controls do, SBangoEntryDragRow::AreControlsShown.)
  */
 class BANGOSCRIPTSSCRIPTEDITOR_API FBangoHoverReveal
 {

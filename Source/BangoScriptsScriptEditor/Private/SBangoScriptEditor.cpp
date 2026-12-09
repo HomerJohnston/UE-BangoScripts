@@ -41,6 +41,7 @@
 #include "Styling/AppStyle.h"
 #include "Widgets/Input/SButton.h"
 #include "Widgets/Input/SCheckBox.h"
+#include "BangoEditorSettings.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SSplitter.h"
@@ -6104,29 +6105,6 @@ void SBangoScriptEditor::WarnOfMovedSections(const FBangoGraphDocument& Document
 		FText::FromString(Names)), false);
 }
 
-void SBangoScriptEditor::UpdateSectionChainEnds(const FBangoGraphDocument& Document, const TArray<TArray<UBangoEdGraphNode*>>& Nodes)
-{
-	for (int32 GraphIndex = 0; GraphIndex < Nodes.Num() && GraphIndex <= Document.Functions.Num(); ++GraphIndex)
-	{
-		const FBangoGraph& Graph = GraphIndex == 0 ? Document.Main : Document.Functions[GraphIndex - 1];
-		TArray<bool> IsEnd;
-		IsEnd.Init(false, Graph.Nodes.Num());
-		for (const int32 End : Bango::FindSectionChainEnds(Graph))
-		{
-			IsEnd[End] = true;
-		}
-		for (int32 i = 0; i < Nodes[GraphIndex].Num() && i < Graph.Nodes.Num(); ++i)
-		{
-			UBangoEdGraphNode* Node = Nodes[GraphIndex][i];
-			// A statement drawn in an entry's row has no pins of its own: only a node's own entry counts.
-			if (Node && Node->NodeID == Graph.Nodes[i].NodeID && Node->GetKind() == Graph.Nodes[i].Kind)
-			{
-				Node->bSectionChainEnd = IsEnd[i];
-			}
-		}
-	}
-}
-
 EActiveTimerReturnType SBangoScriptEditor::OnPoll(double CurrentTime, float DeltaTime)
 {
 	// First, so a script whose text didn't read is reloaded once it's fixed elsewhere.
@@ -6168,7 +6146,6 @@ EActiveTimerReturnType SBangoScriptEditor::OnPoll(double CurrentTime, float Delt
 	{
 		return EActiveTimerReturnType::Continue;
 	}
-	UpdateSectionChainEnds(Current, CurrentNodes);
 	bDirty = IsChangedSinceSaved(Current);
 	if (CompileStatus != ECompileStatus::Unknown && Current != CompiledDocument)
 	{
@@ -6415,6 +6392,54 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeToolbar()
 		TAttribute<FText>::CreateSP(this, &SBangoScriptEditor::GetDebugLabel),
 		LOCTEXT("DebugTooltip", "While playing in the editor: the running copy of this script to follow. Its graph shows where it is with a pulsing outline, and the calls on the way there with a dim one; a copy that stopped with an error shows its node in red. The only running copy is followed by itself."),
 		FSlateIcon(StyleSet, "Debug"));
+	Toolbar.EndSection();
+
+	// Appearance: toggles for how the graph is drawn (editor settings, kept per user).
+	Toolbar.BeginSection("Appearance");
+	Toolbar.AddWidget(
+		SNew(SBox)
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(4.0f, 0.0f))
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([]()
+			{
+				return GetDefault<UBangoEditorSettings>()->bShowEmptyLabelBadges ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([](ECheckBoxState NewState)
+			{
+				UBangoEditorSettings* Settings = GetMutableDefault<UBangoEditorSettings>();
+				Settings->bShowEmptyLabelBadges = NewState == ECheckBoxState::Checked;
+				Settings->SaveConfig();
+			})
+			.ToolTipText(LOCTEXT("ShowEmptyLabelBadgesTooltip", "Show the empty jump tags in the graph: the faint grey pill beside a free Then pin, an entry with no '-> label', and left of a free input, to type a label in. Off, only tags with a label show. (Editor Preferences > Bango > Show Empty Label Badges.)"))
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("ShowEmptyLabelBadges", "Show Empty Label Badges"))
+			]
+		]);
+	Toolbar.AddWidget(
+		SNew(SBox)
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(4.0f, 0.0f))
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([]()
+			{
+				return GetDefault<UBangoEditorSettings>()->bCollapseAutomaticLabels ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([](ECheckBoxState NewState)
+			{
+				UBangoEditorSettings* Settings = GetMutableDefault<UBangoEditorSettings>();
+				Settings->bCollapseAutomaticLabels = NewState == ECheckBoxState::Checked;
+				Settings->SaveConfig();
+			})
+			.ToolTipText(LOCTEXT("CollapseAutomaticLabelsTooltip", "Collapse labels with an automatic name (_001, made by merging wires or wiring a jump): their badges and the jump tags going to them show just their arrow, and their compact Go To and Label nodes no name. Click such a tag to show the name and type in it. (Editor Preferences > Bango > Collapse Automatic Labels.)"))
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("CollapseAutomaticLabels", "Collapse Automatic Labels"))
+			]
+		]);
 	Toolbar.EndSection();
 
 	return Toolbar.MakeWidget();
@@ -6935,8 +6960,10 @@ void SBangoScriptEditor::DeleteSelectedNodes()
 	const FScopedTransaction Transaction(LOCTEXT("DeleteNodes", "Delete Bango Nodes"));
 	UEdGraph* Graph = EdGraphs[ShownGraph].Get();
 	Graph->Modify();
+	TArray<FString> DeletedJumps;
 	for (UBangoEdGraphNode* Node : ToDelete)
 	{
+		DeletedJumps.Append(Node->GetJumpLabels());
 		// Deleting a reroute keeps the wire it bent: what led into it is wired to where it led.
 		UEdGraphPin* From = nullptr;
 		UEdGraphPin* To = nullptr;
@@ -6955,6 +6982,11 @@ void SBangoScriptEditor::DeleteSelectedNodes()
 			To->GetOwningNode()->Modify();
 			From->MakeLinkTo(To);
 		}
+	}
+	// A label the editor made (`_001`, `L001`) that only the deleted nodes jumped to goes with them.
+	for (const FString& Jump : DeletedJumps)
+	{
+		UBangoEdGraphNode::RemoveUnusedAutoBadge(Graph, Jump);
 	}
 	// Each removal already tells the panel (DestroyNode removes the node's widget), and wires are drawn from the
 	// pins, so there's nothing else to refresh.

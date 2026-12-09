@@ -201,6 +201,13 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	TArray<FBangoEntryFlagInfo> EntryFlags;
 	/** The first parameter, an int, is a UID unique across the project, written as a number in each call. See UniqueId. */
 	bool bUniqueId = false;
+	/** The unbroken runs its calls may open (FBangoCommandCall::OpenUnbrokenRun). See OpensUnbrokenRun. */
+	TArray<FString> OpensRuns;
+	/** The unbroken runs it closes as it starts. See ClosesUnbrokenRun. */
+	TArray<FString> ClosesRuns;
+	/** With bEntries: the parameter, and the text written for it, that make its entries' jumps kept for later. See EntryJumpsKeptWhen. */
+	FString KeptJumpsParam;
+	FString KeptJumpsValue;
 	/** What's wrong with how the signature was built (a type parameter that doesn't exist, ...): FBangoCommandTable::Add fails with it. */
 	FString BuildError;
 	/**
@@ -356,6 +363,21 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	 */
 	FBangoCommandSignature& UniqueId();
 	/**
+	 * Its calls may open the unbroken run RunName (spec section 7, Unbroken runs), with FBangoCommandCall::OpenUnbrokenRun:
+	 * while a run is open, its script instance mustn't wait, and waiting stops the script with an error. The command
+	 * that opened it is told if the script ends with it still open (FBangoCommand::UnbrokenRunEnded).
+	 */
+	FBangoCommandSignature& OpensUnbrokenRun(const FString& RunName);
+	/** The command closes the unbroken run RunName as it's called, before its Start runs (so it may wait itself). Closing one that isn't open does nothing. */
+	FBangoCommandSignature& ClosesUnbrokenRun(const FString& RunName);
+	/**
+	 * With Entries: a call whose argument for ParamName is written as Value (a define's name, `DEFERRED`) keeps its
+	 * entries' jumps for later (FBangoCommandCall::GetEntryJump, TakeJump), so the graph editor writes the labelled
+	 * sections they go to in the innermost command block (or function) around the call, not in an if or loop around
+	 * it (spec section 12, Labelled sections). Only where sections are written changes.
+	 */
+	FBangoCommandSignature& EntryJumpsKeptWhen(const FString& ParamName, const FString& Value);
+	/**
 	 * With Entries: a flag its entries may have besides <once> and <fallback>, written `<FlagName>` (`<showOnce>`). The
 	 * plugin keeps it and tells the command (FBangoCommandCall::IsEntryFlagSet); what it means is the command's, which
 	 * can use the entry up (UseUpEntry). Excludes: the flags it can't be with (`once`, `fallback`, or another of the
@@ -377,6 +399,37 @@ enum class EBangoCommandResult : uint8
 	Pending,
 	/** Something went wrong. Call.Error says what; the script stops with that error. */
 	Failed,
+};
+
+/**
+ * An entry's `-> label`, kept to be taken later by another command (FBangoCommandCall::GetEntryJump, TakeJump). Plain
+ * data: store it in command state with ToValue, and it's saved with it.
+ */
+struct BANGOSCRIPTS_API FBangoKeptJump
+{
+	/** The label's name. */
+	FString Label;
+	/** The function it's in; empty for the script's top level. */
+	FString Function;
+	/** The line of the entry it was written on, for messages. */
+	int32 Line = 0;
+
+	bool IsSet() const { return !Label.IsEmpty(); }
+	/** As a value, to keep in command state (a string). */
+	FBangoValue ToValue() const;
+	/** From ToValue's value; false if it isn't one. */
+	static bool FromValue(const FBangoValue& Value, FBangoKeptJump& Out);
+};
+
+/** An entry, kept to be used up later (FBangoCommandCall::KeepEntry, UseUpKeptEntry). Plain data, as FBangoKeptJump. */
+struct BANGOSCRIPTS_API FBangoKeptEntry
+{
+	/** What its used-up state is kept under in the globals: its owner, and its text key or ID. */
+	FString Key;
+
+	bool IsSet() const { return !Key.IsEmpty(); }
+	FBangoValue ToValue() const;
+	static bool FromValue(const FBangoValue& Value, FBangoKeptEntry& Out);
 };
 
 /**
@@ -630,6 +683,43 @@ struct FBangoCommandCall
 	/** For a UniqueId command, in Start: uses this call's UID up for the script's owner. False if it can't (not one). */
 	BANGOSCRIPTS_API bool UseUpUniqueId();
 
+	// ---- Unbroken runs (FBangoCommandSignature::OpensUnbrokenRun) ----
+
+	/** Set by OpenUnbrokenRun. */
+	TArray<FString> OpenRunRequests;
+	/**
+	 * From a handler that returns Done (Start, or Poll), of a command whose signature declares the run
+	 * (OpensUnbrokenRun): opens the unbroken run Name in this script instance once the handler returns, if it isn't
+	 * open. Until a command that closes it (ClosesUnbrokenRun) is called, the instance mustn't wait.
+	 */
+	void OpenUnbrokenRun(const FString& Name) { OpenRunRequests.AddUnique(Name); }
+	/** UnbrokenRunEnded: the run that was still open. */
+	FString RunName;
+
+	// ---- Kept entry jumps and entries ----
+
+	/**
+	 * For a block command with entries, from its own handlers while its block is open: entry Index's `-> label`, as a
+	 * handle another command can take later (TakeJump). Unset if it has none (or Index isn't an entry).
+	 */
+	BANGOSCRIPTS_API TOptional<FBangoKeptJump> GetEntryJump(int32 Index) const;
+	/** Set by TakeJump. */
+	FBangoKeptJump JumpToTake;
+	/**
+	 * From Start or Poll, of a command without a block that returns no value, when it returns Done: the script goes to
+	 * the jump's label instead of carrying on, as `goto label;` written on this command's line would. The label is
+	 * found by name in the function this command runs in; a jump that can't be taken from here (another function, into
+	 * a loop or a command's block that isn't open here, out of one that is) stops the script with an error.
+	 */
+	void TakeJump(const FBangoKeptJump& Jump) { JumpToTake = Jump; }
+	/** For a block command with entries, from its own handlers while its block is open: entry Index, to use up later (UseUpKeptEntry). */
+	BANGOSCRIPTS_API FBangoKeptEntry KeepEntry(int32 Index) const;
+	/**
+	 * Uses up a kept entry, from any handler of any command, as its block command's UseUpEntry (bAsRan false) or its
+	 * running (bAsRan true: it counts only while the entry has <once>) would have. False if there are no globals to keep it in.
+	 */
+	BANGOSCRIPTS_API bool UseUpKeptEntry(const FBangoKeptEntry& Entry, bool bAsRan = true) const;
+
 	/** Done with a return value: put it here. */
 	FBangoValue Result;
 	/** Failed: put the reason here. */
@@ -678,6 +768,9 @@ struct FBangoCommandCall
 		BlockEntryNumber = -1;
 		UniqueId = 0;
 		bHasUniqueId = false;
+		OpenRunRequests.Reset();
+		RunName.Reset();
+		JumpToTake = FBangoKeptJump();
 		Result = FBangoValue();
 		Error.Reset();
 	}
@@ -726,6 +819,14 @@ struct FBangoCommand
 	 * with bEntryEnding. Optional: without it, the block closes after the first entry it runs.
 	 */
 	FBangoCommandHandler EntryEnded;
+	/**
+	 * For a command that opens unbroken runs (FBangoCommandSignature::OpensUnbrokenRun): the script instance ended
+	 * while a run it opened was still open: it fell off its end, returned, was aborted, stopped or abandoned, or
+	 * failed (waiting with the run open, or ending with it open, included). Call.InstanceId is the instance's and
+	 * Call.RunName the run's. Called once per open run, on the command that opened it first. What it returns is
+	 * ignored. Optional.
+	 */
+	FBangoCommandHandler UnbrokenRunEnded;
 };
 
 /** Looks up command signatures by name (case-sensitive). */

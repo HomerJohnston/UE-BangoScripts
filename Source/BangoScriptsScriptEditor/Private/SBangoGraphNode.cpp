@@ -10,6 +10,7 @@
 #include "BangoText.h"
 #include "BangoValueWidgets.h"
 #include "CoreGlobals.h"
+#include "Editor.h"
 #include "EdGraph/EdGraph.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "HAL/PlatformTime.h"
@@ -168,13 +169,13 @@ TArray<FOverlayWidgetInfo> SBangoGraphNode::GetOverlayWidgets(bool bSelected, co
 	{
 		return Widgets;
 	}
-	// Shown while it's on; off, only while the node is selected or hovered (and a moment after, so the mouse can
-	// cross onto it).
-	const bool bRecentlyHovered = OnceBadgeReveal.Update(IsHovered() || OnceBadge->IsHovered());
+	// Shown while it's on; off, only while the node is selected and no game plays in the editor, as an entry row's
+	// controls are (SBangoEntryDragRow::AreControlsShown).
 	// (The panel asks again when it arranges its children for clicks, then without the selection: look it up.)
 	const TSharedPtr<SGraphPanel> Panel = GetOwnerPanel();
 	const bool bNodeSelected = bSelected || (Panel.IsValid() && Panel->SelectionManager.IsNodeSelected(GraphNode));
-	if (BangoNode->bOnce || bNodeSelected || bRecentlyHovered)
+	const bool bPlaying = GEditor && GEditor->PlayWorld;
+	if (BangoNode->bOnce || (bNodeSelected && !bPlaying))
 	{
 		FOverlayWidgetInfo& Info = Widgets.Emplace_GetRef(OnceBadge);
 		Info.OverlayOffset = FVector2f(WidgetSize.X + 2.0f, 2.0f); // just right of the title bar, outside the node
@@ -465,7 +466,19 @@ FReply SBangoGraphNode::OnAddPin()
 
 void SBangoGraphNode::AddOutputGap()
 {
-	if (BangoNode && (BangoNode->IsSequence() || BangoNode->HasCaseRows()) && !HasRowsArea() && RightNodeBox.IsValid() && OutputPins.Num() > 0)
+	if (!BangoNode || HasRowsArea() || !RightNodeBox.IsValid() || OutputPins.Num() == 0)
+	{
+		return;
+	}
+	// A grid square between outputs: a sequence's or switch's, and any built-in control node's with more than one
+	// (If's Then and Else, a loop's Do and Then, ...), so they all space their pins alike. Not a command's.
+	int32 Outputs = 0;
+	for (const UEdGraphPin* Pin : BangoNode->Pins)
+	{
+		Outputs += Pin && Pin->Direction == EGPD_Output ? 1 : 0;
+	}
+	const bool bControl = BangoNode->GetKind() != EBangoGraphNodeKind::Call && BangoNode->GetKind() != EBangoGraphNodeKind::Entry && Outputs > 1;
+	if (BangoNode->IsSequence() || BangoNode->HasCaseRows() || bControl)
 	{
 		RightNodeBox->AddSlot()
 			.AutoHeight()
@@ -970,7 +983,8 @@ void SBangoGraphNode::PrepareDecorator()
 			const UBangoEdGraphNode* EdNode = WeakNode.Get();
 			return EdNode && EdNode->EntryGotos.IsValidIndex(Entry) ? EdNode->EntryGotos[Entry].TrimStartAndEnd() : FString();
 		};
-		return SNew(SBangoJumpTag)
+		TSharedPtr<SBangoJumpTag> Tag;
+		SAssignNew(Tag, SBangoJumpTag)
 			.Label_Lambda(GetGoto)
 			.LabelExists_Lambda([WeakNode, GetGoto]()
 			{
@@ -1001,6 +1015,7 @@ void SBangoGraphNode::PrepareDecorator()
 				}
 			})
 			.EmptyToolTip(LOCTEXT("EntryJumpTagEmptyTip", "Where the script goes after this entry: type a label's name (the block closes, then it goes there). Empty: the command decides what's next."));
+		return Tag.ToSharedRef();
 	};
 	DecoratorContext->MakeEntryFlagToggle = [WeakThis](int32 Entry, const FString& FlagName) -> TSharedRef<SWidget>
 	{
@@ -1908,12 +1923,12 @@ void SBangoGraphNode::UpdateCompactGraphNode()
 		.OnTextCommitted(this, &SBangoGraphNode::OnCompactNameCommitted)
 		.IsReadOnly_Lambda([this]() { return !IsEditable.Get(); });
 	const bool bGoto = BangoNode->GetKind() == EBangoGraphNodeKind::Goto;
-	// An automatic name (`_001`, Bango::IsAutoLabelName) isn't shown, except while it's being renamed: a goto is its
-	// arrow alone, a label nothing. The name's box is then 0 wide but still there, so editing can still give it focus.
+	// An automatic name (`_001`) with Collapse Automatic Labels on isn't shown, except while it's being renamed: a goto
+	// is its arrow alone, a label nothing. The name's box is then 0 wide but still there, so editing can still focus it.
 	const TFunction<bool()> IsNameShown = [this, WeakNode]()
 	{
 		const UBangoEdGraphNode* Node = WeakNode.Get();
-		return !Node || !Bango::IsAutoLabelName(Node->Text.TrimStartAndEnd()) || (CompactName.IsValid() && CompactName->IsInEditMode());
+		return !Node || UBangoEditorSettings::ShowsLabelName(Node->Text) || (CompactName.IsValid() && CompactName->IsInEditMode());
 	};
 	CompactNameBox = SNew(SBorder)
 			.BorderImage(FAppStyle::GetNoBrush())

@@ -6,6 +6,7 @@
 #include "BangoLog.h"
 #include "BangoSettings.h"
 #include "BangoDefines.h"
+#include "BangoGraph.h"
 #include "UObject/Object.h"
 
 #define LOCTEXT_NAMESPACE "FBangoModule"
@@ -39,6 +40,7 @@ void FBangoModule::StartupModule()
 {
 	BangoModulePrivate::Loaded = this;
 	Bango::RegisterBuiltinCommands(Commands);
+	Bango::SetGraphCommands(&Commands); // where labelled sections go depends on some commands (EntryJumpsKeptWhen)
 	// Another plugin's defines (Bango::RegisterDefines) that can't be used say why in the log.
 	Bango::SetDefineErrorReporter([](const FString& Error)
 	{

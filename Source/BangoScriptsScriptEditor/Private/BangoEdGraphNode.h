@@ -232,11 +232,6 @@ public:
 	/** How the node is shown: title and fields (see BangoGraphLayout.h). Rebuilt whenever Text changes. */
 	FBangoNodeLayout Layout;
 
-	/**
-	 * Its unwired Then ends a chain in a block with labelled sections (Bango::FindSectionChainEnds): its pin gets an end
-	 * cap. Set by the script editor's poll; not saved.
-	 */
-	bool bSectionChainEnd = false;
 
 	/**
 	 * A Then jump (FBangoGraphNode::ThenGoto): the label its Then pin goes to, shown as a tag beside the pin. Empty for
@@ -490,6 +485,33 @@ public:
 	static void RenameLabelInGraph(UEdGraph* Graph, const FString& OldName, const FString& NewName);
 	/** A label name nothing in Graph uses yet: `_001`, `_002`, ... (Bango::IsAutoLabelName) */
 	static FString MakeAutoLabelName(const UEdGraph* Graph);
+	/** An explicit label name nothing in Graph uses yet: `L001`, `L002`, ... (for a full Go To node). */
+	static FString MakeExplicitLabelName(const UEdGraph* Graph);
+	/** A label name nothing in Graph uses yet: Prefix and 3 digits, the first free one. */
+	static FString MakeFreeLabelName(const UEdGraph* Graph, const TCHAR* Prefix);
+	/** Whether anything in Graph jumps to Name: a Go To node, a Then jump or an entry's `->`. */
+	static bool HasJumpsTo(const UEdGraph* Graph, const FString& Name);
+	/**
+	 * After a jump to Name was taken off: if Name is one the editor made (IsGeneratedLabelName: `_001` or `L001`) and
+	 * nothing jumps to it any more, the badges with that name go too (they only stood for the connection). No
+	 * transaction of its own.
+	 */
+	static void RemoveUnusedAutoBadge(UEdGraph* Graph, const FString& Name);
+	/**
+	 * Whether Name is a label name the editor makes: automatic (`_001`, Bango::IsAutoLabelName) or explicit (`L001`,
+	 * MakeExplicitLabelName): `L` and only digits. Such a label goes when nothing jumps to it any more.
+	 */
+	static bool IsGeneratedLabelName(const FString& Name);
+	/** The labels this node jumps to (a Go To node's, its Then jump, its entries' `->`), for RemoveUnusedAutoBadge once it's deleted. */
+	TArray<FString> GetJumpLabels() const;
+	/**
+	 * Wiring an entry's pin (spec v0.208): entry Entry jumps to Target instead: to its label (a Label node's name, or
+	 * its badge), giving it an automatic badge (`_001`) if it has neither. No transaction of its own. False if Target
+	 * can't be jumped to.
+	 */
+	bool JumpEntryTo(int32 Entry, UBangoEdGraphNode* Target);
+	/** Whether Pin is the output of an entry drawn in its row: wiring it makes the entry jump (JumpEntryTo). */
+	bool IsEntryJumpPin(const UEdGraphPin* Pin, int32* OutEntry = nullptr) const;
 
 	/**
 	 * Unique IDs (spec section 7): gives the UniqueId commands' calls in this node's texts (its text, case values and

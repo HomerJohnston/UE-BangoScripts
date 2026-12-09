@@ -1,10 +1,37 @@
 #include "BangoGraph.h"
 #include "BangoGraphEdit.h"
+#include "BangoGraphLayout.h"
+#include "BangoCommand.h"
 
 // Graph -> text. See BangoGraph.h for the graph shape.
 
 namespace BangoGraphWriterPrivate
 {
+	/** Bango::SetGraphCommands'. */
+	static const IBangoCommandLookup* GraphCommands = nullptr;
+
+	/**
+	 * Whether Node is a call of a command with entries that keeps their jumps for later (EntryJumpsKeptWhen): its
+	 * argument for that parameter is written as the value the command names (`Prompts(DEFERRED)`).
+	 */
+	static bool KeepsEntryJumps(const FBangoGraphNode& Node)
+	{
+		if (!GraphCommands || Node.Kind != EBangoGraphNodeKind::BlockCall || !Node.bEntries || Node.bDisabled)
+		{
+			return false;
+		}
+		FBangoNodeLayoutContext Context;
+		Context.Commands = GraphCommands;
+		const FBangoNodeLayout Layout = Bango::GetNodeLayout(Node, false, Context);
+		const FBangoCommandSignature* Signature = Layout.CallName.IsEmpty() ? nullptr : GraphCommands->FindCommand(Layout.CallName);
+		if (!Signature || Signature->KeptJumpsParam.IsEmpty())
+		{
+			return false;
+		}
+		const FBangoNodeField* Field = Layout.Fields.FindByPredicate([Signature](const FBangoNodeField& Each) { return Each.Label.Equals(Signature->KeptJumpsParam, ESearchCase::CaseSensitive); });
+		return Field && Field->bPresent && Field->Text.TrimStartAndEnd().Equals(Signature->KeptJumpsValue, ESearchCase::CaseSensitive);
+	}
+
 	/** Matches the parser's nesting limit, so everything written can be read back. */
 	static constexpr int32 MaxNestingDepth = 64;
 
@@ -205,29 +232,6 @@ namespace BangoGraphWriterPrivate
 				OutLabels.Add(Sections[Section]);
 				OutOwners.Add(SectionBlock[Section].Owner);
 				OutBranches.Add(SectionBlock[Section].Branch);
-			}
-		}
-
-		/** For FindSectionChainEnds. */
-		void GetSectionChainEnds(const FBangoGraph& Graph, TArray<int32>& OutNodes)
-		{
-			if (Graph.Nodes.Num() == 0)
-			{
-				return;
-			}
-			CountIncoming(Graph);
-			PlaceSections(Graph);
-			if (Graph.Nodes[0].Next == INDEX_NONE && SectionBlock.Contains(FBlockKey()))
-			{
-				OutNodes.Add(0);
-			}
-			for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
-			{
-				if (Reached[i] && Graph.Nodes[i].Next == INDEX_NONE && Graph.Nodes[i].Kind != EBangoGraphNodeKind::Reroute
-					&& !IsJumpAway(Graph, i) && SectionBlock.Contains(NodeBlock[i]))
-				{
-					OutNodes.Add(i);
-				}
 			}
 		}
 
@@ -572,16 +576,26 @@ namespace BangoGraphWriterPrivate
 		 * `->` that targets its label (from outside the section itself), or the graph's own with none. Sections can go
 		 * in blocks of other sections, so this is repeated until nothing moves.
 		 *
-		 * A section has no block until something placed jumps to it: the graph's own chain, or a section that has
-		 * one. Jumps from sections without one don't count yet. So sections that jump to each other in a loop (A goes
-		 * to B, B back to A) follow wherever the loop is entered from, rather than each holding the other in the
-		 * graph's own block. Blocks only ever widen, so this ends; any section still without one goes in the graph's own.
+		 * A section that something jumps to has no block until something placed jumps to it: the graph's own chain, or
+		 * a section that has one (one nothing jumps to is in the graph's own from the start). Jumps from sections
+		 * without one don't count yet. So sections that jump to each other in a loop (A goes to B, B back to A) follow
+		 * wherever the loop is entered from, rather than each holding the other in the graph's own block. Blocks only
+		 * ever widen, so this ends; any section still without one is reached only from disconnected code, and is
+		 * written as disconnected too (DropUnreachedSections).
 		 */
 		void PlaceSections(const FBangoGraph& Graph)
 		{
 			Sections.Reset();
 			SectionBlock.Reset();
 			SectionPlaced.Reset();
+			// Calls whose entries' jumps are kept for later (a deferred prompt's): those jumps are taken further on, so
+			// for placing they count as if written in the innermost command block (or spawn block, or the graph's own)
+			// around the call, not in an if, loop, switch or sequence between.
+			TArray<bool> KeptJumps;
+			for (int32 i = 0; i < Graph.Nodes.Num(); ++i)
+			{
+				KeptJumps.Add(i > 0 && KeepsEntryJumps(Graph.Nodes[i]));
+			}
 			for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
 			{
 				// A Label node (enabled), or a node with a label badge, with nothing wired into it.
@@ -593,8 +607,18 @@ namespace BangoGraphWriterPrivate
 					SectionPlaced.Add(false);
 				}
 			}
+			// A section nothing jumps to (from outside itself) goes in the graph's own block from the start, so the jumps
+			// in it count for placing the others.
+			for (int32 Section = 0; Section < Sections.Num(); ++Section)
+			{
+				if (!IsJumpedTo(Graph, Sections[Section]))
+				{
+					SectionPlaced[Section] = true;
+				}
+			}
 			const auto Finish = [this, &Graph]()
 			{
+				DropUnreachedSections(Graph);
 				SectionPlaced.Reset(); // the ones without a block stay in the graph's own, and all are marked
 				MarkAll(Graph);
 			};
@@ -614,6 +638,14 @@ namespace BangoGraphWriterPrivate
 						if (!Reached[i] || !TargetsLabel(Graph.Nodes[i], Name) || IsInSection(i, Head) || !GetBlocks(i, Blocks))
 						{
 							continue;
+						}
+						if (KeptJumps[i] && !Graph.Nodes[i].ThenGoto.TrimStartAndEnd().Equals(Name, ESearchCase::CaseSensitive))
+						{
+							while (Blocks.Num() > 1 && Graph.Nodes.IsValidIndex(Blocks[0].Owner)
+								&& Graph.Nodes[Blocks[0].Owner].Kind != EBangoGraphNodeKind::BlockCall && Graph.Nodes[Blocks[0].Owner].Kind != EBangoGraphNodeKind::Spawn)
+							{
+								Blocks.RemoveAt(0);
+							}
 						}
 						if (bFirst)
 						{
@@ -644,6 +676,79 @@ namespace BangoGraphWriterPrivate
 				}
 			}
 			Finish();
+		}
+
+		/** Marks the nodes of the chain from Start, and of the blocks inside it, in OutIn. */
+		static void MarkChainNodes(const FBangoGraph& Graph, int32 Start, TArray<bool>& OutIn, int32 Depth)
+		{
+			if (Depth > MaxNestingDepth)
+			{
+				return;
+			}
+			for (int32 i = Start; Graph.Nodes.IsValidIndex(i) && !OutIn[i]; i = Graph.Nodes[i].Next)
+			{
+				OutIn[i] = true;
+				const FBangoGraphNode& Node = Graph.Nodes[i];
+				const int32 Count = Bango::GetGraphNodeBranchCount(Node);
+				for (int32 Branch = 0; Branch < Count && Branch < Node.Branches.Num(); ++Branch)
+				{
+					MarkChainNodes(Graph, Node.Branches[Branch], OutIn, Depth + 1);
+				}
+			}
+		}
+
+		/** Whether anything outside the section that starts at Head (placed or not) jumps to its label. */
+		bool IsJumpedTo(const FBangoGraph& Graph, int32 Head) const
+		{
+			const FString Name = Bango::GetNodeLabel(Graph.Nodes[Head]);
+			TArray<bool> InSection;
+			InSection.Init(false, Graph.Nodes.Num());
+			MarkChainNodes(Graph, Head, InSection, 0);
+			for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
+			{
+				if (!InSection[i] && TargetsLabel(Graph.Nodes[i], Name))
+				{
+					return true;
+				}
+			}
+			return false;
+		}
+
+		/**
+		 * At the end of PlaceSections: a section that's jumped to, but only from code that isn't part of the script
+		 * (disconnected chains, written as //~, or sections only they jump to), can't be reached either, so it isn't a
+		 * section: it's written as a disconnected chain too. A section nothing jumps to is in the graph's own block (placed
+		 * from the start of PlaceSections), and the jumps in it count.
+		 */
+		void DropUnreachedSections(const FBangoGraph& Graph)
+		{
+			for (int32 Section = Sections.Num() - 1; Section >= 0; --Section)
+			{
+				if (!SectionPlaced.IsValidIndex(Section) || SectionPlaced[Section])
+				{
+					continue;
+				}
+				const int32 Head = Sections[Section];
+				const FString Name = Bango::GetNodeLabel(Graph.Nodes[Head]);
+				TArray<bool> InSection;
+				InSection.Init(false, Graph.Nodes.Num());
+				MarkChainNodes(Graph, Head, InSection, 0);
+				bool bUnreachedJump = false;
+				bool bReachedJump = false;
+				for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
+				{
+					if (!InSection[i] && TargetsLabel(Graph.Nodes[i], Name))
+					{
+						(Reached.IsValidIndex(i) && Reached[i] ? bReachedJump : bUnreachedJump) = true;
+					}
+				}
+				if (bUnreachedJump && !bReachedJump)
+				{
+					Sections.RemoveAt(Section);
+					SectionBlock.RemoveAt(Section);
+					SectionPlaced.RemoveAt(Section);
+				}
+			}
 		}
 
 		/** Whether nothing after Node runs (but by a goto): it's a goto, return, done, break or continue, or has a Then jump. */
@@ -1312,6 +1417,16 @@ namespace BangoGraphWriterPrivate
 
 namespace Bango
 {
+	void SetGraphCommands(const IBangoCommandLookup* Commands)
+	{
+		BangoGraphWriterPrivate::GraphCommands = Commands;
+	}
+
+	const IBangoCommandLookup* GetGraphCommands()
+	{
+		return BangoGraphWriterPrivate::GraphCommands;
+	}
+
 	TArray<FString> FindMovedSections(const FBangoGraphDocument& Document)
 	{
 		TArray<FString> Moved;
@@ -1340,15 +1455,6 @@ namespace Bango
 			}
 		}
 		return Moved;
-	}
-
-	TArray<int32> FindSectionChainEnds(const FBangoGraph& Graph)
-	{
-		TArray<int32> Ends;
-		FString Unused;
-		BangoGraphWriterPrivate::FWriter Writer(Unused, false, true);
-		Writer.GetSectionChainEnds(Graph, Ends);
-		return Ends;
 	}
 
 	int32 CountGraphNodes(const FBangoGraphDocument& Document)

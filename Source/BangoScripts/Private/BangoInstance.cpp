@@ -847,6 +847,10 @@ void FBangoInstance::ClearWaitTimes()
 
 void FBangoInstance::EnterWait(int32 Set, int32 CheckIP, const FBangoGlobalStore& Globals)
 {
+	if (!FailIfRunOpen(TEXT("waitUntil")))
+	{
+		return;
+	}
 	Frames.Last().IP = CheckIP; // when it carries on, it works the condition out again
 	Status = EBangoInstanceStatus::Waiting;
 	WaitSet = Set;
@@ -980,7 +984,7 @@ EBangoInstanceStatus FBangoInstance::Resume(const FBangoExecContext& Context)
 			const bool bAfter = bPendingClose ? AfterBlockClose(PendingBlock, bPendingEarly || IsPendingArrowClose(), RunBlock, RunEntry, Command->Signature.Name)
 				: PendingEntry >= 0 ? AfterEntryEnded(PendingBlock, RunEntry, Command->Signature.Name)
 				: AfterBlockCall(PendingBlock, bPendingOpens, bEndBlock, bSkipBlock, RunEntry, Command->Signature.Name);
-			if (!bAfter)
+			if (!bAfter || !GoToJumpTaken(Command->Signature.Name))
 			{
 				return Status;
 			}
@@ -2109,6 +2113,7 @@ bool FBangoInstance::CallCommand(int32 NameIndex, int32 ArgCount, int32 Flags, c
 	{
 		SetCallBlock(Call, Block, bOpens);
 	}
+	CloseRuns(Signature); // before it starts, so it may wait itself
 	const EBangoCommandResult Result = Command->Start(Call);
 	Call.BlockState = nullptr;
 	Call.OuterBlockState = nullptr;
@@ -2129,13 +2134,17 @@ bool FBangoInstance::CallCommand(int32 NameIndex, int32 ArgCount, int32 Flags, c
 	const bool bEndBlock = Call.bEndBlock;
 	const bool bSkipBlock = Call.bSkipBlock;
 	const int32 RunEntry = Call.RunEntryNumber;
-	return FinishCall(Result, *Command, Call) && AfterBlockCall(Block, bOpens, bEndBlock, bSkipBlock, RunEntry, Signature.Name);
+	return FinishCall(Result, *Command, Call) && AfterBlockCall(Block, bOpens, bEndBlock, bSkipBlock, RunEntry, Signature.Name) && GoToJumpTaken(Signature.Name);
 }
 
 bool FBangoInstance::WaitOnCall(int32 NameIndex, const FBangoCommand& Command, FBangoCommandCall& Call)
 {
 	// It waits: the call is kept, for Poll and for its result.
 	const FBangoCommandSignature& Signature = Command.Signature;
+	if (!FailIfRunOpen(Signature.Name))
+	{
+		return false;
+	}
 	if (EntryGuard.Block >= 0)
 	{
 		// (Before the call is kept: while the entries are checked again, PendingCall is the block command's.)
@@ -2674,6 +2683,10 @@ bool FBangoInstance::IsPendingArrowClose() const
 
 bool FBangoInstance::TakeEntryRequests(int32 Block, bool bOwnCall, FBangoCommandCall& Call, EBangoCommandResult Result, const FString& CommandName)
 {
+	if ((Call.OpenRunRequests.Num() > 0 || Call.JumpToTake.IsSet()) && !TakeRunAndJumpRequests(Call, Result, CommandName))
+	{
+		return false;
+	}
 	const bool bAsked = Call.bRecheckEntries || Call.WatchEntriesRequest >= 0;
 	if (!bAsked && Call.RunEntryNumber < 0 && Call.UsedUpEntries.Num() == 0)
 	{
@@ -2908,6 +2921,7 @@ bool FBangoInstance::EndEntry(int32 Block, int32 Entry, const FBangoExecContext&
 
 void FBangoInstance::NotifyAbandoned()
 {
+	NotifyRunsEnded(); // whatever else there is to tell
 	if (bNotifyingAbandoned || !Program.IsValid() || Frames.Num() == 0)
 	{
 		return;
@@ -3031,6 +3045,250 @@ bool FBangoCommandCall::UseUpUniqueId()
 	return bHasUniqueId && Instance && Instance->UseUpUniqueId(UniqueId);
 }
 
+// ---- Unbroken runs (FBangoCommandSignature::OpensUnbrokenRun) and kept jumps (FBangoCommandCall::TakeJump) ----
+
+TOptional<FBangoKeptJump> FBangoCommandCall::GetEntryJump(int32 Index) const
+{
+	return Instance ? Instance->GetEntryJump(BlockNumber, Index) : TOptional<FBangoKeptJump>();
+}
+
+FBangoKeptEntry FBangoCommandCall::KeepEntry(int32 Index) const
+{
+	return Instance ? Instance->KeepEntry(BlockNumber, Index) : FBangoKeptEntry();
+}
+
+bool FBangoCommandCall::UseUpKeptEntry(const FBangoKeptEntry& Entry, bool bAsRan) const
+{
+	return Instance && Instance->UseUpKeptEntry(Entry, bAsRan);
+}
+
+int32 FBangoInstance::GetCurrentLine() const
+{
+	if (!Program.IsValid() || !Program->Functions.IsValidIndex(CurrentFunction))
+	{
+		return 0;
+	}
+	const FBangoFunctionCode& Function = Program->Functions[CurrentFunction];
+	return Function.Debug.IsValidIndex(CurrentIP) ? Function.Debug[CurrentIP].Line : 0;
+}
+
+const FBangoCommand* FBangoInstance::FindBoundCommand(const FString& Name) const
+{
+	for (const FBangoCommand* Command : BoundCommands)
+	{
+		if (Command && Command->Signature.Name.Equals(Name, ESearchCase::CaseSensitive))
+		{
+			return Command;
+		}
+	}
+	return nullptr;
+}
+
+bool FBangoInstance::FailIfRunOpen(const FString& What)
+{
+	if (OpenRuns.Num() == 0)
+	{
+		return true;
+	}
+	const FOpenRun& Run = OpenRuns[0];
+	return RuntimeFail(FString::Printf(TEXT("'%s' (line %d) waits, but the unbroken run '%s' is open: %s on line %d opened it, and a command that closes it must come before anything waits."),
+		*What, GetCurrentLine(), *Run.Name, *Run.CommandName, Run.Line));
+}
+
+void FBangoInstance::CloseRuns(const FBangoCommandSignature& Signature)
+{
+	if (Signature.ClosesRuns.Num() > 0 && OpenRuns.Num() > 0)
+	{
+		OpenRuns.RemoveAll([&Signature](const FOpenRun& Run) { return Signature.ClosesRuns.Contains(Run.Name); });
+	}
+}
+
+void FBangoInstance::FinishRunning()
+{
+	Status = EBangoInstanceStatus::Finished;
+	if (OpenRuns.Num() > 0)
+	{
+		const FOpenRun& Run = OpenRuns[0];
+		RuntimeFail(FString::Printf(TEXT("The script ended with the unbroken run '%s' open: %s on line %d opened it, but no command that closes it came."),
+			*Run.Name, *Run.CommandName, Run.Line));
+	}
+}
+
+void FBangoInstance::NotifyRunsEnded()
+{
+	if (OpenRuns.Num() == 0)
+	{
+		return;
+	}
+	const TArray<FOpenRun> Ended = MoveTemp(OpenRuns);
+	OpenRuns.Reset();
+	for (const FOpenRun& Run : Ended)
+	{
+		if (Run.Command && Run.Command->UnbrokenRunEnded)
+		{
+			FBangoCommandCall Call;
+			Call.InstanceId = Id;
+			Call.Instance = this;
+			Call.WorldContext = LastWorldContext;
+			Call.RunName = Run.Name;
+			Run.Command->UnbrokenRunEnded(Call);
+		}
+	}
+}
+
+bool FBangoInstance::TakeRunAndJumpRequests(FBangoCommandCall& Call, EBangoCommandResult Result, const FString& CommandName)
+{
+	const TArray<FString> Opens = MoveTemp(Call.OpenRunRequests);
+	Call.OpenRunRequests.Reset();
+	const FBangoKeptJump Jump = Call.JumpToTake;
+	Call.JumpToTake = FBangoKeptJump();
+	if (Result == EBangoCommandResult::Failed)
+	{
+		return true; // it fails anyway
+	}
+	const FBangoCommand* Command = FindBoundCommand(CommandName);
+	for (const FString& Name : Opens)
+	{
+		if (!Command || !Command->Signature.OpensRuns.Contains(Name))
+		{
+			return RuntimeFail(FString::Printf(TEXT("%s opened the unbroken run '%s', but its signature doesn't say it may (OpensUnbrokenRun)."), *CommandName, *Name));
+		}
+		if (Result == EBangoCommandResult::Pending)
+		{
+			return RuntimeFail(FString::Printf(TEXT("%s opened the unbroken run '%s' and then waits, but nothing may wait while it's open: open it from a handler that returns Done."), *CommandName, *Name));
+		}
+		if (!OpenRuns.ContainsByPredicate([&Name](const FOpenRun& Run) { return Run.Name == Name; }))
+		{
+			FOpenRun& Run = OpenRuns.AddDefaulted_GetRef();
+			Run.Name = Name;
+			Run.Command = Command;
+			Run.CommandName = CommandName;
+			Run.Line = GetCurrentLine();
+		}
+	}
+	if (Jump.IsSet())
+	{
+		if (Call.bClosing || Call.bEntryEnding || !Command || Command->Signature.bBlock || Command->Signature.bReturnsValue)
+		{
+			return RuntimeFail(FString::Printf(TEXT("%s took a jump (TakeJump), which only a command without a block that returns no value can do, from its Start or Poll."), *CommandName));
+		}
+		if (Result == EBangoCommandResult::Pending)
+		{
+			return RuntimeFail(FString::Printf(TEXT("%s took a jump (TakeJump) and then waits: a jump is taken as the command finishes, so it must return Done."), *CommandName));
+		}
+		JumpToTake = Jump;
+	}
+	return true;
+}
+
+bool FBangoInstance::GoToJumpTaken(const FString& CommandName)
+{
+	if (!JumpToTake.IsSet())
+	{
+		return true;
+	}
+	const FBangoKeptJump Jump = JumpToTake;
+	JumpToTake = FBangoKeptJump();
+	const FBangoFunctionCode* Code = GetBlockCode();
+	if (!Code || Frames.Num() == 0)
+	{
+		return RuntimeFail(TEXT("Internal error: no code to take a jump in."));
+	}
+	const int32 TakerIP = CurrentIP;
+	const FString Taken = FString::Printf(TEXT("%s (line %d) took the jump '-> %s' kept from line %d"), *CommandName, GetCurrentLine(), *Jump.Label, Jump.Line);
+	if (!Code->Name.Equals(Jump.Function, ESearchCase::CaseSensitive))
+	{
+		const auto NameOf = [](const FString& Function) { return Function.IsEmpty() ? FString(TEXT("the script's top level")) : FString::Printf(TEXT("function '%s'"), *Function); };
+		return RuntimeFail(FString::Printf(TEXT("%s, but it was kept in %s and is taken in %s: a jump goes within one function (or the script's top level)."),
+			*Taken, *NameOf(Jump.Function), *NameOf(Code->Name)));
+	}
+	const FBangoLabelInfo* Label = Code->Labels.FindByPredicate([&Jump](const FBangoLabelInfo& Each) { return Each.Name.Equals(Jump.Label, ESearchCase::CaseSensitive); });
+	if (!Label)
+	{
+		return RuntimeFail(FString::Printf(TEXT("%s, but there's no label '%s' here any more."), *Taken, *Jump.Label));
+	}
+	for (const FBangoCodeRange& Range : Label->Inside)
+	{
+		if (!Range.Contains(TakerIP))
+		{
+			return RuntimeFail(FString::Printf(TEXT("%s, but label '%s' (line %d) is inside a for or forEach loop, or a spawn block, that this command isn't in."), *Taken, *Jump.Label, Label->Line));
+		}
+	}
+	for (const FBangoCodeRange& Range : Code->SpawnRanges)
+	{
+		if (Range.Contains(TakerIP) && !Label->Inside.Contains(Range))
+		{
+			return RuntimeFail(FString::Printf(TEXT("%s in a spawn block, but label '%s' (line %d) is outside it: the spawned copy runs on its own."), *Taken, *Jump.Label, Label->Line));
+		}
+	}
+	const auto BlockName = [this, Code](int32 Block)
+	{
+		const int32 NameIndex = Code->Blocks[Block].Command;
+		return Program->Names.IsValidIndex(NameIndex) ? Program->Names[NameIndex] : FString(TEXT("?"));
+	};
+	for (const int32 Block : Label->CommandBlocks)
+	{
+		if (!Code->Blocks.IsValidIndex(Block) || GetBlockPhase(Block) != 1)
+		{
+			return RuntimeFail(FString::Printf(TEXT("%s, but label '%s' (line %d) is inside the block of '%s', which isn't open here."),
+				*Taken, *Jump.Label, Label->Line, Code->Blocks.IsValidIndex(Block) ? *BlockName(Block) : TEXT("?")));
+		}
+	}
+	for (int32 Block = 0; Block < Code->Blocks.Num(); ++Block)
+	{
+		if (GetBlockPhase(Block) != 0 && !Label->CommandBlocks.Contains(Block))
+		{
+			return RuntimeFail(FString::Printf(TEXT("%s, but label '%s' (line %d) is outside the block of '%s', which is open here: a kept jump can't leave a command's block. Take it inside that block, or put the label in it."),
+				*Taken, *Jump.Label, Label->Line, *BlockName(Block)));
+		}
+	}
+	Frames.Last().IP = Label->Address;
+	return true;
+}
+
+TOptional<FBangoKeptJump> FBangoInstance::GetEntryJump(int32 Block, int32 Entry) const
+{
+	const FBangoFunctionCode* Code = GetBlockCode();
+	if (!Code || !Code->Blocks.IsValidIndex(Block) || !Code->Blocks[Block].EntryGotoLabels.IsValidIndex(Entry) || Code->Blocks[Block].EntryGotoLabels[Entry].IsEmpty())
+	{
+		return TOptional<FBangoKeptJump>();
+	}
+	const FBangoBlockInfo& Info = Code->Blocks[Block];
+	FBangoKeptJump Jump;
+	Jump.Label = Info.EntryGotoLabels[Entry];
+	Jump.Function = Code->Name;
+	Jump.Line = Info.EntryLines.IsValidIndex(Entry) ? Info.EntryLines[Entry] : 0;
+	return TOptional<FBangoKeptJump>(Jump);
+}
+
+FBangoKeptEntry FBangoInstance::KeepEntry(int32 Block, int32 Entry) const
+{
+	FBangoKeptEntry Kept;
+	const FBangoFunctionCode* Code = GetBlockCode();
+	if (Code && Code->Blocks.IsValidIndex(Block) && Entry >= 0 && Entry < Code->Blocks[Block].EntryCount)
+	{
+		Kept.Key = GetUsedUpKey(Code->Blocks[Block], Entry);
+	}
+	return Kept;
+}
+
+bool FBangoInstance::UseUpKeptEntry(const FBangoKeptEntry& Entry, bool bAsRan) const
+{
+	if (!LastGlobals || !Entry.IsSet() || !Entry.Key.StartsWith(Bango::UsedUpEntryPrefix, ESearchCase::CaseSensitive))
+	{
+		return false;
+	}
+	LastGlobals->DeclarePersistentLocal(Entry.Key, FBangoType::Int());
+	FBangoValue* Value = LastGlobals->FindMutable(Entry.Key);
+	if (!Value)
+	{
+		return false;
+	}
+	const int64 Old = Value->IsNil() ? 0 : Value->GetInt();
+	*Value = FBangoValue::MakeInt(Old | (bAsRan ? Bango::UsedUpRan : Bango::UsedUpByCommand));
+	return true;
+}
+
 FString FBangoInstance::GetUniqueIdKey(int64 Uid) const
 {
 	// The owner (the component holding the script, or the actor), as for used-up entries, then the UID: unique across
@@ -3150,7 +3408,7 @@ bool FBangoInstance::Execute(const FBangoExecContext& Context)
 	{
 		if (Frames.Num() == 0)
 		{
-			Status = EBangoInstanceStatus::Finished;
+			FinishRunning();
 			break;
 		}
 		if (ReloadProgram.IsValid())
@@ -4138,7 +4396,7 @@ bool FBangoInstance::Execute(const FBangoExecContext& Context)
 			if (Frames.Num() == 0)
 			{
 				ConditionResult = MoveTemp(ReturnValue); // a condition's answer (GetResult)
-				Status = EBangoInstanceStatus::Finished;
+				FinishRunning();
 				break;
 			}
 			if (I.Op == EBangoOp::ReturnValue)
@@ -4149,7 +4407,7 @@ bool FBangoInstance::Execute(const FBangoExecContext& Context)
 		}
 
 		case EBangoOp::Halt:
-			Status = EBangoInstanceStatus::Finished;
+			FinishRunning();
 			Stack.Reset();
 			break;
 

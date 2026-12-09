@@ -3,6 +3,7 @@
 #include "BangoEditorSettings.h"
 #include "BangoGraph.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
+#include "Framework/Application/SlateApplication.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "Styling/CoreStyle.h"
 #include "Widgets/Input/SEditableText.h"
@@ -34,6 +35,7 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 {
 	using namespace BangoJumpTagStyle;
 	Label = InArgs._Label;
+	ShowWhenEmpty = InArgs._ShowWhenEmpty;
 	LabelExists = InArgs._LabelExists;
 	OnSetLabel = InArgs._OnSetLabel;
 	OnDrawn = InArgs._OnDrawn;
@@ -49,8 +51,9 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 		.Font(Font)
 		.ColorAndOpacity_Lambda([this]() { return FSlateColor(GetTextColor()); })
 		.Visibility_Lambda([this]() { return IsInUse() ? EVisibility::HitTestInvisible : EVisibility::Collapsed; });
-	// The name, in a box that's 0 wide while it's hidden (an automatic name, `_001`, not being typed): the box stays
-	// in the widget tree, so a click on the arrow can still give it keyboard focus (OnMouseButtonDown).
+	// The name, in a box that's 0 wide while it's collapsed (an automatic name, `_001`, with Collapse Automatic
+	// Labels on, not being typed): the box stays in the widget tree, so a click on the arrow can still give it
+	// keyboard focus (OnMouseButtonDown).
 	const TSharedRef<SWidget> Box = SNew(SBox)
 		.WidthOverride_Lambda([this]() { return IsNameShown() ? FOptionalSize() : FOptionalSize(0.0f); })
 		.Clipping(EWidgetClipping::ClipToBounds)
@@ -62,6 +65,8 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 			})
 			[
 				SAssignNew(TextBox, SEditableText)
+				// Not while something is dragged (a wire): the drag goes to the pin it belongs to, not the text box.
+				.Visibility_Lambda([]() { return FSlateApplication::Get().IsDragDropping() ? EVisibility::HitTestInvisible : EVisibility::Visible; })
 				.Text_Lambda([this]() { return FText::FromString(GetLabel()); })
 				.Font(Font)
 				.ColorAndOpacity_Lambda([this]() { return FSlateColor(GetTextColor()); })
@@ -70,12 +75,41 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 				.RevertTextOnEscape(true)
 				.ClearKeyboardFocusOnCommit(true)
 				.OnTextCommitted(this, &SBangoJumpTag::OnCommitted)
+				// Given less room than the name needs (a width cap around the tag), it ends in an ellipsis.
+				.OverflowPolicy(ETextOverflowPolicy::Ellipsis)
 			]
 		];
+	// The arrow keeps its width; the name takes what's left, so a tag given less than it wants (its parent caps its
+	// width) shortens the name, inside the tag, rather than running out of it.
+	const TSharedRef<SHorizontalBox> Row = SNew(SHorizontalBox);
+	const auto AddArrow = [&Row, &Arrow]()
+	{
+		Row->AddSlot().AutoWidth().VAlign(VAlign_Center)[Arrow];
+	};
+	const auto AddName = [&Row, &Box]()
+	{
+		Row->AddSlot().FillWidth(1.0f).VAlign(VAlign_Center)[Box];
+	};
+	if (bForInput)
+	{
+		AddName();
+		AddArrow();
+	}
+	else
+	{
+		AddArrow();
+		AddName();
+	}
 	// Two rounded boxes: the outline colour, and the fill 1 unit inside it.
+	// An empty tag (no label, not being typed in) shows only with the editor setting Show Empty Label Badges.
 	ChildSlot
 	[
 		SNew(SBorder)
+		.Visibility_Lambda([this]()
+		{
+			return IsInUse() || GetDefault<UBangoEditorSettings>()->bShowEmptyLabelBadges || ShowWhenEmpty.Get(false)
+				? EVisibility::Visible : EVisibility::Collapsed;
+		})
 		.BorderImage(GetBrush())
 		.BorderBackgroundColor(this, &SBangoJumpTag::GetOutlineColor)
 		.Padding(1.0f)
@@ -87,19 +121,7 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 			.BorderBackgroundColor(this, &SBangoJumpTag::GetFillColor)
 			.Padding(FMargin(3.0f, 0.0f))
 			[
-				SNew(SHorizontalBox)
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				[
-					bForInput ? Box : Arrow
-				]
-				+ SHorizontalBox::Slot()
-				.AutoWidth()
-				.VAlign(VAlign_Center)
-				[
-					bForInput ? Arrow : Box
-				]
+				Row
 			]
 		]
 	];
@@ -117,13 +139,12 @@ bool SBangoJumpTag::IsInUse() const
 
 bool SBangoJumpTag::IsNameShown() const
 {
-	// Not while empty (the empty pill is the box itself), being typed in, or a name the designer chose.
-	return !Bango::IsAutoLabelName(GetLabel()) || (TextBox.IsValid() && TextBox->HasKeyboardFocus());
+	return UBangoEditorSettings::ShowsLabelName(GetLabel()) || (TextBox.IsValid() && TextBox->HasKeyboardFocus());
 }
 
 FReply SBangoJumpTag::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
 {
-	// An arrow alone (its name hidden): clicking it opens the name to type in.
+	// An arrow alone (its name collapsed): clicking it opens the name to type in.
 	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && !IsNameShown() && TextBox.IsValid())
 	{
 		return FReply::Handled().SetUserFocus(TextBox.ToSharedRef(), EFocusCause::Mouse);
