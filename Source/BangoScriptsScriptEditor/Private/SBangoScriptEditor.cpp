@@ -6474,7 +6474,7 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeToolbar()
 				Settings->bHideGotoNodeConnections = NewState == ECheckBoxState::Checked;
 				Settings->SaveConfig();
 			})
-			.ToolTipText(LOCTEXT("HideGotoNodeConnectionsTooltip", "Don't draw the goto lines from full Go To nodes to their labels. Lines from compact Go To nodes, Then jumps and entries' '-> label' are still drawn. (Editor Preferences > Bango > Hide Goto Node Connections.)"))
+			.ToolTipText(LOCTEXT("HideGotoNodeConnectionsTooltip", "Don't draw the goto lines from full Go To nodes to their labels, except while the Go To node or its label's node is selected. Lines from compact Go To nodes, Then jumps and entries' '-> label' are still drawn. (Editor Preferences > Bango > Hide Goto Node Connections.)"))
 			[
 				SNew(STextBlock)
 				.Text(LOCTEXT("HideGotoNodeConnections", "Hide Goto Node Connections"))

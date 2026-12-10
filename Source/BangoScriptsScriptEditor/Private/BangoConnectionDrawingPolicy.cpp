@@ -211,7 +211,16 @@ void FBangoConnectionDrawingPolicy::DrawConnection(int32 LayerId, const FVector2
 		InKink = GetKinkDistance(Index, Count, /*bPastLater*/ !bGoingDown, Wires->KinkDistance, Wires->KinkStep);
 	}
 	TArray<FVector2f> Points;
-	MakeWirePath(Start, End, OutKink * ZoomFactor, InKink * ZoomFactor, Wires->BackWireDrop * ZoomFactor, Points);
+	if (Wires->IsStraightWire(Start, End, ZoomFactor))
+	{
+		// Very short (Straight Wire Distance): one straight line.
+		Points.Add(Start);
+		Points.Add(End);
+	}
+	else
+	{
+		MakeWirePath(Start, End, OutKink * ZoomFactor, InKink * ZoomFactor, Wires->BackWireDrop * ZoomFactor, Points);
+	}
 
 	bool bSliced = false;
 	CheckPathOverlap(Points, Params, bSliced);
@@ -503,6 +512,8 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 		float Top = 0.0f;
 		float Bottom = 0.0f;
 		bool bSelected = false;
+		/** Hide Goto Node Connections: a full Go To node's line, drawn only while it or its label's node is selected. */
+		bool bOnlyWhenSelected = false;
 	};
 	TArray<FLabelEnd> Labels;
 	TArray<FJumpStart> Jumps;
@@ -578,15 +589,14 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 			Jump.Name = Node->Text.TrimStartAndEnd();
 			Jump.Start = FVector2f(Position.X + Size.X, Position.Y + FMath::Min(12.0f, Size.Y * 0.25f));
 		}
-		else if (Kind == EBangoGraphNodeKind::Goto && !Node->IsCompactJump() && GetDefault<UBangoEditorSettings>()->bHideGotoNodeConnections)
-		{
-			// Hide Goto Node Connections: a full Go To node's line isn't drawn (a compact one's still is).
-		}
 		else if (Kind == EBangoGraphNodeKind::Goto)
 		{
 			// Its Then pin, where a wire from it starts (else its right side, halfway down); a compact goto's knot.
 			FJumpStart& Jump = Jumps.AddDefaulted_GetRef();
 			Jump.bSelected = bNodeSelected;
+			// Hide Goto Node Connections: a full Go To node's line only while it or its label's node is selected (a
+			// compact one's always).
+			Jump.bOnlyWhenSelected = !Node->IsCompactJump() && GetDefault<UBangoEditorSettings>()->bHideGotoNodeConnections;
 			Jump.Top = Position.Y;
 			Jump.Bottom = Position.Y + Size.Y;
 			Jump.Name = Node->Text.TrimStartAndEnd();
@@ -657,15 +667,23 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 		for (const FLabelEnd& Label : Labels)
 		{
 			const bool bSelected = Jump.bSelected || Label.bSelected;
-			if (!Label.Name.Equals(Jump.Name, ESearchCase::CaseSensitive) || bSelected != (Pass == 1))
+			if (!Label.Name.Equals(Jump.Name, ESearchCase::CaseSensitive) || bSelected != (Pass == 1) || (Jump.bOnlyWhenSelected && !bSelected))
 			{
 				continue;
 			}
 			// Far apart (more than Goto Line Curve Distance, in graph units): curved as Blueprint's wires are. Near:
 			// shaped as Bango's wires are.
 			const float GraphDistance = FVector2f::Distance(Jump.Start, Label.End) / FMath::Max(ZoomFactor, KINDA_SMALL_NUMBER);
-			const bool bCurved = GraphDistance > Wires->GotoLineCurveDistance;
-			if (bCurved)
+			const bool bStraight = Wires->IsStraightWire(Jump.Start, Label.End, ZoomFactor);
+			const bool bCurved = !bStraight && GraphDistance > Wires->GotoLineCurveDistance;
+			if (bStraight)
+			{
+				// Very short (Straight Wire Distance): one straight line.
+				Points.Reset();
+				Points.Add(Jump.Start);
+				Points.Add(Label.End);
+			}
+			else if (bCurved)
 			{
 				// A Blueprint wire's curve, whichever way it goes (going back, it loops round as Blueprint's do).
 				const FVector2f Tangent = ComputeSplineTangent(Jump.Start, Label.End);

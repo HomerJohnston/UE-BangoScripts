@@ -65,6 +65,19 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.0", ClampMax = "256.0"))
 	float BackWireDrop = 48.0f;
 
+	/**
+	 * A wire or goto line this short or shorter (from end to end, in graph units) is drawn as one straight line, with
+	 * no kinks or curve. 0: never.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.0"))
+	float StraightWireDistance = 100.0f;
+
+	/** Whether a line from Start to End (in the panel's space, at Zoom) is short enough to be drawn straight. */
+	bool IsStraightWire(const FVector2f& Start, const FVector2f& End, float Zoom) const
+	{
+		return StraightWireDistance > 0.0f && FVector2f::Distance(Start, End) <= StraightWireDistance * Zoom;
+	}
+
 	/** The colour of a wire from a Then output: what runs next, the script's main line (and a plain node's one output). */
 	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (HideAlphaChannel))
 	FLinearColor ThenWireColor = FLinearColor(1.0f, 1.0f, 1.0f);
@@ -135,8 +148,9 @@ public:
 	bool bCollapseAutomaticLabels = false;
 
 	/**
-	 * Don't draw the goto lines from full Go To nodes to their labels. The lines from compact Go To nodes, Then jumps
-	 * and entries' `->` are still drawn. Also a checkbox in the script editor's toolbar (Appearance).
+	 * Don't draw the goto lines from full Go To nodes to their labels, except while the Go To node or its label's node
+	 * is selected. The lines from compact Go To nodes, Then jumps and entries' `->` are always drawn. Also a checkbox in
+	 * the script editor's toolbar (Appearance).
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Appearance", meta = (DisplayName = "Hide Goto Node Connections"))
 	bool bHideGotoNodeConnections = false;
