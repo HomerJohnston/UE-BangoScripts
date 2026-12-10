@@ -30,7 +30,7 @@ namespace BangoLineTokenizerPrivate
 
 	static const TCHAR* const FlowKeywords[]   = { TEXT("if"), TEXT("else"), TEXT("while"), TEXT("for"), TEXT("forEach"), TEXT("in"), TEXT("sequence"), TEXT("next"), TEXT("spawn"), TEXT("waitUntil"), TEXT("switch"), TEXT("case"), TEXT("default") };
 	static const TCHAR* const JumpKeywords[]   = { TEXT("return"), TEXT("break"), TEXT("continue"), TEXT("done") };
-	static const TCHAR* const LabelKeywords[]  = { TEXT("label"), TEXT("goto") };
+	static const TCHAR* const LabelKeywords[]  = { TEXT("label"), TEXT("goto"), TEXT("visit") };
 	static const TCHAR* const DeclKeywords[]   = { TEXT("global"), TEXT("scriptVar"), TEXT("persistent"), TEXT("function") };
 	static const TCHAR* const TypeNames[]      = { TEXT("bool"), TEXT("int"), TEXT("float"), TEXT("string"), TEXT("entity"), TEXT("text"), TEXT("vector2"), TEXT("vector3"), TEXT("void") };
 	static const TCHAR* const Constants[]      = { TEXT("true"), TEXT("false") };
@@ -91,6 +91,39 @@ namespace BangoLineTokenizerPrivate
 					++Pos;
 				}
 				Emit(EBangoSyntaxKind::Preprocessor, Start, Pos - Start);
+			}
+
+			// A section's header: `=== name ===`, its marks coloured as label keywords and its name as a label's.
+			if (LookingAt(TEXT("===")))
+			{
+				const int32 Start = Pos;
+				while (Pos < Len && Line[Pos] == TEXT('='))
+				{
+					++Pos;
+				}
+				Emit(EBangoSyntaxKind::LabelKeyword, Start, Pos - Start);
+				SkipSpaces();
+				if (Pos < Len && IsIdentStart(Line[Pos]))
+				{
+					const int32 NameStart = Pos;
+					while (Pos < Len && IsIdentChar(Line[Pos]))
+					{
+						++Pos;
+					}
+					Emit(EBangoSyntaxKind::LabelName, NameStart, Pos - NameStart);
+				}
+				SkipSpaces();
+				const int32 MarksStart = Pos;
+				while (Pos < Len && !(Line[Pos] == TEXT('/') && (At(Pos + 1) == TEXT('/') || At(Pos + 1) == TEXT('*'))))
+				{
+					++Pos;
+				}
+				int32 MarksEnd = Pos;
+				while (MarksEnd > MarksStart && IsSpace(Line[MarksEnd - 1]))
+				{
+					--MarksEnd;
+				}
+				Emit(EBangoSyntaxKind::LabelKeyword, MarksStart, MarksEnd - MarksStart);
 			}
 
 			while (Pos < Len)

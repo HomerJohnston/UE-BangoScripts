@@ -725,7 +725,7 @@ bool UBangoEdGraphNode::JumpEntryTo(int32 Entry, UBangoEdGraphNode* Target)
 		return false;
 	}
 	FString Name;
-	if (Target->GetKind() == EBangoGraphNodeKind::Label)
+	if (Target->GetKind() == EBangoGraphNodeKind::Label || Target->GetKind() == EBangoGraphNodeKind::Section)
 	{
 		Name = Target->Text.TrimStartAndEnd();
 	}
@@ -762,6 +762,7 @@ bool UBangoEdGraphNode::CanHaveThenJump() const
 	switch (GetKind())
 	{
 	case EBangoGraphNodeKind::Entry:
+	case EBangoGraphNodeKind::Section:
 	case EBangoGraphNodeKind::Reroute:
 	case EBangoGraphNodeKind::Label:
 	case EBangoGraphNodeKind::Goto:
@@ -887,7 +888,7 @@ int32 UBangoEdGraphNode::CountGraphLabels(const FString& Name) const
 
 FString UBangoEdGraphNode::GetLabelName() const
 {
-	if (GetKind() == EBangoGraphNodeKind::Label)
+	if (GetKind() == EBangoGraphNodeKind::Label || GetKind() == EBangoGraphNodeKind::Section)
 	{
 		return Text.TrimStartAndEnd();
 	}
@@ -921,7 +922,8 @@ void UBangoEdGraphNode::RenameLabelInGraph(UEdGraph* Graph, const FString& OldNa
 				Target = NewName;
 			}
 		};
-		if (Node->GetKind() == EBangoGraphNodeKind::Label || Node->GetKind() == EBangoGraphNodeKind::Goto)
+		if (Node->GetKind() == EBangoGraphNodeKind::Label || Node->GetKind() == EBangoGraphNodeKind::Goto
+			|| Node->GetKind() == EBangoGraphNodeKind::Section || Node->GetKind() == EBangoGraphNodeKind::Visit)
 		{
 			Rename(Node->Text);
 		}
@@ -1646,7 +1648,8 @@ void UBangoEdGraphNode::RemoveSequenceOutput(int32 Branch)
 
 void UBangoEdGraphNode::AllocateDefaultPins()
 {
-	if (!IsEntry())
+	// An entry and a section's header (=== name ===) start chains: nothing runs into them.
+	if (!IsEntry() && GetKind() != EBangoGraphNodeKind::Section)
 	{
 		CreatePin(EGPD_Input, UBangoEdGraphSchema::PC_BangoExec, InPinName);
 	}
@@ -3477,6 +3480,8 @@ FLinearColor UBangoEdGraphNode::GetNodeTitleColor() const
 	case EBangoGraphNodeKind::WaitUntil: return FLinearColor(0.35f, 0.35f, 0.35f);  // like Blueprint flow control
 	case EBangoGraphNodeKind::Label:
 	case EBangoGraphNodeKind::Goto:     return FLinearColor(0.45f, 0.20f, 0.60f);
+	case EBangoGraphNodeKind::Section:
+	case EBangoGraphNodeKind::Visit:    return FLinearColor(0.10f, 0.45f, 0.45f); // sections, apart from labels
 	case EBangoGraphNodeKind::Break:
 	case EBangoGraphNodeKind::Continue:
 	case EBangoGraphNodeKind::Done:

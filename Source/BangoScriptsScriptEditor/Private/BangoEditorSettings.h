@@ -134,6 +134,13 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Appearance", meta = (DisplayName = "Collapse Automatic Labels"))
 	bool bCollapseAutomaticLabels = false;
 
+	/**
+	 * Don't draw the goto lines from full Go To nodes to their labels. The lines from compact Go To nodes, Then jumps
+	 * and entries' `->` are still drawn. Also a checkbox in the script editor's toolbar (Appearance).
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Appearance", meta = (DisplayName = "Hide Goto Node Connections"))
+	bool bHideGotoNodeConnections = false;
+
 	/** Whether Name is shown, by this setting: not an automatic one while Collapse Automatic Labels is on. */
 	static bool ShowsLabelName(const FString& Name)
 	{

@@ -233,6 +233,7 @@ void FBangoCompletion::GetKeywordItems(TArray<FBangoCompletionItem>& OutItems, b
 		{ TEXT("return"),   TEXT("jump"),        TEXT("Ends the script, or the function it's in (with its result, if it has one)."), false },
 		{ TEXT("label"),    TEXT("jump"),        TEXT("label Name; marks a place that goto can jump to."), false },
 		{ TEXT("goto"),     TEXT("jump"),        TEXT("goto Name; jumps to a label."), false },
+		{ TEXT("visit"),    TEXT("jump"),        TEXT("visit Name; runs section Name (=== Name ===), then carries on here when it ends."), false },
 		{ TEXT("global"),   TEXT("declaration"), TEXT("global int stage; declares a global, at the top of the file."), false },
 		{ TEXT("persistent"), TEXT("declaration"), TEXT("persistent global int gold; declares a global that lasts the whole game, not only while the player is in this level. persistent int _count ?= 0; declares a local the script keeps between runs, for each actor it runs on."), false },
 		{ TEXT("scriptVar"), TEXT("declaration"), TEXT("scriptVar int _count = 0; declares a script variable with a fixed starting value, at the top of the script or function."), false },

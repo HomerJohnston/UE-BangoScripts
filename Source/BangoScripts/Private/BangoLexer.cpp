@@ -32,6 +32,7 @@ namespace BangoLexerPrivate
 		{ TEXT("label"), EBangoTokenKind::KwLabel },
 		{ TEXT("goto"), EBangoTokenKind::KwGoto },
 		{ TEXT("done"), EBangoTokenKind::KwDone },
+		{ TEXT("visit"), EBangoTokenKind::KwVisit },
 		{ TEXT("function"), EBangoTokenKind::KwFunction },
 		{ TEXT("global"), EBangoTokenKind::KwGlobal },
 		{ TEXT("scriptVar"), EBangoTokenKind::KwScriptVar },
@@ -323,7 +324,51 @@ namespace BangoLexerPrivate
 			{
 				return LexDirective(Loc);
 			}
+			if (C == TEXT('=') && Peek(1) == TEXT('=') && Peek(2) == TEXT('=') && (Result.Tokens.Num() == 0 || Result.Tokens.Last().Loc.Line != Loc.Line))
+			{
+				return LexSectionHeader(Loc);
+			}
 			return LexOperator(Loc);
+		}
+
+		/** `=== name ===`: a section's header, first on its line (EBangoTokenKind::SectionHeader). */
+		bool LexSectionHeader(const FBangoSourceLocation& Loc)
+		{
+			while (!AtEnd() && Peek() == TEXT('='))
+			{
+				Advance();
+			}
+			while (!AtEnd() && IsSpaceChar(Peek()))
+			{
+				Advance();
+			}
+			FString Name;
+			int32 NameColumn = 0;
+			if (!AtEnd() && IsIdentStartChar(Peek()))
+			{
+				NameColumn = CurrentLoc().Column;
+				const int32 Start = Pos;
+				while (!AtEnd() && IsIdentChar(Peek()))
+				{
+					Advance();
+				}
+				Name = Source.Mid(Start, Pos - Start);
+			}
+			// The rest of the line, up to a `//` comment (which may hold the node's metadata): anything but a name.
+			while (!AtEnd() && Peek() != TEXT('\n') && !(Peek() == TEXT('/') && (Peek(1) == TEXT('/') || Peek(1) == TEXT('*'))))
+			{
+				if (IsIdentChar(Peek()))
+				{
+					return Fail(CurrentLoc(), Name.IsEmpty()
+						? TEXT("A section's header is '=== name ===': three or more '=', then the section's name (a name starts with a letter or '_').")
+						: TEXT("A section's header has one name: '=== name ==='. Only '=' and other marks can follow it."));
+				}
+				Advance();
+			}
+			FBangoToken& Token = AddToken(EBangoTokenKind::SectionHeader, Loc);
+			Token.Text = Name;
+			Token.IntValue = NameColumn;
+			return true;
 		}
 
 		/** `#inputs`, `#TEXT_NAMESPACE` or `#USES_GRAPH_EDITOR`: the script's settings lines. Must start its line. */
@@ -647,6 +692,7 @@ namespace Bango
 		case EBangoTokenKind::KwIn: return TEXT("'in'");
 		case EBangoTokenKind::DisabledBegin: return TEXT("'/*'");
 		case EBangoTokenKind::DisabledEnd: return TEXT("'*/'");
+		case EBangoTokenKind::SectionHeader: return TEXT("a section's header (=== name ===)");
 		default: break;
 		}
 		for (const BangoLexerPrivate::FKeyword& Keyword : BangoLexerPrivate::Keywords)
@@ -677,6 +723,7 @@ namespace Bango
 				return FString::Printf(TEXT("'%s'"), Keyword);
 			}
 			return FString::Printf(TEXT("'@%s'"), *Token.Text);
+		case EBangoTokenKind::SectionHeader: return Token.Text.IsEmpty() ? FString(TEXT("a section's end (=====)")) : FString::Printf(TEXT("the header of section '%s'"), *Token.Text);
 		default: return FString::Printf(TEXT("'%s'"), *Token.Text);
 		}
 	}

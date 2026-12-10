@@ -387,6 +387,8 @@ namespace Bango
 		case EBangoGraphNodeKind::Reroute:  return TEXT("Reroute");
 		case EBangoGraphNodeKind::WaitUntil: return TEXT("Wait Until");
 		case EBangoGraphNodeKind::BlockCall: return TEXT("Command With Block");
+		case EBangoGraphNodeKind::Section:  return TEXT("Section");
+		case EBangoGraphNodeKind::Visit:    return TEXT("Visit");
 		}
 		return TEXT("?");
 	}
@@ -438,6 +440,11 @@ namespace BangoGraphOrderPrivate
 		}
 		Visited[0] = true;
 		VisitChain(Graph, Graph.Nodes[0].Next, Visited, Callback);
+		// Then the sections (=== name ===), as the writer writes them after the graph's own code.
+		for (const int32 Section : Bango::GetSectionNodes(Graph))
+		{
+			VisitChain(Graph, Section, Visited, Callback);
+		}
 		for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
 		{
 			if (!HasIncoming[i] && !Visited[i])
@@ -575,6 +582,8 @@ namespace BangoGraphPrivate
 		case EBangoStmtKind::Params:   return EBangoGraphNodeKind::Entry;
 		case EBangoStmtKind::Reroute:  return EBangoGraphNodeKind::Reroute;
 		case EBangoStmtKind::WaitUntil: return EBangoGraphNodeKind::WaitUntil;
+		case EBangoStmtKind::Section:  return EBangoGraphNodeKind::Section;
+		case EBangoStmtKind::Visit:    return EBangoGraphNodeKind::Visit;
 		}
 		return EBangoGraphNodeKind::Call;
 	}
@@ -642,7 +651,37 @@ namespace BangoGraphPrivate
 				}
 			}
 			FirstTopLevel = ReadDecls(-1, Script.TopLevel, FirstTopLevel, MainTargets);
-			Doc.Main.Nodes[0].Next = BuildChain(-1, Script.TopLevel, FirstTopLevel, &MainTargets);
+			// The main graph's own code, and its sections (=== name ===): each section's statements are its Section node's
+			// chain. The main graph's code after a section's end (=====) runs on from its code before the section (running
+			// skips the section), so it's all one chain.
+			FStmtList MainCode;
+			TArray<const FBangoSectionStmt*> SectionHeaders;
+			TArray<FStmtList> SectionCode;
+			bool bInSection = false;
+			for (int32 i = FirstTopLevel; i < Script.TopLevel.Num(); ++i)
+			{
+				const FBangoStmt* Stmt = Script.TopLevel[i].Get();
+				if (const FBangoSectionStmt* Header = Stmt->As<FBangoSectionStmt>())
+				{
+					bInSection = !Header->Name.IsEmpty();
+					if (bInSection)
+					{
+						SectionHeaders.Add(Header);
+						SectionCode.AddDefaulted();
+					}
+					continue;
+				}
+				(bInSection ? SectionCode.Last() : MainCode).Add(Stmt);
+			}
+			Doc.Main.Nodes[0].Next = BuildChainOf(-1, MainCode, &MainTargets);
+			for (int32 Section = 0; Section < SectionHeaders.Num(); ++Section)
+			{
+				const int32 Node = BuildNode(-1, *SectionHeaders[Section], &MainTargets);
+				Doc.Main.Nodes[Node].Text = SectionHeaders[Section]->Name;
+				// Its labelled sections' block is the section's own (as the writer places them: Owner the Section node).
+				const int32 Body = BuildChainOf(-1, SectionCode[Section], &MainTargets, Node, Bango::SectionBlockBranch);
+				Doc.Main.Nodes[Node].Next = Body;
+			}
 
 			// Functions
 			for (int32 FunctionIndex = 0; FunctionIndex < Script.Functions.Num(); ++FunctionIndex)
@@ -757,6 +796,8 @@ namespace BangoGraphPrivate
 
 		FBangoGraph& GraphAt(int32 Graph) { return Graph < 0 ? Doc.Main : Doc.Functions[Graph]; }
 
+		using FStmtList = TArray<const FBangoStmt*>;
+
 		bool Fail(int32 Line, const FString& Message)
 		{
 			Error = FBangoCompileError();
@@ -866,6 +907,18 @@ namespace BangoGraphPrivate
 		 */
 		int32 BuildChain(int32 Graph, const FBangoBlock& Block, int32 Start, TArray<FTarget>* Targets, int32 Owner = INDEX_NONE, int32 Branch = INDEX_NONE)
 		{
+			FStmtList List;
+			for (int32 i = Start; i < Block.Num(); ++i)
+			{
+				List.Add(Block[i].Get());
+			}
+			return BuildChainOf(Graph, List, Targets, Owner, Branch);
+		}
+
+		/** BuildChain, for statements that aren't one block of the AST (the main graph's code around its sections). */
+		int32 BuildChainOf(int32 Graph, const FStmtList& Block, TArray<FTarget>* Targets, int32 Owner = INDEX_NONE, int32 Branch = INDEX_NONE)
+		{
+			const int32 Start = 0;
 			int32 First = INDEX_NONE;
 			int32 Previous = INDEX_NONE;
 			bool bChainEnded = false;
@@ -1288,6 +1341,10 @@ namespace BangoGraphPrivate
 			}
 			for (const FBangoStmtPtr& Stmt : SnippetScript.TopLevel)
 			{
+				if (Stmt->Kind == EBangoStmtKind::Section)
+				{
+					return Fail(Stmt->Loc.Line, TEXT("Disconnected nodes (//~ lines) can't contain a section's header (=== name ===): a Section node is always part of the script."));
+				}
 				const FBangoVarDeclStmt* Decl = Stmt->As<FBangoVarDeclStmt>();
 				if (Decl && !Decl->IsLocal())
 				{
@@ -1485,12 +1542,31 @@ namespace Bango
 
 FString Bango::GetNodeLabel(const FBangoGraphNode& Node)
 {
-	return (Node.Kind == EBangoGraphNodeKind::Label ? Node.Text : Node.InLabel).TrimStartAndEnd();
+	return (Node.Kind == EBangoGraphNodeKind::Label || Node.Kind == EBangoGraphNodeKind::Section ? Node.Text : Node.InLabel).TrimStartAndEnd();
+}
+
+TArray<int32> Bango::GetSectionNodes(const FBangoGraph& Graph)
+{
+	TArray<int32> Result;
+	for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
+	{
+		if (Graph.Nodes[i].Kind == EBangoGraphNodeKind::Section)
+		{
+			Result.Add(i);
+		}
+	}
+	Result.Sort([&Graph](int32 A, int32 B)
+	{
+		const FBangoGraphNode& NodeA = Graph.Nodes[A];
+		const FBangoGraphNode& NodeB = Graph.Nodes[B];
+		return NodeA.Y != NodeB.Y ? NodeA.Y < NodeB.Y : (NodeA.X != NodeB.X ? NodeA.X < NodeB.X : A < B);
+	});
+	return Result;
 }
 
 bool Bango::CanHaveLabelBadge(EBangoGraphNodeKind Kind)
 {
-	return Kind != EBangoGraphNodeKind::Entry && Kind != EBangoGraphNodeKind::Label && Kind != EBangoGraphNodeKind::Reroute;
+	return Kind != EBangoGraphNodeKind::Entry && Kind != EBangoGraphNodeKind::Label && Kind != EBangoGraphNodeKind::Reroute && Kind != EBangoGraphNodeKind::Section;
 }
 
 bool Bango::IsAutoLabelName(const FString& Name)

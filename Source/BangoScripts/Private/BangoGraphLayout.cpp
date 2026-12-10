@@ -1347,9 +1347,12 @@ namespace BangoGraphLayoutPrivate
 
 		case EBangoGraphNodeKind::Label:
 		case EBangoGraphNodeKind::Goto:
+		case EBangoGraphNodeKind::Section:
+		case EBangoGraphNodeKind::Visit:
 		{
 			// The node's one row needs no name: the title already says whether it's the label or a jump to it.
-			FBangoNodeField Name = WholeText(Node.Kind == EBangoGraphNodeKind::Label ? TEXT("Name") : TEXT("Label"), FString(), Node.Text, false);
+			const bool bName = Node.Kind == EBangoGraphNodeKind::Label || Node.Kind == EBangoGraphNodeKind::Section;
+			FBangoNodeField Name = WholeText(bName ? TEXT("Name") : Node.Kind == EBangoGraphNodeKind::Visit ? TEXT("Section") : TEXT("Label"), FString(), Node.Text, false);
 			Name.bHideLabel = true;
 			Out.Fields.Add(Name);
 			return;
@@ -1520,7 +1523,8 @@ namespace Bango
 		for (int32 i = 1; i < Graph->Nodes.Num(); ++i)
 		{
 			const FBangoGraphNode& Node = Graph->Nodes[i];
-			if (Node.Kind == EBangoGraphNodeKind::Label || Node.Kind == EBangoGraphNodeKind::Goto || Node.Kind == EBangoGraphNodeKind::Reroute)
+			if (Node.Kind == EBangoGraphNodeKind::Label || Node.Kind == EBangoGraphNodeKind::Goto || Node.Kind == EBangoGraphNodeKind::Reroute
+				|| Node.Kind == EBangoGraphNodeKind::Section || Node.Kind == EBangoGraphNodeKind::Visit)
 			{
 				continue;
 			}

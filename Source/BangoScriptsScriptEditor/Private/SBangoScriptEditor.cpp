@@ -1192,10 +1192,12 @@ void SBangoScriptEditor::UpdateLabelItems(const FBangoGraphDocument* Document)
 			}
 			if (Pass == 0)
 			{
-				const FString Name = BangoNode->GetLabelName(); // a Label node, or a node's badge
+				const FString Name = BangoNode->GetLabelName(); // a Label node, a Section node, or a node's badge
 				if (!Name.IsEmpty())
 				{
-					++Find(Name)->Labels;
+					const TSharedPtr<FLabelEntry> Entry = Find(Name);
+					++Entry->Labels;
+					Entry->bSection |= BangoNode->GetKind() == EBangoGraphNodeKind::Section;
 				}
 				continue;
 			}
@@ -1207,7 +1209,7 @@ void SBangoScriptEditor::UpdateLabelItems(const FBangoGraphDocument* Document)
 					++Find(Name)->Jumps;
 				}
 			};
-			if (BangoNode->GetKind() == EBangoGraphNodeKind::Goto)
+			if (BangoNode->GetKind() == EBangoGraphNodeKind::Goto || BangoNode->GetKind() == EBangoGraphNodeKind::Visit)
 			{
 				AddJump(BangoNode->Text);
 			}
@@ -1248,11 +1250,23 @@ void SBangoScriptEditor::UpdateLabelItems(const FBangoGraphDocument* Document)
 			FString Code = Line.TrimStart();
 			Code.RemoveFromStart(TEXT("/*"));
 			Code.TrimStartInline();
-			if (!Code.StartsWith(TEXT("label"), ESearchCase::CaseSensitive) || Code.Len() < 6 || !FChar::IsWhitespace(Code[5]))
+			int32 End = 0;
+			if (Code.StartsWith(TEXT("==="), ESearchCase::CaseSensitive))
+			{
+				// A section's header: `=== name ===`.
+				while (End < Code.Len() && Code[End] == TEXT('='))
+				{
+					++End;
+				}
+			}
+			else if (Code.StartsWith(TEXT("label"), ESearchCase::CaseSensitive) && Code.Len() >= 6 && FChar::IsWhitespace(Code[5]))
+			{
+				End = 5;
+			}
+			else
 			{
 				continue;
 			}
-			int32 End = 5;
 			while (End < Code.Len() && FChar::IsWhitespace(Code[End]))
 			{
 				++End;
@@ -1279,7 +1293,7 @@ void SBangoScriptEditor::UpdateLabelItems(const FBangoGraphDocument* Document)
 	FString Shape = FString::Printf(TEXT("%d %d|"), ShownGraph, bLabelsAlphabetical ? 1 : 0);
 	for (const TSharedPtr<FLabelEntry>& Item : Items)
 	{
-		Shape += FString::Printf(TEXT("%s %d %d|"), *Item->Name, Item->Labels, Item->Jumps);
+		Shape += FString::Printf(TEXT("%s %d %d %d|"), *Item->Name, Item->Labels, Item->Jumps, Item->bSection ? 1 : 0);
 	}
 	if (Shape == LabelsShown)
 	{
@@ -1333,12 +1347,14 @@ TSharedRef<ITableRow> SBangoScriptEditor::OnGenerateLabelRow(TSharedPtr<FLabelEn
 			{
 				return FReply::Unhandled();
 			}
+			// A section's name makes a Visit node (runs it and comes back); a label's, a Go To.
 			TSharedPtr<FEdGraphSchemaAction> Action = MakeShared<FBangoSchemaAction_NewNode>(
 				FText::GetEmpty(),
-				FText::FromString(FString(TEXT("goto ")) + Entry->Name),
-				FText::Format(LOCTEXT("GotoLabelActionTooltip", "Jumps to label {0}."), FText::FromString(Entry->Name)),
+				FText::FromString(FString(Entry->bSection ? TEXT("visit ") : TEXT("goto ")) + Entry->Name),
+				Entry->bSection ? FText::Format(LOCTEXT("VisitSectionActionTooltip", "Runs section {0}, then carries on."), FText::FromString(Entry->Name))
+					: FText::Format(LOCTEXT("GotoLabelActionTooltip", "Jumps to label {0}."), FText::FromString(Entry->Name)),
 				FText::GetEmpty(),
-				(uint8)EBangoGraphNodeKind::Goto,
+				(uint8)(Entry->bSection ? EBangoGraphNodeKind::Visit : EBangoGraphNodeKind::Goto),
 				Entry->Name);
 			return FReply::Handled().BeginDragDrop(FGraphSchemaActionDragDropAction::New(Action));
 		});
@@ -2684,7 +2700,8 @@ bool SBangoScriptEditor::ApplyDecls(bool bGlobal, const TArray<FBangoGraphDecl>&
 			for (UEdGraphNode* Node : Graph->Nodes)
 			{
 				UBangoEdGraphNode* BangoNode = Cast<UBangoEdGraphNode>(Node);
-				if (!BangoNode || BangoNode->IsEntry() || BangoNode->GetKind() == EBangoGraphNodeKind::Label || BangoNode->GetKind() == EBangoGraphNodeKind::Goto)
+				if (!BangoNode || BangoNode->IsEntry() || BangoNode->GetKind() == EBangoGraphNodeKind::Label || BangoNode->GetKind() == EBangoGraphNodeKind::Goto
+					|| BangoNode->GetKind() == EBangoGraphNodeKind::Section || BangoNode->GetKind() == EBangoGraphNodeKind::Visit)
 				{
 					continue; // a label's name isn't a variable
 				}
@@ -2750,6 +2767,7 @@ bool SBangoScriptEditor::IsGlobalUsed(const FString& Name) const
 			const UBangoEdGraphNode* BangoNode = Cast<UBangoEdGraphNode>(Node);
 			FString Text = BangoNode && !BangoNode->IsEntry() ? BangoNode->Text : FString();
 			if (BangoNode && BangoNode->GetKind() != EBangoGraphNodeKind::Label && BangoNode->GetKind() != EBangoGraphNodeKind::Goto
+				&& BangoNode->GetKind() != EBangoGraphNodeKind::Section && BangoNode->GetKind() != EBangoGraphNodeKind::Visit
 				&& Bango::RenameVariableInText(Text, Name, Name + TEXT("_")))
 			{
 				return true;
@@ -6438,6 +6456,28 @@ TSharedRef<SWidget> SBangoScriptEditor::MakeToolbar()
 			[
 				SNew(STextBlock)
 				.Text(LOCTEXT("CollapseAutomaticLabels", "Collapse Automatic Labels"))
+			]
+		]);
+	Toolbar.AddWidget(
+		SNew(SBox)
+		.VAlign(VAlign_Center)
+		.Padding(FMargin(4.0f, 0.0f))
+		[
+			SNew(SCheckBox)
+			.IsChecked_Lambda([]()
+			{
+				return GetDefault<UBangoEditorSettings>()->bHideGotoNodeConnections ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			})
+			.OnCheckStateChanged_Lambda([](ECheckBoxState NewState)
+			{
+				UBangoEditorSettings* Settings = GetMutableDefault<UBangoEditorSettings>();
+				Settings->bHideGotoNodeConnections = NewState == ECheckBoxState::Checked;
+				Settings->SaveConfig();
+			})
+			.ToolTipText(LOCTEXT("HideGotoNodeConnectionsTooltip", "Don't draw the goto lines from full Go To nodes to their labels. Lines from compact Go To nodes, Then jumps and entries' '-> label' are still drawn. (Editor Preferences > Bango > Hide Goto Node Connections.)"))
+			[
+				SNew(STextBlock)
+				.Text(LOCTEXT("HideGotoNodeConnections", "Hide Goto Node Connections"))
 			]
 		]);
 	Toolbar.EndSection();

@@ -5,7 +5,7 @@
 
 namespace BangoInstancePrivate
 {
-	constexpr int32 InstanceSaveVersion = 10; // 10: block commands' entries. 2: waitUntil. 3: a pending command's type arguments. 4: and whether its result is used. 5: a waitUntil's timeout. 6: and its hold. 7: unknown sides of && and ||. 8: the script's variables, for a spawn block's copy made in a function. 9: the owner's holder, and the persistent scope. Raise it when the save format changes: data in another format is refused, not misread
+	constexpr int32 InstanceSaveVersion = 11; // 11: a frame's open visits (sections). 10: block commands' entries. 2: waitUntil. 3: a pending command's type arguments. 4: and whether its result is used. 5: a waitUntil's timeout. 6: and its hold. 7: unknown sides of && and ||. 8: the script's variables, for a spawn block's copy made in a function. 9: the owner's holder, and the persistent scope. Raise it when the save format changes: data in another format is refused, not misread
 
 	static FString TypeText(const FBangoType& Type)
 	{
@@ -3242,6 +3242,11 @@ bool FBangoInstance::GoToJumpTaken(const FString& CommandName)
 				*Taken, *Jump.Label, Label->Line, *BlockName(Block)));
 		}
 	}
+	if (!Label->bInSection && Frames.Last().VisitReturns.Num() > 0)
+	{
+		return RuntimeFail(FString::Printf(TEXT("%s, but label '%s' (line %d) is in the main graph's own code, outside the sections, and a visit is open here: a visited section can only jump to sections, so the visit can return. Enter the section with 'goto' to leave it for the main graph."),
+			*Taken, *Jump.Label, Label->Line));
+	}
 	Frames.Last().IP = Label->Address;
 	return true;
 }
@@ -4411,6 +4416,41 @@ bool FBangoInstance::Execute(const FBangoExecContext& Context)
 			Stack.Reset();
 			break;
 
+		case EBangoOp::Visit:
+		{
+			// `visit name;`: the section runs, then the script goes on after this (SectionEnd).
+			FBangoFrame& Frame = Frames.Last();
+			// The same limit as nested function calls.
+			if (Frame.VisitReturns.Num() >= Context.MaxCallDepth)
+			{
+				return RuntimeFail(FString::Printf(TEXT("Too many visits open at once (more than %d). Is a section visiting itself, or sections visiting each other, forever?"), Context.MaxCallDepth));
+			}
+			Frame.VisitReturns.Add(Frame.IP);
+			Frame.IP = I.A;
+			break;
+		}
+
+		case EBangoOp::SectionEnd:
+		{
+			FBangoFrame& Frame = Frames.Last();
+			if (Frame.VisitReturns.Num() > 0)
+			{
+				Frame.IP = Frame.VisitReturns.Pop(EAllowShrinking::No);
+				break;
+			}
+			// Entered with goto: the section's end is the script's.
+			FinishRunning();
+			Stack.Reset();
+			break;
+		}
+
+		case EBangoOp::CheckNoVisit:
+			if (Frames.Last().VisitReturns.Num() > 0)
+			{
+				return RuntimeFail(TEXT("This goto leaves the sections for the main graph's own code while a visit is open, so the visit could never return. A visited section can only jump to sections: enter the section with 'goto' to leave it for the main graph."));
+			}
+			break;
+
 		case EBangoOp::ErrorMissingReturn:
 			if (Function.Name.IsEmpty())
 			{
@@ -4710,6 +4750,19 @@ bool FBangoInstance::MakeReloadedFrames(TArray<FBangoFrame>& OutFrames, TArray<F
 			NewFrame.IP = NewCallIP + 1;
 		}
 
+		// Its open visits: each goes back after the same visit node in the new version.
+		for (const int32 ReturnIP : Old.VisitReturns)
+		{
+			const FBangoStatementRange* OldRange = FindStatementEndingAt(OldFn, ReturnIP);
+			const FBangoStatementRange* NewRange = OldRange ? FindStatement(NewFn, OldRange->NodeID) : nullptr;
+			if (!NewRange || !NewFn.Code.IsValidIndex(NewRange->End - 1) || NewFn.Code[NewRange->End - 1].Op != EBangoOp::Visit)
+			{
+				OutReason = FString::Printf(TEXT("A visit is open (node %lld), and it isn't in the new version, or isn't a visit any more."), OldRange ? OldRange->NodeID : (int64)-1);
+				return false;
+			}
+			NewFrame.VisitReturns.Add(NewRange->End);
+		}
+
 		if (!MakeReloadedSlots(OldFn, NewFn, Old.Slots, NewFrame.Slots, OutReason))
 		{
 			return false;
@@ -4841,6 +4894,7 @@ void FBangoInstance::Serialize(FArchive& Ar)
 		Ar << Frame.IP;
 		Ar << Frame.StackBase;
 		Ar << Frame.Slots;
+		Ar << Frame.VisitReturns;
 	}
 	Ar << ScriptSlots;
 

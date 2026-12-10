@@ -285,6 +285,10 @@ enum class EBangoStmtKind : uint8
 	Reroute,
 	WaitUntil,
 	Done,
+	/** `=== name ===`: a section's header (or `=====`, a section's end), only in the script's top level. */
+	Section,
+	/** `visit name;` */
+	Visit,
 };
 
 struct FBangoStmt
@@ -665,6 +669,36 @@ struct FBangoGotoStmt : FBangoStmt
 	 * statement of its own. It means the same; the graph puts it on that statement's node's Then pin.
 	 */
 	bool bThenJump = false;
+};
+
+/**
+ * `=== name ===`: the header of a section (spec section 8, Sections and visit), in the script's top level only. The
+ * section is the statements after it in FBangoScript::TopLevel, up to the next header (or the end): code of the script's
+ * main graph that running never reaches, only `goto name;` and `visit name;`. A header with no name (`=====`) only ends
+ * the section before it: what follows is the main graph's code again.
+ */
+struct FBangoSectionStmt : FBangoStmt
+{
+	static constexpr EBangoStmtKind StaticKind = EBangoStmtKind::Section;
+	FBangoSectionStmt() : FBangoStmt(StaticKind) {}
+
+	/** Empty for `=====`, a section's end. */
+	FString Name;
+	FBangoSourceLocation NameLoc;
+};
+
+/**
+ * `visit name;`: runs section Name (a jump there), then carries on after this statement when the section ends (its
+ * end, or `done;` or `return;` in it). Only in the script's main graph and its sections.
+ */
+struct FBangoVisitStmt : FBangoStmt
+{
+	static constexpr EBangoStmtKind StaticKind = EBangoStmtKind::Visit;
+	FBangoVisitStmt() : FBangoStmt(StaticKind) {}
+
+	/** Empty for `visit ;` (a new node not filled in yet), which doesn't compile. */
+	FString Name;
+	FBangoSourceLocation NameLoc;
 };
 
 /**

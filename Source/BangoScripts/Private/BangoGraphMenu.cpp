@@ -202,6 +202,11 @@ namespace Bango
 			.Description = TEXT("A named place that a Go To node can jump to.");
 		Menu.Add(Flow, EBangoGraphNodeKind::Goto, FString(), TEXT("jump label"))
 			.Description = TEXT("Jumps to a Label node.");
+		// Sections (=== name ===): only in the script's main graph (the editor leaves Section out of a function's menu).
+		Menu.Add(Flow, EBangoGraphNodeKind::Section, MakeUniqueName(TEXT("section"), Used), TEXT("knot section tunnel visit header ink chapter scene"))
+			.Description = TEXT("Starts a section: a named chain the script never runs into on its own, only through Visit or Go To. Visited, its end goes back to the Visit; entered with Go To, its end ends the script. It sees the script's inputs and script variables, not the main graph's locals. Only in the script's main graph.");
+		Menu.Add(Flow, EBangoGraphNodeKind::Visit, FString(), TEXT("section knot tunnel call run ink"))
+			.Description = TEXT("Runs a section, then carries on from Then when the section ends.");
 		Menu.Add(Flow, EBangoGraphNodeKind::Reroute, FString(), TEXT("knot wire"))
 			.Description = TEXT("A bend in a wire, to tidy the graph. It does nothing when the script runs.");
 

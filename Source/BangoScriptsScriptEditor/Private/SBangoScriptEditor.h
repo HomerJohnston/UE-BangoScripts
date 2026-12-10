@@ -130,8 +130,10 @@ private:
 		FString Name;
 		/** Label nodes with this name: 0 (only jumped to: missing), 1, or more (a compile error). */
 		int32 Labels = 0;
-		/** Jumps to it: Go To nodes, Then jumps and entries' `->`. */
+		/** Jumps to it: Go To nodes, Then jumps and entries' `->` (and Visit nodes, to a section). */
 		int32 Jumps = 0;
+		/** A section's name (=== name ===, a Section node): dragging it out makes a Visit node, not a Go To. */
+		bool bSection = false;
 		/** The name in the list, for renaming. */
 		TWeakPtr<SInlineEditableTextBlock> NameWidget;
 	};

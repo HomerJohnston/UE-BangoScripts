@@ -462,6 +462,10 @@ void UBangoEdGraphSchema::GetGraphContextActions(FGraphContextMenuBuilder& Conte
 	Bango::GetNodeMenuEntries(Names, *Sibling->LayoutContext, Entries);
 	for (const FBangoNodeMenuEntry& Entry : Entries)
 	{
+		if (Entry.Kind == EBangoGraphNodeKind::Section && Sibling->bInFunctionGraph)
+		{
+			continue; // sections are only in the script's main graph
+		}
 		ContextMenuBuilder.AddAction(MakeShared<FBangoSchemaAction_NewNode>(
 			FText::FromString(Entry.Category), FText::FromString(Entry.Title), FText::FromString(Entry.Description),
 			FText::FromString(Entry.Keywords), (uint8)Entry.Kind, Entry.Text));
@@ -474,6 +478,14 @@ UEdGraphNode* FBangoSchemaAction_NewNode::PerformAction(UEdGraph* ParentGraph, U
 	if (!Sibling)
 	{
 		return nullptr;
+	}
+	if ((EBangoGraphNodeKind)Kind == EBangoGraphNodeKind::Section)
+	{
+		if (Sibling->bInFunctionGraph)
+		{
+			return nullptr; // sections are only in the script's main graph
+		}
+		FromPin = nullptr; // a section's header has no input: nothing is wired to it
 	}
 
 	const FScopedTransaction Transaction(LOCTEXT("AddNode", "Add Node"));

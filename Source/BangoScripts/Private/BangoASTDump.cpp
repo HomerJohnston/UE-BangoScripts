@@ -303,6 +303,13 @@ namespace BangoDumpPrivate
 			return FString::Printf(TEXT("(label %s)"), *Stmt.As<FBangoLabelStmt>()->Name);
 		case EBangoStmtKind::Goto:
 			return FString::Printf(TEXT("(goto %s)"), *Stmt.As<FBangoGotoStmt>()->Name);
+		case EBangoStmtKind::Visit:
+			return FString::Printf(TEXT("(visit %s)"), *Stmt.As<FBangoVisitStmt>()->Name);
+		case EBangoStmtKind::Section:
+		{
+			const FString& Name = Stmt.As<FBangoSectionStmt>()->Name;
+			return Name.IsEmpty() ? FString(TEXT("(sectionEnd)")) : FString::Printf(TEXT("(section %s)"), *Name);
+		}
 		case EBangoStmtKind::Reroute:
 			return TEXT("(reroute)");
 		case EBangoStmtKind::Params:

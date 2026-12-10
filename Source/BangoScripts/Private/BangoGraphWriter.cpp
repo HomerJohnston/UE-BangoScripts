@@ -256,6 +256,15 @@ namespace BangoGraphWriterPrivate
 			int32 Branch = INDEX_NONE;
 			bool operator==(const FBlockKey& Other) const { return Owner == Other.Owner && Branch == Other.Branch; }
 		};
+		/** A section's own block (=== name ===): its Section node's, with no output of it (Bango::SectionBlockBranch). */
+		static FBlockKey SectionKey(int32 Section)
+		{
+			FBlockKey Key;
+			Key.Owner = Section;
+			Key.Branch = Bango::SectionBlockBranch;
+			return Key;
+		}
+
 		/** Per node: whether it's written as part of the script (not //~), the block its chain is in, and the chain's first node. */
 		TArray<bool> Reached;
 		TArray<FBlockKey> NodeBlock;
@@ -321,6 +330,10 @@ namespace BangoGraphWriterPrivate
 			{
 				return Fail(FString::Printf(TEXT("In %s, %s is wired into the entry node, which has no input."), *GraphName, *NodeName(Graph.Nodes[From])));
 			}
+			if (Graph.Nodes[To].Kind == EBangoGraphNodeKind::Section)
+			{
+				return Fail(FString::Printf(TEXT("In %s, %s is wired into %s, which has no input: a section runs only through 'visit' or 'goto'."), *GraphName, *NodeName(Graph.Nodes[From]), *NodeName(Graph.Nodes[To])));
+			}
 			return true;
 		}
 
@@ -336,6 +349,10 @@ namespace BangoGraphWriterPrivate
 				if (i > 0 && Node.Kind == EBangoGraphNodeKind::Entry)
 				{
 					return Fail(FString::Printf(TEXT("%s has more than one entry node."), *GraphName));
+				}
+				if (Node.Kind == EBangoGraphNodeKind::Section && Graph.bIsFunction)
+				{
+					return Fail(FString::Printf(TEXT("In %s, %s: sections (=== name ===) are only in the script's main graph, not in a function."), *GraphName, *NodeName(Node)));
 				}
 				if (HasLineBreak(Node.Text))
 				{
@@ -449,6 +466,26 @@ namespace BangoGraphWriterPrivate
 				return false;
 			}
 
+			// The sections (=== name ===), after the graph's own code: each header, then its chain, then the labelled
+			// sections in its block.
+			for (const int32 Section : Bango::GetSectionNodes(Graph))
+			{
+				AddBlank();
+				if (!WriteNode(Graph, Section, Indent, -1, 0, false))
+				{
+					return false;
+				}
+				const int32 Body = Graph.Nodes[Section].Next;
+				if (Body != INDEX_NONE && !WriteChain(Graph, Body, Indent, -1, 0))
+				{
+					return false;
+				}
+				if (Body == INDEX_NONE && !WriteSections(Graph, SectionKey(Section), INDEX_NONE, Indent, 0))
+				{
+					return false;
+				}
+			}
+
 			for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
 			{
 				if (Incoming[i] == 0 && !Written[i])
@@ -501,6 +538,15 @@ namespace BangoGraphWriterPrivate
 			NodeBlock.Init(FBlockKey(), Graph.Nodes.Num());
 			NodeHead.Init(INDEX_NONE, Graph.Nodes.Num());
 			MarkChain(Graph, Graph.Nodes[0].Next, FBlockKey(), 0);
+			// The sections (=== name ===): each one's chain is in its own block, inside the graph's own (so a labelled
+			// section jumped to only from one section is written in it, and one jumped to from two in the graph's own).
+			for (const int32 Section : Bango::GetSectionNodes(Graph))
+			{
+				Reached[Section] = true;
+				NodeBlock[Section] = FBlockKey();
+				NodeHead[Section] = Section;
+				MarkChain(Graph, Graph.Nodes[Section].Next, SectionKey(Section), 0);
+			}
 			for (int32 Section = 0; Section < Sections.Num(); ++Section)
 			{
 				if (!SectionPlaced.IsValidIndex(Section) || SectionPlaced[Section])
@@ -947,7 +993,7 @@ namespace BangoGraphWriterPrivate
 		/** True if the node is written disabled: between slash-star and star-slash (reroutes have nothing to disable). */
 		static bool IsWrittenDisabled(const FBangoGraphNode& Node)
 		{
-			return Node.bDisabled && Node.Kind != EBangoGraphNodeKind::Reroute && Node.Kind != EBangoGraphNodeKind::Entry;
+			return Node.bDisabled && Node.Kind != EBangoGraphNodeKind::Reroute && Node.Kind != EBangoGraphNodeKind::Entry && Node.Kind != EBangoGraphNodeKind::Section;
 		}
 
 		static bool IsBlockKind(EBangoGraphNodeKind Kind)
@@ -1080,6 +1126,16 @@ namespace BangoGraphWriterPrivate
 				return true;
 			case EBangoGraphNodeKind::Goto:
 				AddCode(Indent, Detached, FString(TEXT("goto ")) + Text + TEXT(";"), &Node);
+				return true;
+			case EBangoGraphNodeKind::Visit:
+				AddCode(Indent, Detached, FString(TEXT("visit ")) + Text + TEXT(";"), &Node);
+				return true;
+			case EBangoGraphNodeKind::Section:
+				if (Detached >= 0)
+				{
+					return Fail(FString::Printf(TEXT("%s can't be in a disconnected chain: a section is always part of the script."), *NodeName(Node)));
+				}
+				AddCode(Indent, Detached, FString(TEXT("=== ")) + Text.TrimStartAndEnd() + TEXT(" ==="), &Node);
 				return true;
 			case EBangoGraphNodeKind::WaitUntil:
 			{

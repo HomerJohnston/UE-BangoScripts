@@ -174,6 +174,11 @@ struct FBangoFrame
 	/** Where this frame's part of the value stack starts. */
 	int32 StackBase = 0;
 	TArray<FBangoValue> Slots;
+	/**
+	 * The main graph's open visits (`visit name;`, spec section 8, Sections and visit), innermost last: where each goes
+	 * on when its section ends (EBangoOp::SectionEnd).
+	 */
+	TArray<int32> VisitReturns;
 };
 
 /**

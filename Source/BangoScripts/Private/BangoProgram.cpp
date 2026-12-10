@@ -82,6 +82,7 @@ namespace BangoProgramPrivate
 		case EBangoOp::JumpIfTrueOrPop:
 		case EBangoOp::SpawnBlock:
 		case EBangoOp::TryUnknown:
+		case EBangoOp::Visit:
 			return FString::Printf(TEXT("-> %d"), I.A);
 		case EBangoOp::ResolveUnknown:
 			return FString::Printf(TEXT("%d %s"), I.A, I.B ? TEXT("||") : TEXT("&&"));
@@ -170,6 +171,9 @@ namespace Bango
 		case EBangoOp::Return:             return TEXT("Return");
 		case EBangoOp::ReturnValue:        return TEXT("ReturnValue");
 		case EBangoOp::Halt:               return TEXT("Halt");
+		case EBangoOp::Visit:              return TEXT("Visit");
+		case EBangoOp::SectionEnd:         return TEXT("SectionEnd");
+		case EBangoOp::CheckNoVisit:       return TEXT("CheckNoVisit");
 		case EBangoOp::ErrorMissingReturn: return TEXT("ErrorMissingReturn");
 		case EBangoOp::SpawnBlock:         return TEXT("SpawnBlock");
 		case EBangoOp::CloseBlock:         return TEXT("CloseBlock");

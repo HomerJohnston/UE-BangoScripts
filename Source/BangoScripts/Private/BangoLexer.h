@@ -18,7 +18,7 @@ enum class EBangoTokenKind : uint8
 
 	// Keywords
 	KwIf, KwElse, KwWhile, KwFor, KwForEach, KwIn, KwSequence, KwNext, KwSpawn, KwWaitUntil, KwSwitch, KwCase, KwDefault,
-	KwBreak, KwContinue, KwReturn, KwLabel, KwGoto, KwDone,
+	KwBreak, KwContinue, KwReturn, KwLabel, KwGoto, KwDone, KwVisit,
 	KwFunction, KwGlobal, KwScriptVar, KwPersistent, KwTrue, KwFalse, KwNil,
 	KwBool, KwInt, KwDouble, KwString, KwEntity, KwText, KwVector2, KwVector3, KwVoid,
 	KwIsNil,
@@ -30,6 +30,14 @@ enum class EBangoTokenKind : uint8
 	 * FBangoScript). Its Text is the whole word, with the '#'.
 	 */
 	Directive,
+
+	/**
+	 * A section's header, `=== name ===` (spec section 8, Sections and visit): three or more '=' first on their line,
+	 * then the section's name (or none: `=====` only ends the section before it), then anything but letters and
+	 * digits up to the end of the line (or a `//` comment). Text is the name (empty for none); IntValue is the name's
+	 * column (0 for none).
+	 */
+	SectionHeader,
 
 	// Punctuation
 	LParen, RParen, LBrace, RBrace, LBracket, RBracket, Semicolon, Comma, Colon,

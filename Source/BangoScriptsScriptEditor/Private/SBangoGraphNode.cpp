@@ -1803,9 +1803,9 @@ void SBangoGraphNode::EndUserInteraction() const
 TSharedRef<SWidget> SBangoGraphNode::CreateTitleWidget(TSharedPtr<SNodeTitle> NodeTitle)
 {
 	const TSharedRef<SWidget> Title = SGraphNode::CreateTitleWidget(NodeTitle);
-	if (BangoNode && BangoNode->GetKind() == EBangoGraphNodeKind::Goto)
+	if (BangoNode && (BangoNode->GetKind() == EBangoGraphNodeKind::Goto || BangoNode->GetKind() == EBangoGraphNodeKind::Visit))
 	{
-		// Its button sits right after the title, as the For node's toggle does.
+		// Its button (to its label, or a Visit's section) sits right after the title, as the For node's toggle does.
 		return SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot()
 			.AutoWidth()

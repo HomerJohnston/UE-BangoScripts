@@ -12,7 +12,34 @@
 /** How many entries the round trips folded (to check that some do). */
 static int32 GBangoGraphFoldedEntries = 0;
 
-static FString BangoCheckGraphRoundTrip(const TCHAR* Name, const FString& Source)
+/**
+ * The graph keeps a script's sections (=== name ===) after the main graph's own code, which it keeps as one chain, so
+ * the writer writes the main graph's code first, then each section, without section ends (=====). This puts the
+ * statements of Script's top level in that order, so two scripts that mean the same compare the same.
+ */
+static void BangoNormalizeSections(FBangoScript& Script)
+{
+	TArray<FBangoStmtPtr> Main;
+	TArray<FBangoStmtPtr> Sections;
+	bool bInSection = false;
+	for (FBangoStmtPtr& Stmt : Script.TopLevel)
+	{
+		if (const FBangoSectionStmt* Header = Stmt->As<FBangoSectionStmt>())
+		{
+			bInSection = !Header->Name.IsEmpty();
+			if (bInSection)
+			{
+				Sections.Add(MoveTemp(Stmt));
+			}
+			continue;
+		}
+		(bInSection ? Sections : Main).Add(MoveTemp(Stmt));
+	}
+	Script.TopLevel = MoveTemp(Main);
+	Script.TopLevel.Append(MoveTemp(Sections));
+}
+
+static FString BangoCheckGraphRoundTrip(const TCHAR* Name, const FString& Source, bool bWrittenByGraph = false)
 {
 	FBangoScript Original;
 	FBangoCompileError Error;
@@ -77,6 +104,19 @@ static FString BangoCheckGraphRoundTrip(const TCHAR* Name, const FString& Source
 		}
 		return Result;
 	};
+	// Labelled sections the graph writes in a different block than the text has them in (reported when the script is
+	// opened: Bango::FindMovedSections) change what the script means, by design: then the text the graph wrote must
+	// itself round-trip, moving nothing.
+	if (Bango::FindMovedSections(Doc1).Num() > 0)
+	{
+		if (bWrittenByGraph)
+		{
+			return FString::Printf(TEXT("[%s] the graph's own text still has labelled sections it would move.\n--- text ---\n%s"), Name, *Source);
+		}
+		return BangoCheckGraphRoundTrip(Name, Text1, true);
+	}
+	BangoNormalizeSections(Original);
+	BangoNormalizeSections(Reparsed);
 	const FString DumpBefore = Normalize(Bango::DumpScript(Original));
 	const FString DumpAfter = Normalize(Bango::DumpScript(Reparsed));
 	if (!DumpBefore.Equals(DumpAfter, ESearchCase::CaseSensitive))
@@ -223,6 +263,11 @@ static FString BangoCheckGraphRoundTrip(const TCHAR* Name, const FString& Source
 /** Extra scripts for the round-trip check: comments, disconnected nodes, functions, long lines. */
 static const TCHAR* const GBangoGraphRoundTripSources[] =
 {
+	// Sections (spec section 8, Sections and visit): Section nodes after the main graph's code, a visit with a Then
+	// jump, a labelled section in a section's own block, a comment on a header.
+	TEXT("Talk(\"a\");\nvisit greet;\ngoto hub;\n\n=== hub ===\n@wally Prompts()\n{\n\t01 ID:000001 @wally Say(\"Ghosts?\") -> ghosts;\n}\n\n=== ghosts ===\nvisit shrug -> again;\n\nlabel again;\ngoto hub;\n\n// shrugs\n=== shrug ===\nTalk(\"*shrugs*\");\n\n=== greet ===\nTalk(\"hi\");\n"),
+	// The main graph's code after a section's end (=====) joins its chain; an empty section.
+	TEXT("Talk(1);\n=== s ===\nTalk(2);\n=====\nTalk(3);\nvisit s;\nvisit empty;\n=== empty ===\n"),
 	// Commands with entries (spec section 7): a row per entry; disabled ones; jumps, conditions and flags; in a function.
 	TEXT("global bool hasKey;\n@john Prompt()\n{\n\t01 ID:000001 \"guy\" Say(\"Key\") -> key if (hasKey) <once>;\n\t/* 01 ID:000002 Say(\"Later\"); */\n\t// bye\n\t02 ID:000003 Say(\"Bye\") <showOnce>;\n\t03 ID:000004 Say(\"Nothing\") <fallback>;\n}\nLog(\"after\");\nlabel key;\n"),
 	// Labelled sections (spec section 6, Labelled sections): a hub, its choices' sections, and the hidden done; between them.

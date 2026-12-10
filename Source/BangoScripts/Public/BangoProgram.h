@@ -124,6 +124,11 @@ enum class EBangoOp : uint8
 	Halt,               // ends the script instance
 	ErrorMissingReturn, // a non-void function reached its end without returning
 
+	// ---- Sections (`=== name ===`, main graph only; FBangoFrame::VisitReturns) ----
+	Visit,              // A = target (a section's start): `visit name;`. The next instruction's index goes on the frame's VisitReturns, then jumps
+	SectionEnd,         // a section's end (or `done;` / `return;` in it): back to the latest visit (popped off VisitReturns), or, with none open, ends the script as Halt
+	CheckNoVisit,       // before a goto from a section to the main graph's own code: an error if a visit is open (it can't return from there)
+
 	// A command that changes its target in place (FBangoCommandSignature::bMutableTarget), like Push: the target is the
 	// place, handed to the command and stored back when it's done.
 	CallCommandInPlace, // A = place (the target), B = name (command), C = argument count, and flags above it (Bango::InPlaceFlagShift).  indexes..., args... -> [result]
@@ -297,6 +302,8 @@ struct FBangoLabelInfo
 	TArray<FBangoCodeRange> Inside;
 	/** The block commands' blocks it's in (FBangoFunctionCode::Blocks): each must be open where a jump to it is taken. */
 	TArray<int32> CommandBlocks;
+	/** In a section (`=== name ===`), or a section's own header: a jump to it can be taken while a visit is open. */
+	bool bInSection = false;
 };
 
 struct FBangoFunctionCode

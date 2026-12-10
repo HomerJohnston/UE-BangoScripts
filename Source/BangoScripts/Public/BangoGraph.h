@@ -90,6 +90,15 @@ enum class EBangoGraphNodeKind : uint8
 	 * for one (in a block with labelled sections) is written without `//@` and has no node. No text.
 	 */
 	Done,
+	/**
+	 * `=== name ===`: a section's header (spec section 8, Sections and visit), only in the main graph. Like an entry
+	 * node, it has no input: its chain (Next) is the section's code, which runs only through `visit name;` or `goto
+	 * name;`. Text: the name, which is a label of the main graph (Bango::GetNodeLabel). Written after the main graph's
+	 * own code, each section in turn, top to bottom (Bango::GetSectionNodes).
+	 */
+	Section,
+	/** `visit name;`: runs section Text, then Next when it ends. */
+	Visit,
 };
 
 struct BANGOSCRIPTS_API FBangoGraphNode
@@ -108,7 +117,8 @@ struct BANGOSCRIPTS_API FBangoGraphNode
 	 * - Local: the declaration, like `int _x = 2` or `string _s`
 	 * - Global: the declaration without `global`, like `bool opened = true`
 	 * - If, While, Switch: the condition or value. For: `int _i = 0; _i < 3; _i++`. ForEach: `_x in _array`
-	 * - Return: the value, or empty. Spawn: where the copy's id goes, or empty. Label, Goto: the label name. Break,
+	 * - Return: the value, or empty. Spawn: where the copy's id goes, or empty. Label, Goto: the label name. Section,
+	 *   Visit: the section's name. Break,
 	 *   Continue, Sequence, Reroute: empty.
 	 */
 	FString Text;
@@ -444,10 +454,25 @@ namespace Bango
 	BANGOSCRIPTS_API const IBangoCommandLookup* GetGraphCommands();
 
 
-	/** The label a node is: a Label node's name, or another node's badge (FBangoGraphNode::InLabel); empty for none. */
+	/**
+	 * The graph's Section nodes (EBangoGraphNodeKind::Section), in the order they're written: top to bottom, then left
+	 * to right (then by index). Empty for a function's graph, which has none.
+	 */
+	BANGOSCRIPTS_API TArray<int32> GetSectionNodes(const FBangoGraph& Graph);
+
+	/**
+	 * The Branch of a section's own block, for labelled sections written in it (FBangoGraphDocument::FSectionHome, with
+	 * Owner its Section node): a section has no output Branches, so this is none of them.
+	 */
+	constexpr int32 SectionBlockBranch = -2;
+
+	/**
+	 * The label a node is: a Label node's name, a Section node's (a section's name is a label too), or another node's
+	 * badge (FBangoGraphNode::InLabel); empty for none.
+	 */
 	BANGOSCRIPTS_API FString GetNodeLabel(const FBangoGraphNode& Node);
 
-	/** Whether a node can have a label badge: it has an exec input and isn't an entry, Label node or reroute. */
+	/** Whether a node can have a label badge: it has an exec input and isn't an entry, Label node, Section node or reroute. */
 	BANGOSCRIPTS_API bool CanHaveLabelBadge(EBangoGraphNodeKind Kind);
 
 	/**

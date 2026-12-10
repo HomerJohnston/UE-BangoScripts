@@ -181,6 +181,13 @@ namespace BangoParserPrivate
 					}
 					Script.Functions.Add(MoveTemp(Function));
 				}
+				else if (Check(EBangoTokenKind::SectionHeader))
+				{
+					if (!ParseSectionHeader())
+					{
+						return false;
+					}
+				}
 				else
 				{
 					FBangoStmtPtr Stmt = ParseStatement();
@@ -1078,6 +1085,9 @@ namespace BangoParserPrivate
 			case EBangoTokenKind::KwNext:
 				Fail(First.Loc, TEXT("'next' only goes between a sequence's blocks, straight after the '}' of one: sequence { ... } next { ... }"));
 				return nullptr;
+			case EBangoTokenKind::SectionHeader:
+				Fail(First.Loc, TEXT("A section's header (=== name ===) goes at the script's top level, outside any block or function: sections are part of the script's main graph."));
+				return nullptr;
 			case EBangoTokenKind::Arrow:
 				Fail(First.Loc, TEXT("'->' goes after a statement, before its ';' (or after its block's '}'): 'WriteLog(\"Hi.\") -> _next;' goes to the label _next after it. On its own it means nothing."));
 				return nullptr;
@@ -1114,6 +1124,7 @@ namespace BangoParserPrivate
 			case EBangoTokenKind::KwReturn:   Stmt = ParseReturn(); break;
 			case EBangoTokenKind::KwLabel:    Stmt = ParseLabelOrGoto(true); break;
 			case EBangoTokenKind::KwGoto:     Stmt = ParseLabelOrGoto(false); break;
+			case EBangoTokenKind::KwVisit:    Stmt = ParseVisit(); break;
 			case EBangoTokenKind::Directive:
 				Fail(First.Loc, FString::Printf(TEXT("'%s' lines must come at the top of the script, outside any block or function."), *First.Text));
 				return nullptr;
@@ -1200,6 +1211,7 @@ namespace BangoParserPrivate
 			case EBangoStmtKind::Return:
 			case EBangoStmtKind::Label:
 			case EBangoStmtKind::Goto:
+			case EBangoStmtKind::Visit:
 				SetTextSpan(*Stmt, StartTok + 1, SemicolonTok);
 				break;
 			default:
@@ -1616,6 +1628,43 @@ namespace BangoParserPrivate
 			Stmt->Name = Name;
 			Stmt->NameLoc = NameLoc;
 			return MoveTemp(Stmt);
+		}
+
+		/** `visit name;` (or `visit ;`, a new node not filled in yet, which doesn't compile). */
+		FBangoStmtPtr ParseVisit()
+		{
+			Advance();
+			TUniquePtr<FBangoVisitStmt> Stmt = MakeUnique<FBangoVisitStmt>();
+			Stmt->NameLoc = Cur().Loc;
+			if (!Check(EBangoTokenKind::Semicolon) && !ExpectName(Stmt->Name, Stmt->NameLoc, TEXT("after 'visit' (the section to visit)")))
+			{
+				return nullptr;
+			}
+			return MoveTemp(Stmt);
+		}
+
+		/** A section's header, `=== name ===` (or `=====`), at the top level: a statement of its own (FBangoSectionStmt). */
+		bool ParseSectionHeader()
+		{
+			const FBangoToken& Header = Advance();
+			TUniquePtr<FBangoSectionStmt> Stmt = MakeUnique<FBangoSectionStmt>();
+			Stmt->Loc = Header.Loc;
+			Stmt->Name = Header.Text;
+			Stmt->NameLoc = Header.Loc;
+			if (Header.IntValue > 0)
+			{
+				Stmt->NameLoc.Column = (int32)Header.IntValue;
+			}
+			if (Bango::IsReservedWord(Stmt->Name))
+			{
+				return Fail(Stmt->NameLoc, FString::Printf(TEXT("'%s' is a keyword, so it can't be a section's name."), *Stmt->Name));
+			}
+			if (!Stmt->Name.IsEmpty() && !RegisterNode(*Stmt, Header.Loc.Line))
+			{
+				return false;
+			}
+			Script.TopLevel.Add(MoveTemp(Stmt));
+			return true;
 		}
 
 		/** `(cond)` after if/while. The header must be on one line. */

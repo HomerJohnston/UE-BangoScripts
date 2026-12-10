@@ -109,6 +109,20 @@ namespace Bango
 		case EBangoGraphNodeKind::Return:  Source = Text.IsEmpty() ? FString(TEXT("return;")) : FString(TEXT("return ")) + Text + TEXT(";"); break;
 		case EBangoGraphNodeKind::Label:   Source = FString(TEXT("label ")) + Text + TEXT(";"); break;
 		case EBangoGraphNodeKind::Goto:    Source = FString(TEXT("goto ")) + Text + TEXT(";"); break;
+		case EBangoGraphNodeKind::Visit:   Source = FString(TEXT("visit ")) + Text + TEXT(";"); break;
+		case EBangoGraphNodeKind::Section:
+			if (bInFunctionGraph)
+			{
+				OutError = TEXT("Sections are only in the script's main graph, not in a function.");
+				return false;
+			}
+			if (Trimmed(Text).IsEmpty())
+			{
+				OutError = TEXT("A section needs a name: it's what 'visit' and 'goto' go to.");
+				return false;
+			}
+			Source = FString(TEXT("=== ")) + Text + TEXT(" ===");
+			break;
 		case EBangoGraphNodeKind::WaitUntil:
 		{
 			Source = Bango::SplitWaitUntilText(Text).bTimeout
@@ -167,6 +181,11 @@ namespace Bango
 			return false;
 		}
 		const EBangoStmtKind Parsed = Script.TopLevel[0]->Kind;
+		if (Kind == EBangoGraphNodeKind::Section && Parsed != EBangoStmtKind::Section)
+		{
+			OutError = TEXT("This should be a section's name, like `hub`.");
+			return false;
+		}
 		if (Kind == EBangoGraphNodeKind::BlockCall && Parsed != EBangoStmtKind::BlockCall)
 		{
 			OutError = TEXT("This should be a call to a command that takes a block, like `Speech(0, 1)`.");

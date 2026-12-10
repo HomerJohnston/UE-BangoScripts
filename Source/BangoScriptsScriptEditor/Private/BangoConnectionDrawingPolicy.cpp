@@ -557,6 +557,31 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 				GetPinPoint(Node->GetInputPin(), Label.End);
 			}
 		}
+		else if (Kind == EBangoGraphNodeKind::Section)
+		{
+			// A section's header (=== name ===): it has no input, so its lines end at its left side, halfway down.
+			FLabelEnd& Label = Labels.AddDefaulted_GetRef();
+			Label.bSelected = bNodeSelected;
+			Label.Top = Position.Y;
+			Label.Bottom = Position.Y + Size.Y;
+			Label.Name = Node->Text.TrimStartAndEnd();
+			Label.End = FVector2f(Position.X, Position.Y + Size.Y * 0.5f);
+		}
+		else if (Kind == EBangoGraphNodeKind::Visit)
+		{
+			// `visit name;` carries on from its Then pin, so its line to the section starts at its right side, by its
+			// title (above the Then pin's wire).
+			FJumpStart& Jump = Jumps.AddDefaulted_GetRef();
+			Jump.bSelected = bNodeSelected;
+			Jump.Top = Position.Y;
+			Jump.Bottom = Position.Y + Size.Y;
+			Jump.Name = Node->Text.TrimStartAndEnd();
+			Jump.Start = FVector2f(Position.X + Size.X, Position.Y + FMath::Min(12.0f, Size.Y * 0.25f));
+		}
+		else if (Kind == EBangoGraphNodeKind::Goto && !Node->IsCompactJump() && GetDefault<UBangoEditorSettings>()->bHideGotoNodeConnections)
+		{
+			// Hide Goto Node Connections: a full Go To node's line isn't drawn (a compact one's still is).
+		}
 		else if (Kind == EBangoGraphNodeKind::Goto)
 		{
 			// Its Then pin, where a wire from it starts (else its right side, halfway down); a compact goto's knot.

@@ -88,6 +88,10 @@ namespace BangoCompilerPrivate
 	struct FLabel
 	{
 		int32 Address = 0;
+		/** The section it's in (its header's, or a label in its code): an index into the compiler's SectionNames; -1 for none. */
+		int32 Section = -1;
+		/** A section's own header (`=== name ===`): what `visit` goes to. */
+		bool bSectionHeader = false;
 		int32 BlockId = 0;
 		int32 Line = 0;
 		/** The locals (slots) in scope at the label, for ResolveGotos: a goto mustn't jump past a declaration. */
@@ -116,6 +120,13 @@ namespace BangoCompilerPrivate
 		TArray<FGotoClose> Closes;
 		/** An entry's `-> label`: its block (FBangoFunctionCode::Blocks), which closes as at its end, not early. Else -1. */
 		int32 NormalCloseBlock = -1;
+		/** `visit name;`: a Visit to a section's header, not a jump (no blocks close). */
+		bool bVisit = false;
+		/**
+		 * Written in a section: a Nop before the jump, made a VisitCheck if the label turns out to be in the main graph's
+		 * own code (leaving the sections, which isn't allowed while a visit is open). Else -1.
+		 */
+		int32 VisitCheck = -1;
 	};
 
 	/** A block command's block being compiled (`@john Speech(0, 1) { ... }`). */
@@ -349,6 +360,18 @@ namespace BangoCompilerPrivate
 		TArray<FLoop> Loops;
 		/** Per statement block being compiled (innermost last): its `done;` jumps, patched to the block's end. */
 		TArray<TArray<int32>> DoneJumps;
+		/**
+		 * Sections (`=== name ===`, spec section 8, Sections and visit), in the main graph only: their names, in order; the
+		 * one being compiled (an index into SectionNames, or -1), and the jump over it from the code before it.
+		 */
+		TArray<FString> SectionNames;
+		int32 CurrentSection = -1;
+		int32 SectionSkipJump = -1;
+		/**
+		 * The section's own scope (an index into Scopes), or -1: the scopes before it are the main graph's, whose locals
+		 * the section doesn't see (only its inputs and script variables, ScriptVars).
+		 */
+		int32 SectionScope = -1;
 		TArray<int32> BlockParents;
 		/** The blocks (BlockParents indexes) that are spawn blocks: a goto can't jump out of one, or into one. */
 		TArray<int32> SpawnBlockIds;
@@ -1279,6 +1302,10 @@ namespace BangoCompilerPrivate
 			CommandScopeBlocks.Reset();
 			LabelOrder.Reset();
 			OpeningBlock = -1;
+			SectionNames.Reset();
+			CurrentSection = -1;
+			SectionSkipJump = -1;
+			SectionScope = -1;
 			Labels = TBangoNameMap<FLabel>();
 			DisabledLabels = TBangoNameMap<int32>();
 			Gotos.Reset();
@@ -1362,6 +1389,7 @@ namespace BangoCompilerPrivate
 				Info.Name = Name;
 				Info.Address = Label->Address;
 				Info.Line = Label->Line;
+				Info.bInSection = Label->Section >= 0;
 				for (int32 Block = Label->BlockId; Block >= 0; Block = BlockParents[Block])
 				{
 					if (LoopBlockIds.Contains(Block) || SpawnBlockIds.Contains(Block))
@@ -1555,7 +1583,16 @@ namespace BangoCompilerPrivate
 						return Fail(Goto.Loc, FString::Printf(TEXT("Label '%s' (line %d) is disabled, so 'goto %s' has nowhere to go. Enable the label, or disable this goto too."),
 							*Goto.Name, *DisabledLine, *Goto.Name));
 					}
+					if (Goto.bVisit)
+					{
+						return Fail(Goto.Loc, FString::Printf(TEXT("There is no section '%s' in this script (a section starts with its header: === %s ===)."), *Goto.Name, *Goto.Name));
+					}
 					return Fail(Goto.Loc, FString::Printf(TEXT("There is no label '%s' in this %s."), *Goto.Name, FnAst ? TEXT("function") : TEXT("script's top level")));
+				}
+				if (Goto.bVisit && !Label->bSectionHeader)
+				{
+					return Fail(Goto.Loc, FString::Printf(TEXT("'%s' (line %d) is a label, not a section: 'visit' runs a section (=== %s ===). Use 'goto %s;' to jump to a label."),
+						*Goto.Name, Label->Line, *Goto.Name, *Goto.Name));
 				}
 				// The blocks the jump leaves (the goto's, out to the innermost block that holds both) and the ones it
 				// enters (from there in to the label's). Leaving blocks is fine, except a spawn block. Entering an if's,
@@ -1591,6 +1628,10 @@ namespace BangoCompilerPrivate
 					}
 					bLeavesSpawn |= SpawnBlockIds.Contains(Block);
 				}
+				if (bLeavesSpawn && Goto.bVisit)
+				{
+					return Fail(Goto.Loc, FString::Printf(TEXT("'visit %s' is in a spawn block: the spawned copy runs on its own, so it can't visit the script's sections."), *Goto.Name));
+				}
 				if (bLeavesSpawn)
 				{
 					return Fail(Goto.Loc, FString::Printf(TEXT("'goto %s' would jump out of a spawn block (label '%s' is on line %d, outside it). The spawned copy runs on its own: use 'return;' to end it."),
@@ -1607,8 +1648,11 @@ namespace BangoCompilerPrivate
 						*Goto.Name, *Goto.Name, Label->Line));
 				}
 				// A local in scope at the label but not at the goto is declared between them: the jump would skip
-				// giving it its value.
-				for (const int32 Slot : Label->SlotsInScope)
+				// giving it its value. (Not from a section to the main graph's own code: the section doesn't see the main
+				// graph's locals, which may or may not have their values there, as the section can be entered from
+				// anywhere. A nil one stops the script when it's read.)
+				const bool bSectionToMain = Goto.VisitCheck != INDEX_NONE && Label->Section < 0;
+				for (const int32 Slot : bSectionToMain ? TArray<int32>() : Label->SlotsInScope)
 				{
 					if (!Goto.SlotsInScope.Contains(Slot))
 					{
@@ -1631,6 +1675,11 @@ namespace BangoCompilerPrivate
 						Instruction.A = Close.Index;
 						Instruction.B = Close.Index == Goto.NormalCloseBlock ? 2 : 1; // 2: an entry's `->`, closing as at its end
 					}
+				}
+				// From a section to the main graph's own code: an error when it runs if a visit is open (spec section 8).
+				if (Goto.VisitCheck != INDEX_NONE && Label->Section < 0)
+				{
+					Fn->Code[Goto.VisitCheck].Op = EBangoOp::CheckNoVisit;
 				}
 				PatchJump(Goto.Instruction, Label->Address);
 			}
@@ -1662,11 +1711,13 @@ namespace BangoCompilerPrivate
 		TArray<int32> GetSlotsInScope() const
 		{
 			TArray<int32> Slots;
-			for (const FScope& Scope : Scopes)
+			for (int32 s = 0; s < Scopes.Num(); ++s)
 			{
-				for (const FLocalVar& Var : Scope.Vars)
+				for (const FLocalVar& Var : Scopes[s].Vars)
 				{
-					if (Var.PersistentName < 0) // a persistent one has no slot, and exists from the start: a goto can jump past it
+					// A persistent one has no slot, and exists from the start: a goto can jump past it. A main graph's
+					// local a section doesn't see isn't in scope there.
+					if (Var.PersistentName < 0 && !IsHiddenBySection(s, Var))
 					{
 						Slots.Add(Var.Slot);
 					}
@@ -1771,19 +1822,32 @@ namespace BangoCompilerPrivate
 			}
 		}
 
-		const FLocalVar* FindLocal(const FString& Name) const
+		const FLocalVar* FindLocal(const FString& Name, bool bHiddenToo = false) const
 		{
 			for (int32 s = Scopes.Num() - 1; s >= 0; --s)
 			{
 				for (const FLocalVar& Var : Scopes[s].Vars)
 				{
-					if (Var.Name.Equals(Name, ESearchCase::CaseSensitive))
+					if (Var.Name.Equals(Name, ESearchCase::CaseSensitive) && (bHiddenToo || !IsHiddenBySection(s, Var)))
 					{
 						return &Var;
 					}
 				}
 			}
 			return nullptr;
+		}
+
+		/**
+		 * In a section (spec section 8, Sections and visit): a local of the main graph, declared in a scope outside the
+		 * section's. The section doesn't see it: only the script's inputs and script variables.
+		 */
+		bool IsHiddenBySection(int32 ScopeIndex, const FLocalVar& Var) const
+		{
+			if (SectionScope < 0 || ScopeIndex >= SectionScope)
+			{
+				return false;
+			}
+			return !ScriptVars.ContainsByPredicate([&Var](const FLocalVar& Each) { return Each.Name.Equals(Var.Name, ESearchCase::CaseSensitive); });
 		}
 
 		/** A local, parameter or loop variable can't have the name of a global this file declares: which would it mean? */
@@ -1898,12 +1962,30 @@ namespace BangoCompilerPrivate
 		bool CompileStatements(const FBangoBlock& Block)
 		{
 			DoneJumps.AddDefaulted();
+			// The main graph's top level holds its sections (`=== name ===`): each is the statements after its header.
+			const bool bTopLevel = !FnAst && &Block == &Script.TopLevel;
 			for (const FBangoStmtPtr& Stmt : Block)
 			{
+				if (const FBangoSectionStmt* Section = Stmt->As<FBangoSectionStmt>())
+				{
+					if (!bTopLevel)
+					{
+						return Fail(Section->Loc, TEXT("A section's header (=== name ===) goes at the script's top level."));
+					}
+					if (!EndSection() || !BeginSection(*Section))
+					{
+						return false;
+					}
+					continue;
+				}
 				if (!CompileStmt(*Stmt))
 				{
 					return false;
 				}
+			}
+			if (bTopLevel && !EndSection())
+			{
+				return false;
 			}
 			const TArray<int32> Jumps = DoneJumps.Pop();
 			for (const int32 Jump : Jumps)
@@ -1998,7 +2080,7 @@ namespace BangoCompilerPrivate
 			// Where a reloaded script can carry on (FBangoStatementRange).
 			const FBangoVarDeclStmt* LocalDecl = Stmt.As<FBangoVarDeclStmt>();
 			const bool bSimple = Stmt.Kind == EBangoStmtKind::Assign || Stmt.Kind == EBangoStmtKind::IncDec || Stmt.Kind == EBangoStmtKind::Call
-				|| (LocalDecl && LocalDecl->IsLocal());
+				|| Stmt.Kind == EBangoStmtKind::Visit || (LocalDecl && LocalDecl->IsLocal());
 			if (bSimple && Stmt.Node.bHasMetadata && Here() > Begin)
 			{
 				FBangoStatementRange Range;
@@ -2097,6 +2179,9 @@ namespace BangoCompilerPrivate
 			case EBangoStmtKind::WaitUntil: return CompileWaitUntil(*Stmt.As<FBangoWaitUntilStmt>());
 			case EBangoStmtKind::Label:    return CompileLabel(*Stmt.As<FBangoLabelStmt>());
 			case EBangoStmtKind::Goto:     return CompileGoto(*Stmt.As<FBangoGotoStmt>());
+			case EBangoStmtKind::Visit:    return CompileVisit(*Stmt.As<FBangoVisitStmt>());
+			case EBangoStmtKind::Section:
+				return Fail(Stmt.Loc, TEXT("A section's header (=== name ===) goes at the script's top level."));
 			case EBangoStmtKind::Params:
 				// The parameters were declared when the top level started; the line itself does nothing.
 				Emit(EBangoOp::Nop);
@@ -3371,10 +3456,13 @@ namespace BangoCompilerPrivate
 			{
 				if (Return.Value)
 				{
-					return Fail(Return.Value->Loc, TEXT("The top level of a script can't return a value. Use 'return;' to end the script."));
+					return Fail(Return.Value->Loc, CurrentSection >= 0
+						? TEXT("A section can't return a value. 'return;' ends the section: back to the visit, or the script's end.")
+						: TEXT("The top level of a script can't return a value. Use 'return;' to end the script."));
 				}
 				EmitEarlyCloses(false);
-				Emit(EBangoOp::Halt);
+				// In a section, its end: back to the visit, if one is open.
+				Emit(CurrentSection >= 0 ? EBangoOp::SectionEnd : EBangoOp::Halt);
 				return true;
 			}
 
@@ -3405,6 +3493,90 @@ namespace BangoCompilerPrivate
 			return true;
 		}
 
+		/**
+		 * A section's header (spec section 8, Sections and visit): running never reaches the section's code (a jump over
+		 * it), only `goto name;` and `visit name;`, to its header's label. It's a block of its own: the main graph's locals
+		 * declared before it are seen in it, and its own end with it. `=====` (no name) only ends the section before it.
+		 */
+		bool BeginSection(const FBangoSectionStmt& Section)
+		{
+			if (Section.Name.IsEmpty())
+			{
+				return true;
+			}
+			if (bCondition)
+			{
+				return Fail(Section.Loc, TEXT("A condition can't have sections (=== name ===)."));
+			}
+			if (const FLabel* Existing = Labels.Find(Section.Name))
+			{
+				return Fail(Section.NameLoc, FString::Printf(TEXT("'%s' is already a label or a section, on line %d: a section's name is a label too, so it must be unique in the script's main graph."), *Section.Name, Existing->Line));
+			}
+			CurrentStmt = &Section;
+			CurrentLoc = Section.Loc;
+			SectionSkipJump = Emit(EBangoOp::Jump);
+			PushScope();
+			SectionScope = Scopes.Num() - 1;
+			DoneJumps.AddDefaulted(); // `done;` in the section's own block: its end
+			CurrentSection = SectionNames.Add(Section.Name);
+			FLabel Info;
+			Info.Address = Here();
+			Info.BlockId = Scopes.Last().BlockId;
+			Info.Line = Section.Loc.Line;
+			Info.SlotsInScope = GetSlotsInScope();
+			Info.Section = CurrentSection;
+			Info.bSectionHeader = true;
+			Labels.Add(Section.Name, Info);
+			LabelOrder.Add(Section.Name);
+			return true;
+		}
+
+		/** The end of the section being compiled, if one is: back to the visit, or the script's end (SectionEnd). */
+		bool EndSection()
+		{
+			if (CurrentSection < 0)
+			{
+				return true;
+			}
+			const TArray<int32> Jumps = DoneJumps.Pop();
+			for (const int32 Jump : Jumps)
+			{
+				PatchJump(Jump, Here());
+			}
+			Emit(EBangoOp::SectionEnd);
+			PopScope();
+			SectionScope = -1;
+			PatchJump(SectionSkipJump, Here());
+			SectionSkipJump = -1;
+			CurrentSection = -1;
+			return true;
+		}
+
+		/** `visit name;`: a Visit to section Name's header, resolved at the end with the gotos (ResolveGotos). */
+		bool CompileVisit(const FBangoVisitStmt& Visit)
+		{
+			if (Visit.Name.IsEmpty())
+			{
+				return Fail(Visit.NameLoc, TEXT("This visit doesn't say which section to visit. Fill it in."));
+			}
+			if (FnAst || bCondition)
+			{
+				return Fail(Visit.Loc, FnAst
+					? FString::Printf(TEXT("'visit' runs a section of the script's main graph, so it can't be used in function '%s'."), *FnAst->Name)
+					: FString(TEXT("A condition can't visit sections.")));
+			}
+			FGotoFixup Fixup;
+			Fixup.bVisit = true;
+			Fixup.Instruction = Emit(EBangoOp::Visit);
+			Fixup.Name = Visit.Name;
+			Fixup.BlockId = Scopes.Last().BlockId;
+			Fixup.Loc = Visit.Loc;
+			Fixup.Stmt = &Visit;
+			Fixup.SlotsInScope = GetSlotsInScope();
+			Gotos.Add(Fixup);
+			return true;
+		}
+
 		bool CompileLabel(const FBangoLabelStmt& Label)
 		{
 			if (Label.Name.IsEmpty())
@@ -3420,6 +3592,7 @@ namespace BangoCompilerPrivate
 			Info.BlockId = Scopes.Last().BlockId;
 			Info.Line = Label.Loc.Line;
 			Info.SlotsInScope = GetSlotsInScope();
+			Info.Section = CurrentSection;
 			Labels.Add(Label.Name, Info);
 			LabelOrder.Add(Label.Name);
 			return true;
@@ -3439,6 +3612,12 @@ namespace BangoCompilerPrivate
 		{
 			FGotoFixup Fixup;
 			Fixup.NormalCloseBlock = NormalCloseBlock;
+			if (!FnAst && CurrentSection >= 0)
+			{
+				// From a section: leaving the sections (a label in the main graph's own code) isn't allowed while a visit is
+				// open, which is known only when it runs. Room for that check, if its label turns out to be there.
+				Fixup.VisitCheck = Emit(EBangoOp::Nop);
+			}
 			// Which of the block commands' blocks it leaves isn't known until its label is: room for each one's close.
 			for (int32 i = OpenBlocks.Num() - 1; i >= GetOpenBlockBase(); --i)
 			{
@@ -3504,6 +3683,13 @@ namespace BangoCompilerPrivate
 				Kind = ScriptVar->PersistentName >= 0 ? EBangoPlaceKind::Global : EBangoPlaceKind::Script;
 				Index = ScriptVar->PersistentName >= 0 ? ScriptVar->PersistentName : ScriptVar->Slot;
 				RootType = FExprType::MakeKnown(ScriptVar->Type);
+			}
+			else if (const FLocalVar* Hidden = CurrentSection >= 0 && !FnAst ? FindLocal(Root->Name, true) : nullptr)
+			{
+				// A local of the main graph, which a section doesn't see.
+				const FGraphLocal* Declared = GraphLocals.Find(Root->Name);
+				return Fail(Root->Loc, FString::Printf(TEXT("'%s' is a local of the script's main graph%s, which section '%s' doesn't see: a section sees the script's inputs and script variables, not the main graph's locals. Make it a script variable ('scriptVar' at the top of the script), or a global. (If you meant a global called '%s', rename one of them.)"),
+					*Hidden->Name, Declared ? *FString::Printf(TEXT(" (line %d)"), Declared->Line) : TEXT(""), *SectionNames[CurrentSection], *Root->Name));
 			}
 			else if (const FGraphLocal* Elsewhere = GraphLocals.Find(Root->Name))
 			{

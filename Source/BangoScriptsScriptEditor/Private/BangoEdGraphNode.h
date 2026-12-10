@@ -422,8 +422,11 @@ public:
 		return (Kind == EBangoGraphNodeKind::Label || Kind == EBangoGraphNodeKind::Goto) && Text.TrimStart().StartsWith(TEXT("_"));
 	}
 
-	/** Every node but an entry or a reroute can be turned off (Disable Node). It's kept in UEdGraphNode's EnabledState. */
-	bool CanBeDisabled() const { return !IsEntry() && !IsReroute(); }
+	/**
+	 * Every node but an entry, a reroute or a section's header can be turned off (Disable Node). It's kept in
+	 * UEdGraphNode's EnabledState.
+	 */
+	bool CanBeDisabled() const { return !IsEntry() && !IsReroute() && GetKind() != EBangoGraphNodeKind::Section; }
 	/** True if the node is off: it's written between slash-star and star-slash, and does nothing when the script runs. */
 	bool IsDisabledNode() const { return CanBeDisabled() && GetDesiredEnabledState() != ENodeEnabledState::Enabled; }
 
