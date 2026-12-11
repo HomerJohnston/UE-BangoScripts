@@ -635,8 +635,8 @@ namespace BangoGraphWriterPrivate
 			SectionBlock.Reset();
 			SectionPlaced.Reset();
 			// Calls whose entries' jumps are kept for later (a deferred prompt's): those jumps are taken further on, so
-			// for placing they count as if written in the innermost command block (or spawn block, or the graph's own)
-			// around the call, not in an if, loop, switch or sequence between.
+			// for placing they count as if written in the innermost command block (or spawn block, or section, or the
+			// graph's own) around the call, not in an if, loop, switch or sequence between.
 			TArray<bool> KeptJumps;
 			for (int32 i = 0; i < Graph.Nodes.Num(); ++i)
 			{
@@ -688,7 +688,8 @@ namespace BangoGraphWriterPrivate
 						if (KeptJumps[i] && !Graph.Nodes[i].ThenGoto.TrimStartAndEnd().Equals(Name, ESearchCase::CaseSensitive))
 						{
 							while (Blocks.Num() > 1 && Graph.Nodes.IsValidIndex(Blocks[0].Owner)
-								&& Graph.Nodes[Blocks[0].Owner].Kind != EBangoGraphNodeKind::BlockCall && Graph.Nodes[Blocks[0].Owner].Kind != EBangoGraphNodeKind::Spawn)
+								&& Graph.Nodes[Blocks[0].Owner].Kind != EBangoGraphNodeKind::BlockCall && Graph.Nodes[Blocks[0].Owner].Kind != EBangoGraphNodeKind::Spawn
+								&& Graph.Nodes[Blocks[0].Owner].Kind != EBangoGraphNodeKind::Section)
 							{
 								Blocks.RemoveAt(0);
 							}

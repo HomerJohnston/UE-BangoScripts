@@ -3234,8 +3234,17 @@ bool FBangoInstance::GoToJumpTaken(const FString& CommandName)
 				*Taken, *Jump.Label, Label->Line, Code->Blocks.IsValidIndex(Block) ? *BlockName(Block) : TEXT("?")));
 		}
 	}
+	// A block open around a visit (spec section 8, Sections and visit) stays open while the visited sections run, and
+	// they come back into it: a jump from a section to a section, inside the visit, doesn't leave it. Such a block is
+	// one this command isn't written in (a section is written outside every block).
+	const bool bInVisit = Label->bInSection && Frames.Last().VisitReturns.Num() > 0;
 	for (int32 Block = 0; Block < Code->Blocks.Num(); ++Block)
 	{
+		const FBangoBlockInfo& Info = Code->Blocks[Block];
+		if (bInVisit && (TakerIP < Info.BodyAt || TakerIP > Info.CloseAt))
+		{
+			continue;
+		}
 		if (GetBlockPhase(Block) != 0 && !Label->CommandBlocks.Contains(Block))
 		{
 			return RuntimeFail(FString::Printf(TEXT("%s, but label '%s' (line %d) is outside the block of '%s', which is open here: a kept jump can't leave a command's block. Take it inside that block, or put the label in it."),

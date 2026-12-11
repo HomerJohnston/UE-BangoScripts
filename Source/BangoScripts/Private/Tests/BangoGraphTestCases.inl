@@ -559,6 +559,21 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 				FString::Printf(TEXT("sections: a deferred call's sections stay in its command block (moved without the command known: %d, with: %d, ordinary call: %d). %s"),
 					MovedWithout.Num(), MovedWith.Num(), MovedPlain.Num(), *Error.ToString()));
 			Expect(bKeptWritten && KeptText.Contains(TEXT("\tdone;\n\n\tlabel Pick;")), FString(TEXT("sections: a deferred call's section is written in the command block:\n")) + KeptText + KeptError);
+
+			// In a section (=== name ===), with no command block around the call: its labelled sections stay in the
+			// section (the innermost block a kept jump counts at), not the graph's own.
+			Bango::SetGraphCommands(&KeptCommands);
+			const FString InSectionSource = TEXT("visit S;\n\n=== S ===\nsequence\n{\n\tQTalk(DEFER)\n\t{\n\t\t1 ID:1 Line(1) -> Pick;\n\t}\n}\nnext\n{\n\tRunQ(0);\n}\ndone;\n\nlabel Pick;\nTalk(\"p\");\n");
+			FBangoGraphDocument InSection;
+			const bool bInSectionBuilt = Bango::BuildGraph(InSectionSource, TEXT("kept_section.bango"), InSection, Error);
+			const TArray<FString> MovedInSection = bInSectionBuilt ? Bango::FindMovedSections(InSection) : TArray<FString>();
+			FString InSectionText;
+			FString InSectionError;
+			const bool bInSectionWritten = bInSectionBuilt && Bango::WriteGraphText(InSection, InSectionText, InSectionError);
+			Bango::SetGraphCommands(OldCommands);
+			Expect(bInSectionBuilt && MovedInSection.Num() == 0 && bInSectionWritten
+				&& InSectionText.Find(TEXT("label Pick;")) > InSectionText.Find(TEXT("=== S ===")),
+				FString::Printf(TEXT("sections: a deferred call's section stays in its section (=== S ===), moved: %d. %s\n"), MovedInSection.Num(), *Error.ToString()) + InSectionText + InSectionError);
 		}
 
 		// A section only disconnected code jumps to (and one only it jumps to) can't be reached: it's written as

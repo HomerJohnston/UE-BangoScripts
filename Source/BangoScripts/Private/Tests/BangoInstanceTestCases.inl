@@ -2812,6 +2812,9 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 						{ TEXT("a jump out of a command's block"),
 							TEXT("global int out;\nQTalk(1)\n{\n\t1 ID:81 Line(1) -> top;\n}\nPlain()\n{\n\tRunQ(0);\n}\ndone;\nlabel top;\nout = 1;"),
 							TEXT("queue 81, runq top"), -1, TEXT("is outside the block of 'Plain', which is open here") },
+						{ TEXT("a jump between a visited section's lines, with a command's block open around the visit"),
+							TEXT("global int out;\nPlain()\n{\n\tvisit S;\n}\nout = out + 10;\n\n=== S ===\nQTalk(1)\n{\n\t1 ID:82 Line(1) -> there;\n}\nRunQ(0);\ndone;\nlabel there;\nout = 1;"),
+							TEXT("queue 82, runq there"), 11, TEXT("") },
 					};
 					for (const FKeptCase& Case : KeptCases)
 					{
