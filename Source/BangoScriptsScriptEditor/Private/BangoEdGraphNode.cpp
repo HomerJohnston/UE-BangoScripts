@@ -19,6 +19,9 @@
 #include "Widgets/Input/SEditableTextBox.h"
 #include "Widgets/Layout/SBox.h"
 #include "Framework/Application/SlateApplication.h"
+#include "CoreGlobals.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "UObject/ObjectKey.h"
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(BangoEdGraphNode)
 
@@ -850,12 +853,16 @@ bool UBangoEdGraphNode::SetThenGoto(const FString& Label, FString& OutError)
 	return true;
 }
 
-UBangoEdGraphNode* UBangoEdGraphNode::GetSectionNode() const
+UBangoEdGraphNode* UBangoEdGraphNode::GetSectionNode(const TSet<const UEdGraphNode*>* GraphNodes) const
 {
 	UBangoEdGraphNode* Section = SectionNode.Get();
 	const UEdGraph* Graph = GetGraph();
-	return Section && Section != this && Graph && !bInFunctionGraph && Section->GetKind() == EBangoGraphNodeKind::Section
-		&& Section->GetGraph() == Graph && Graph->Nodes.Contains(static_cast<UEdGraphNode*>(Section)) ? Section : nullptr;
+	if (!Section || Section == this || !Graph || bInFunctionGraph || Section->GetKind() != EBangoGraphNodeKind::Section || Section->GetGraph() != Graph)
+	{
+		return nullptr;
+	}
+	const bool bInGraph = GraphNodes ? GraphNodes->Contains(Section) : Graph->Nodes.Contains(static_cast<UEdGraphNode*>(Section));
+	return bInGraph ? Section : nullptr;
 }
 
 bool UBangoEdGraphNode::CanBeInSection() const
@@ -936,6 +943,31 @@ UBangoEdGraphNode* UBangoEdGraphNode::FindSectionBoxAt(const UEdGraph* Graph, co
 	return Best;
 }
 
+namespace BangoEdGraphNodePrivate
+{
+	/** FString keys matched case-sensitively, as labels are (FString's hash ignores case, which still agrees). */
+	struct FCaseSensitiveStringKeyFuncs : BaseKeyFuncs<FString, FString, false>
+	{
+		static const FString& GetSetKey(const FString& Element) { return Element; }
+		static bool Matches(const FString& A, const FString& B) { return A.Equals(B, ESearchCase::CaseSensitive); }
+		static uint32 GetKeyHash(const FString& Key) { return GetTypeHash(Key); }
+	};
+
+	/** A graph's label names, as gathered on one frame (GraphHasLabel). */
+	struct FGraphLabelNames
+	{
+		uint64 Frame = MAX_uint64;
+		int32 NodeCount = INDEX_NONE;
+		TSet<FString, FCaseSensitiveStringKeyFuncs> Names;
+	};
+
+	static TMap<TObjectKey<UEdGraph>, FGraphLabelNames>& GetGraphLabelNames()
+	{
+		static TMap<TObjectKey<UEdGraph>, FGraphLabelNames> Cache;
+		return Cache;
+	}
+}
+
 bool UBangoEdGraphNode::GraphHasLabel(const FString& Name) const
 {
 	const FString Trimmed = Name.TrimStartAndEnd();
@@ -944,15 +976,27 @@ bool UBangoEdGraphNode::GraphHasLabel(const FString& Name) const
 	{
 		return false;
 	}
-	for (const UEdGraphNode* Each : Graph->Nodes)
+	// Every jump tag asks, several times a frame: the graph's labels are gathered once a frame, not searched each time.
+	BangoEdGraphNodePrivate::FGraphLabelNames& Cached = BangoEdGraphNodePrivate::GetGraphLabelNames().FindOrAdd(TObjectKey<UEdGraph>(Graph));
+	if (Cached.Frame != GFrameCounter || Cached.NodeCount != Graph->Nodes.Num())
 	{
-		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Each);
-		if (Node && Node->GetLabelName().Equals(Trimmed, ESearchCase::CaseSensitive))
+		TRACE_CPUPROFILER_EVENT_SCOPE(Bango_GatherGraphLabels);
+		Cached.Frame = GFrameCounter;
+		Cached.NodeCount = Graph->Nodes.Num();
+		Cached.Names.Reset();
+		for (const UEdGraphNode* Each : Graph->Nodes)
 		{
-			return true;
+			if (const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Each))
+			{
+				FString Label = Node->GetLabelName();
+				if (!Label.IsEmpty())
+				{
+					Cached.Names.Add(MoveTemp(Label));
+				}
+			}
 		}
 	}
-	return false;
+	return Cached.Names.Contains(Trimmed);
 }
 
 int32 UBangoEdGraphNode::CountGraphLabels(const FString& Name) const
@@ -3326,6 +3370,11 @@ FBangoNodeDecoratorContext UBangoEdGraphNode::MakeDecoratorContext() const
 	Context.GraphNode = const_cast<UBangoEdGraphNode*>(this);
 	Context.ErrorMessage = bHasCompilerMessage && ErrorType == EMessageSeverity::Error ? ErrorMsg : FString();
 	TWeakObjectPtr<UBangoEdGraphNode> WeakNode(const_cast<UBangoEdGraphNode*>(this));
+	Context.IsZoomedOut = [WeakNode]()
+	{
+		const UBangoEdGraphNode* Zoomed = WeakNode.Get();
+		return Zoomed && Zoomed->bZoomedOut;
+	};
 	Context.SetFieldValue = [WeakNode](int32 FieldIndex, const FString& Value, FString& OutError)
 	{
 		UBangoEdGraphNode* Node = WeakNode.Get();

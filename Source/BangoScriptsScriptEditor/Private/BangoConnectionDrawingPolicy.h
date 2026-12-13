@@ -17,7 +17,7 @@ public:
 	FBangoConnectionDrawingPolicy(int32 InBackLayerID, int32 InFrontLayerID, float InZoomFactor, const FSlateRect& InClippingRect, FSlateWindowElementList& InDrawElements);
 
 	virtual void DetermineWiringStyle(UEdGraphPin* OutputPin, UEdGraphPin* InputPin, /*inout*/ FConnectionParams& Params) override;
-	virtual void DrawConnection(int32 LayerId, const FVector2f& Start, const FVector2f& End, const FConnectionParams& Params) override;
+	virtual void DrawConnection(int32 LayerId, const FVector2f& InStart, const FVector2f& InEnd, const FConnectionParams& Params) override;
 	/** The wires, then the goto lines (DrawGotoLines). */
 	virtual void Draw(TMap<TSharedRef<SWidget>, FArrangedWidget>& InPinGeometries, FArrangedChildren& ArrangedNodes) override;
 
@@ -92,6 +92,22 @@ public:
 private:
 	/** Each node's top and bottom as drawn (panel units), for a wire going back into it (Draw fills it). */
 	TMap<const UEdGraphNode*, FVector2f> NodeSpans;
+	/** Each node's top left as drawn (panel units) and its scale (Draw fills it): for the pins of a node zoomed out to a summary. */
+	TMap<const UEdGraphNode*, TPair<FVector2f, float>> NodeOrigins;
+	/**
+	 * A pin of a node zoomed out to a summary: where it was last drawn on its node (UBangoEdGraphNode::PinPaintPlaces),
+	 * put on the node as it's drawn now: its top left and size, in panel units. False if it hasn't been drawn.
+	 */
+	bool GetPinPaintPlace(const UEdGraphPin* Pin, FVector2f& OutTopLeft, FVector2f& OutSize) const;
+	/** Each node's drawn pins on each side, top first, worked out once a frame (a policy is made for each paint), for GetPinPlace. */
+	mutable TMap<TPair<const UEdGraphNode*, int32>, TArray<const UEdGraphPin*>> PinOrders;
+	/**
+	 * Whether Pin's place this frame was made up by the panel, from where it was last drawn (a zero-size geometry): its
+	 * node is drawn zoomed out, as a summary, or is off screen. Its point is then the pin's left side, halfway down.
+	 */
+	bool IsPinPlacedFromLast(const UEdGraphPin* Pin) const;
+	/** Whether a path, with Margin round it, is wholly outside the panel's visible rectangle (ClippingRect), so needn't be drawn. */
+	bool IsOffScreen(const TArray<FVector2f>& Points, float Margin) const;
 	/** Pin's place among its node's visible pins on its side (by where they're drawn, top first), and how many. */
 	void GetPinPlace(const UEdGraphPin* Pin, int32& OutIndex, int32& OutCount) const;
 	/** As CheckSplineConnectionOverlapWithCursor, for a wire of straight lines: hovering it, and the slice line. */

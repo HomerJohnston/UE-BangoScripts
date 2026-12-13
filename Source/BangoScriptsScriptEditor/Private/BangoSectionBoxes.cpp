@@ -6,6 +6,7 @@
 #include "Framework/Application/SlateApplication.h"
 #include "SGraphNode.h"
 #include "SGraphPanel.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 
 FBox2f BangoSectionBoxes::GetNodeRect(const SGraphPanel& Panel, const UBangoEdGraphNode* Node)
 {
@@ -21,11 +22,19 @@ FBox2f BangoSectionBoxes::GetNodeRect(const SGraphPanel& Panel, const UBangoEdGr
 
 void BangoSectionBoxes::GetBoxes(const SGraphPanel& Panel, TMap<UBangoEdGraphNode*, FBox2f>& OutBoxes, bool bWithoutDragged)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(Bango_GetSectionBoxes);
 	OutBoxes.Reset();
 	const UEdGraph* Graph = Panel.GetGraphObj();
 	if (!Graph)
 	{
 		return;
+	}
+	// The graph's nodes as a set, so finding each node's section doesn't search them all again.
+	TSet<const UEdGraphNode*> GraphNodes;
+	GraphNodes.Reserve(Graph->Nodes.Num());
+	for (const UEdGraphNode* Each : Graph->Nodes)
+	{
+		GraphNodes.Add(Each);
 	}
 	const FBangoSectionDrag& Drag = FBangoSectionDrag::Get();
 	for (UEdGraphNode* Each : Graph->Nodes)
@@ -35,7 +44,7 @@ void BangoSectionBoxes::GetBoxes(const SGraphPanel& Panel, TMap<UBangoEdGraphNod
 		{
 			continue;
 		}
-		UBangoEdGraphNode* Section = Node->GetKind() == EBangoGraphNodeKind::Section ? Node : Node->GetSectionNode();
+		UBangoEdGraphNode* Section = Node->GetKind() == EBangoGraphNodeKind::Section ? Node : Node->GetSectionNode(&GraphNodes);
 		if (!Section)
 		{
 			continue;

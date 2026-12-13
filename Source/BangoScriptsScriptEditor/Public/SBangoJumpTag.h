@@ -19,8 +19,11 @@ class BANGOSCRIPTSSCRIPTEDITOR_API SBangoJumpTag : public SCompoundWidget
 public:
 	/** Sets the jump (empty: none) as one undoable change; false, with why, if it's refused. */
 	using FSetLabel = TFunction<bool(const FString& Label, FString& OutError)>;
-	/** Each time it's drawn with a jump: its right side, halfway down, in the panel's draw space (where its goto line starts). */
-	using FOnDrawn = TFunction<void(const FVector2f& LineStart)>;
+	/**
+	 * Each time it's drawn with a jump: its right side, halfway down (where its goto line starts), and its whole box, in
+	 * the panel's draw space (for the box drawn in its place while its node is zoomed out, v0.249).
+	 */
+	using FOnDrawn = TFunction<void(const FVector2f& LineStart, const FSlateRect& Bounds)>;
 
 	SLATE_BEGIN_ARGS(SBangoJumpTag)
 		: _ForInput(false)
@@ -41,6 +44,11 @@ public:
 		SLATE_ARGUMENT(bool, ForInput)
 		/** Show it empty even with Show Empty Label Badges off (a label badge while a wire is dragged over its pin). */
 		SLATE_ATTRIBUTE(bool, ShowWhenEmpty)
+		/**
+		 * While true, an empty one shown by Show Empty Label Badges is hidden, its space kept (the graph zoomed out to
+		 * Medium detail, v0.247). ShowWhenEmpty still shows it.
+		 */
+		SLATE_ATTRIBUTE(bool, HideWhenEmpty)
 	SLATE_END_ARGS()
 
 	void Construct(const FArguments& InArgs);
@@ -77,5 +85,6 @@ private:
 	FText EmptyToolTip;
 	bool bForInput = false;
 	TAttribute<bool> ShowWhenEmpty;
+	TAttribute<bool> HideWhenEmpty;
 	TSharedPtr<SEditableText> TextBox;
 };

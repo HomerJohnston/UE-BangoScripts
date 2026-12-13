@@ -26,7 +26,7 @@ namespace BangoJumpTagStyle
 	/** A white rounded box: it's drawn in the tint it's given (the border's colour). */
 	static const FSlateBrush* GetBrush()
 	{
-		static const FSlateRoundedBoxBrush Brush(FLinearColor::White, 4.0f);
+		static const FSlateRoundedBoxBrush Brush(FLinearColor::White, 2.0f);
 		return &Brush;
 	}
 }
@@ -36,6 +36,7 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 	using namespace BangoJumpTagStyle;
 	Label = InArgs._Label;
 	ShowWhenEmpty = InArgs._ShowWhenEmpty;
+	HideWhenEmpty = InArgs._HideWhenEmpty;
 	LabelExists = InArgs._LabelExists;
 	OnSetLabel = InArgs._OnSetLabel;
 	OnDrawn = InArgs._OnDrawn;
@@ -107,12 +108,19 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 		SNew(SBorder)
 		.Visibility_Lambda([this]()
 		{
-			return IsInUse() || GetDefault<UBangoEditorSettings>()->bShowEmptyLabelBadges || ShowWhenEmpty.Get(false)
-				? EVisibility::Visible : EVisibility::Collapsed;
+			if (IsInUse() || ShowWhenEmpty.Get(false))
+			{
+				return EVisibility::Visible;
+			}
+			if (!GetDefault<UBangoEditorSettings>()->bShowEmptyLabelBadges)
+			{
+				return EVisibility::Collapsed;
+			}
+			return HideWhenEmpty.Get(false) ? EVisibility::Hidden : EVisibility::Visible; // zoomed out: its space kept
 		})
 		.BorderImage(GetBrush())
 		.BorderBackgroundColor(this, &SBangoJumpTag::GetOutlineColor)
-		.Padding(1.0f)
+		.Padding(2.0f)
 		.ToolTipText(this, &SBangoJumpTag::GetTagToolTip)
 		.Cursor(EMouseCursor::Default) // not its node's move cursor
 		[
@@ -229,7 +237,7 @@ int32 SBangoJumpTag::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGe
 	{
 		// Where it's drawn, render transforms included (a tag hung outside its node).
 		const FSlateRect Bounds = AllottedGeometry.GetRenderBoundingRect();
-		OnDrawn(FVector2f(bForInput ? Bounds.Left : Bounds.Right, (Bounds.Top + Bounds.Bottom) * 0.5f));
+		OnDrawn(FVector2f(bForInput ? Bounds.Left : Bounds.Right, (Bounds.Top + Bounds.Bottom) * 0.5f), Bounds);
 	}
 	return SCompoundWidget::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
 }

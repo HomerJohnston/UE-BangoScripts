@@ -58,6 +58,8 @@ private:
 	class UBangoEdGraphNode* GetJumpTagNode() const;
 	/** The jump tag beside a free Then pin, or (on an input) its node's label badge. */
 	TSharedRef<SWidget> MakeJumpTag();
+	/** Whether its node's graph is zoomed out to Medium detail or further (UBangoEdGraphNode::bZoomedOut): an empty tag hides. */
+	bool IsOwnerZoomedOut() const;
 	/** Its node, if this is the input of a node with a label badge; else null. */
 	class UBangoEdGraphNode* GetBadgeNode() const;
 	/** Its node, if this is the input of a node that can have a label badge (with one or not); else null. */

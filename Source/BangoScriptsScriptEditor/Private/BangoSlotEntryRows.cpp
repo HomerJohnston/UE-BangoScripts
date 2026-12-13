@@ -133,6 +133,12 @@ namespace BangoSlotEntryRowsPrivate
 
 TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorContext& Context)
 {
+	// Zoomed out (Medium detail and further, v0.247): the parts only for editing are hidden, their space kept.
+	const TFunction<bool()> IsZoomedOut = Context.IsZoomedOut;
+	const TAttribute<EVisibility> EditingOnly = TAttribute<EVisibility>::CreateLambda([IsZoomedOut]()
+	{
+		return IsZoomedOut && IsZoomedOut() ? EVisibility::Hidden : EVisibility::Visible;
+	});
 	using namespace BangoSlotEntryRowsPrivate;
 	if (!Context.bEntries)
 	{
@@ -248,6 +254,7 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 					? LOCTEXT("KeyTip", "Its ID is its line's text key, unique across the project: what <once> and <showOnce> are kept by. Change the key in its text.")
 					: LOCTEXT("IdTip", "Its ID, unique across the project: what <once> and <showOnce> are kept by, and its command's first argument."))
 			];
+		IdText->SetVisibility(EditingOnly);
 
 		// Its command, as written: typing a new one replaces it; emptying the box takes it out.
 		TSharedRef<SWidget> CommandWidget = SNullWidget::NullWidget;
@@ -355,6 +362,7 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 		[
 			MakeFlagToggle(Context, Entry, Bango::GraphEntryFallback, LOCTEXT("Fallback", "Fallback"), LOCTEXT("FallbackTip", "<fallback>: only when no other entry can be offered. Fallbacks go in the last slot."))
 		];
+		Flags->SetVisibility(EditingOnly);
 
 		// The entry's pin. With its command drawn in the row, wiring it makes the entry jump there (-> label, drawn as a
 		// wire: spec v0.208); with its command drawn as nodes, it's wired to them as usual.
@@ -428,6 +436,7 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 		.Padding(FMargin(Bango::NodePins::EdgeInset, 4.0f, 0.0f, 0.0f))
 		[
 			SNew(SButton)
+			.Visibility(EditingOnly)
 			.Cursor(EMouseCursor::Default)
 			.ButtonStyle(FAppStyle::Get(), "SimpleButton")
 			.ToolTipText(LOCTEXT("AddEntryTip", "Add an entry in the next slot, with a new ID"))

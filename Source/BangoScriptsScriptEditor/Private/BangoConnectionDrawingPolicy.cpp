@@ -12,7 +12,9 @@
 #include "Rendering/DrawElements.h"
 #include "Brushes/SlateRoundedBoxBrush.h"
 #include "SGraphNode.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "SGraphPanel.h"
+#include "BangoGraphDrawStats.h"
 #include "SBangoGraphPin.h"
 #include "SGraphPin.h"
 
@@ -132,6 +134,24 @@ void FBangoConnectionDrawingPolicy::MakeWirePath(const FVector2f& Start, const F
 	OutPoints.Add(End);
 }
 
+bool FBangoConnectionDrawingPolicy::IsOffScreen(const TArray<FVector2f>& Points, float Margin) const
+{
+	if (Points.Num() == 0)
+	{
+		return true;
+	}
+	// A rounded corner stays inside its corner's lines, so the corners' bounds hold the whole path.
+	FVector2f Min = Points[0];
+	FVector2f Max = Points[0];
+	for (const FVector2f& Point : Points)
+	{
+		Min = FVector2f::Min(Min, Point);
+		Max = FVector2f::Max(Max, Point);
+	}
+	return Max.X < ClippingRect.Left - Margin || Min.X > ClippingRect.Right + Margin
+		|| Max.Y < ClippingRect.Top - Margin || Min.Y > ClippingRect.Bottom + Margin;
+}
+
 void FBangoConnectionDrawingPolicy::GetPinPlace(const UEdGraphPin* Pin, int32& OutIndex, int32& OutCount) const
 {
 	OutIndex = 0;
@@ -139,6 +159,14 @@ void FBangoConnectionDrawingPolicy::GetPinPlace(const UEdGraphPin* Pin, int32& O
 	const UEdGraphNode* Node = Pin ? Pin->GetOwningNodeUnchecked() : nullptr;
 	if (!Node)
 	{
+		return;
+	}
+	// Worked out once a frame for each node's side, not for each wire end.
+	const TPair<const UEdGraphNode*, int32> Key(Node, (int32)Pin->Direction);
+	if (const TArray<const UEdGraphPin*>* Known = PinOrders.Find(Key))
+	{
+		OutCount = FMath::Max(Known->Num(), 1);
+		OutIndex = FMath::Max(Known->IndexOfByKey(Pin), 0);
 		return;
 	}
 	// The node's pins on Pin's side that are drawn, in the order they're drawn from the top (where they are on screen;
@@ -181,13 +209,20 @@ void FBangoConnectionDrawingPolicy::GetPinPlace(const UEdGraphPin* Pin, int32& O
 	{
 		Siblings.StableSort([](const FSibling& A, const FSibling& B) { return A.Y < B.Y; });
 	}
-	const int32 Found = Siblings.IndexOfByPredicate([Pin](const FSibling& Each) { return Each.Pin == Pin; });
-	OutCount = FMath::Max(Siblings.Num(), 1);
-	OutIndex = FMath::Max(Found, 0);
+	TArray<const UEdGraphPin*>& Order = PinOrders.Add(Key);
+	Order.Reserve(Siblings.Num());
+	for (const FSibling& Sibling : Siblings)
+	{
+		Order.Add(Sibling.Pin);
+	}
+	OutCount = FMath::Max(Order.Num(), 1);
+	OutIndex = FMath::Max(Order.IndexOfByKey(Pin), 0);
 }
 
-void FBangoConnectionDrawingPolicy::DrawConnection(int32 LayerId, const FVector2f& Start, const FVector2f& End, const FConnectionParams& Params)
+void FBangoConnectionDrawingPolicy::DrawConnection(int32 LayerId, const FVector2f& InStart, const FVector2f& InEnd, const FConnectionParams& Params)
 {
+	FVector2f Start = InStart;
+	FVector2f End = InEnd;
 	// Which end is the output and which the input (dragging a new wire from a pin has only that pin).
 	const UEdGraphPin* OutputPin = nullptr;
 	const UEdGraphPin* InputPin = nullptr;
@@ -197,6 +232,15 @@ void FBangoConnectionDrawingPolicy::DrawConnection(int32 LayerId, const FVector2
 		{
 			(Each->Direction == EGPD_Output ? OutputPin : InputPin) = Each;
 		}
+	}
+	// A pin of a node drawn zoomed out (a summary) isn't drawn: the panel gives where it last was, which needs its width.
+	if (OutputPin && IsPinPlacedFromLast(OutputPin))
+	{
+		GetPinPoint(OutputPin, Start);
+	}
+	if (InputPin && IsPinPlacedFromLast(InputPin))
+	{
+		GetPinPoint(InputPin, End);
 	}
 
 	const UBangoEditorSettings* Wires = GetDefault<UBangoEditorSettings>();
@@ -230,6 +274,11 @@ void FBangoConnectionDrawingPolicy::DrawConnection(int32 LayerId, const FVector2
 		MakeWirePath(Start, End, OutKink * ZoomFactor, InKink * ZoomFactor, Wires->BackWireDrop * ZoomFactor, Points, InNode ? NodeSpans.Find(InNode) : nullptr);
 	}
 
+	// Off screen: nothing to draw, hover or slice (the slice line is on screen).
+	if (IsOffScreen(Points, Params.WireThickness + Settings->SplineHoverTolerance + Settings->SplineCloseTolerance))
+	{
+		return;
+	}
 	bool bSliced = false;
 	CheckPathOverlap(Points, Params, bSliced);
 	FLinearColor WireColor = Params.WireColor;
@@ -380,6 +429,12 @@ void FBangoConnectionDrawingPolicy::DrawDashedPath(int32 LayerId, const TArray<F
 		{
 			continue;
 		}
+		// A piece off screen gets no dashes (a long line across the graph would make thousands).
+		if (IsOffScreen({ Points[i], Points[i + 1] }, Thickness))
+		{
+			Along += Length;
+			continue;
+		}
 		const FVector2f Direction = Piece / Length;
 		const int32 FirstDash = FMath::FloorToInt32(Along / Period);
 		const int32 LastDash = FMath::FloorToInt32((Along + Length) / Period);
@@ -399,6 +454,27 @@ void FBangoConnectionDrawingPolicy::DrawDashedPath(int32 LayerId, const TArray<F
 	}
 }
 
+bool FBangoConnectionDrawingPolicy::IsPinPlacedFromLast(const UEdGraphPin* Pin) const
+{
+	const TSharedPtr<SGraphPin>* Widget = Pin ? PinToPinWidgetMap.Find(const_cast<UEdGraphPin*>(Pin)) : nullptr;
+	const FArrangedWidget* Arranged = Widget && Widget->IsValid() && PinGeometries ? PinGeometries->Find(StaticCastSharedRef<SWidget>(Widget->ToSharedRef())) : nullptr;
+	return Arranged && Arranged->Geometry.GetLocalSize().IsNearlyZero();
+}
+
+bool FBangoConnectionDrawingPolicy::GetPinPaintPlace(const UEdGraphPin* Pin, FVector2f& OutTopLeft, FVector2f& OutSize) const
+{
+	const UBangoEdGraphNode* Owner = Pin ? Cast<UBangoEdGraphNode>(Pin->GetOwningNodeUnchecked()) : nullptr;
+	const UBangoEdGraphNode::FPinPaintPlace* Place = Owner ? Owner->PinPaintPlaces.Find(Pin->PinName) : nullptr;
+	const TPair<FVector2f, float>* Origin = Owner ? NodeOrigins.Find(Owner) : nullptr;
+	if (!Place || !Origin)
+	{
+		return false;
+	}
+	OutTopLeft = Origin->Key + Place->Offset * Origin->Value;
+	OutSize = Place->Size * Origin->Value;
+	return true;
+}
+
 bool FBangoConnectionDrawingPolicy::GetPinPoint(const UEdGraphPin* Pin, FVector2f& OutPoint) const
 {
 	const TSharedPtr<SGraphPin>* Widget = Pin ? PinToPinWidgetMap.Find(const_cast<UEdGraphPin*>(Pin)) : nullptr;
@@ -412,6 +488,21 @@ bool FBangoConnectionDrawingPolicy::GetPinPoint(const UEdGraphPin* Pin, FVector2
 		return false;
 	}
 	const FVector2f Position(Arranged->Geometry.GetAbsolutePosition());
+	if (Arranged->Geometry.GetLocalSize().IsNearlyZero())
+	{
+		// Not drawn (its node zoomed out to a summary, or off screen): where it was last drawn on its node, as the node
+		// is placed now; else as the panel placed it (its left side, halfway down, with the width last measured).
+		FVector2f TopLeft;
+		FVector2f PlaceSize;
+		if (GetPinPaintPlace(Pin, TopLeft, PlaceSize))
+		{
+			OutPoint = FVector2f(Pin->Direction == EGPD_Output ? TopLeft.X + PlaceSize.X : TopLeft.X, TopLeft.Y + PlaceSize.Y * 0.5f);
+			return true;
+		}
+		const float Width = (float)(*Widget)->GetDesiredSize().X * ZoomFactor;
+		OutPoint = FVector2f(Pin->Direction == EGPD_Output ? Position.X + Width : Position.X, Position.Y);
+		return true;
+	}
 	const FVector2f Size(Arranged->Geometry.GetAbsoluteSize());
 	OutPoint = FVector2f(Pin->Direction == EGPD_Output ? Position.X + Size.X : Position.X, Position.Y + Size.Y * 0.5f);
 	return true;
@@ -428,6 +519,19 @@ bool FBangoConnectionDrawingPolicy::GetPinCenter(const UEdGraphPin* Pin, FVector
 	if (!Arranged)
 	{
 		return false;
+	}
+	if (Arranged->Geometry.GetLocalSize().IsNearlyZero())
+	{
+		// Not drawn (GetPinPoint): where it was last drawn on its node; else as the panel placed it.
+		FVector2f TopLeft;
+		FVector2f PlaceSize;
+		if (GetPinPaintPlace(Pin, TopLeft, PlaceSize))
+		{
+			OutPoint = TopLeft + PlaceSize * 0.5f;
+			return true;
+		}
+		OutPoint = FVector2f(Arranged->Geometry.GetAbsolutePosition()) + FVector2f((float)(*Widget)->GetDesiredSize().X * ZoomFactor * 0.5f, 0.0f);
+		return true;
 	}
 	OutPoint = FVector2f(Arranged->Geometry.GetAbsolutePosition()) + FVector2f(Arranged->Geometry.GetAbsoluteSize()) * 0.5f;
 	return true;
@@ -490,23 +594,36 @@ void FBangoConnectionDrawingPolicy::MakeSplinePoints(const FVector2f& Start, con
 
 void FBangoConnectionDrawingPolicy::Draw(TMap<TSharedRef<SWidget>, FArrangedWidget>& InPinGeometries, FArrangedChildren& ArrangedNodes)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(Bango_DrawConnections);
+	FBangoGraphDrawStats::Get().EndFrame(); // (the nodes were ticked and drawn before the wires)
+	FBangoGraphDrawTimer StatsTimer(FBangoGraphDrawStats::Get().WireSeconds);
 	DrawSectionBoxes(ArrangedNodes);
 	NodeSpans.Reset();
+	NodeOrigins.Reset();
 	for (int32 Index = 0; Index < ArrangedNodes.Num(); ++Index)
 	{
 		const FArrangedWidget& Arranged = ArrangedNodes[Index];
+		if (Arranged.Geometry.GetLocalSize().IsNearlyZero())
+		{
+			continue; // the panel's second, made-up entry for a node off screen or zoomed out (its real one is there too)
+		}
 		if (const UEdGraphNode* Node = StaticCastSharedRef<SGraphNode>(Arranged.Widget)->GetNodeObj())
 		{
 			const float Top = (float)Arranged.Geometry.GetAbsolutePosition().Y;
 			NodeSpans.Add(Node, FVector2f(Top, Top + (float)Arranged.Geometry.GetAbsoluteSize().Y));
+			NodeOrigins.Add(Node, TPair<FVector2f, float>(FVector2f(Arranged.Geometry.GetAbsolutePosition()), Arranged.Geometry.Scale));
 		}
 	}
-	FConnectionDrawingPolicy::Draw(InPinGeometries, ArrangedNodes);
+	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(Bango_DrawWires);
+		FConnectionDrawingPolicy::Draw(InPinGeometries, ArrangedNodes);
+	}
 	DrawGotoLines(ArrangedNodes);
 }
 
 void FBangoConnectionDrawingPolicy::DrawSectionBoxes(FArrangedChildren& ArrangedNodes)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(Bango_DrawSectionBoxes);
 	if (ArrangedNodes.Num() == 0)
 	{
 		return;
@@ -571,6 +688,7 @@ void FBangoConnectionDrawingPolicy::DrawSectionBoxes(FArrangedChildren& Arranged
 
 void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNodes)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(Bango_DrawGotoLines);
 	const UBangoEditorSettings* Wires = GetDefault<UBangoEditorSettings>();
 	if (!Wires->bDrawGotoLines)
 	{
@@ -603,6 +721,10 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 	for (int32 i = 0; i < ArrangedNodes.Num(); ++i)
 	{
 		const FArrangedWidget& Arranged = ArrangedNodes[i];
+		if (Arranged.Geometry.GetLocalSize().IsNearlyZero())
+		{
+			continue; // the panel's second, made-up entry for a node off screen or zoomed out (its real one is there too)
+		}
 		const TSharedRef<SGraphNode> Widget = StaticCastSharedRef<SGraphNode>(Arranged.Widget);
 		const UBangoEdGraphNode* Node = Cast<UBangoEdGraphNode>(Widget->GetNodeObj());
 		// A selected end draws its lines light blue (Goto Line Selected Color).
@@ -616,6 +738,28 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 		const FVector2f Size(Arranged.Geometry.GetAbsoluteSize());
 		const FVector2f RightMiddle(Position.X + Size.X, Position.Y + Size.Y * 0.5f);
 		const EBangoGraphNodeKind Kind = Node->GetKind();
+		// A tag or badge drawn this frame or the last: where it was drawn (noted on its node, from its top left). Not
+		// drawn (its node zoomed out to a summary, v0.247), where it was last drawn on its node; else OutAt is left as is.
+		const float NodeScale = FMath::Max(Arranged.Geometry.Scale, KINDA_SMALL_NUMBER);
+		auto FromAnchor = [&Position, NodeScale](const UBangoEdGraphNode::FEntryGotoAnchor& AnchorAt, FVector2f& OutAt)
+		{
+			// Only a point drawn this frame is noted against the node: one from the frame before is where the node was
+			// then (zoomed or moved since), which would put the line in the wrong place from then on.
+			if (AnchorAt.Frame == GFrameCounter)
+			{
+				OutAt = AnchorAt.Point;
+				AnchorAt.NodeOffset = (AnchorAt.Point - Position) / NodeScale;
+				AnchorAt.bHasNodeOffset = true;
+			}
+			else if (AnchorAt.bHasNodeOffset)
+			{
+				OutAt = Position + AnchorAt.NodeOffset * NodeScale;
+			}
+			else if (GFrameCounter - AnchorAt.Frame <= 1)
+			{
+				OutAt = AnchorAt.Point;
+			}
+		};
 		if (Kind != EBangoGraphNodeKind::Label && Node->CanHaveLabelBadge() && !Node->InLabel.TrimStartAndEnd().IsEmpty())
 		{
 			// A label badge: its goto lines end at the badge's left side, where it was drawn this frame or the last
@@ -627,10 +771,7 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 			Label.Name = Node->InLabel.TrimStartAndEnd();
 			Label.End = FVector2f(Position.X, Position.Y + Size.Y * 0.5f);
 			GetPinPoint(Node->GetInputPin(), Label.End);
-			if (GFrameCounter - Node->InLabelAnchor.Frame <= 1)
-			{
-				Label.End = Node->InLabelAnchor.Point;
-			}
+			FromAnchor(Node->InLabelAnchor, Label.End);
 		}
 		if (Kind == EBangoGraphNodeKind::Label)
 		{
@@ -711,9 +852,9 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 				Jump.Bottom = Position.Y + Size.Y;
 				Jump.Name = Name;
 				Jump.Start = RightMiddle;
-				if (Node->EntryGotoAnchors.IsValidIndex(Entry) && GFrameCounter - Node->EntryGotoAnchors[Entry].Frame <= 1)
+				if (Node->EntryGotoAnchors.IsValidIndex(Entry))
 				{
-					Jump.Start = Node->EntryGotoAnchors[Entry].Point;
+					FromAnchor(Node->EntryGotoAnchors[Entry], Jump.Start);
 				}
 			}
 		}
@@ -730,25 +871,30 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 			Jump.Name = ThenJump;
 			Jump.Start = RightMiddle;
 			GetPinPoint(ThenPin, Jump.Start);
-			if (GFrameCounter - Node->ThenGotoAnchor.Frame <= 1)
-			{
-				Jump.Start = Node->ThenGotoAnchor.Point;
-			}
+			FromAnchor(Node->ThenGotoAnchor, Jump.Start);
 		}
 	}
 
+	// The labels by name (case matters), so each jump finds its own without comparing every label.
+	TMap<FString, TArray<int32>> LabelsByName; // (FString keys ignore case: each found one is checked below)
+	for (int32 Index = 0; Index < Labels.Num(); ++Index)
+	{
+		LabelsByName.FindOrAdd(Labels[Index].Name).Add(Index);
+	}
 	const float Kink = Wires->KinkDistance * ZoomFactor;
 	TArray<FVector2f> Points;
 	// Two passes: the lines of selected gotos and labels (light blue) last, so they're drawn over the others.
 	for (int32 Pass = 0; Pass < 2; ++Pass)
 	for (const FJumpStart& Jump : Jumps)
 	{
-		if (Jump.Name.IsEmpty())
+		const TArray<int32>* Named = Jump.Name.IsEmpty() ? nullptr : LabelsByName.Find(Jump.Name);
+		if (!Named)
 		{
 			continue;
 		}
-		for (const FLabelEnd& Label : Labels)
+		for (const int32 LabelIndex : *Named)
 		{
+			const FLabelEnd& Label = Labels[LabelIndex];
 			const bool bSelected = Jump.bSelected || Label.bSelected;
 			if (!Label.Name.Equals(Jump.Name, ESearchCase::CaseSensitive) || bSelected != (Pass == 1) || (Jump.bOnlyWhenSelected && !bSelected))
 			{
@@ -810,6 +956,10 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 			}
 			// Light blue while the goto (or the entry's node) or the label is selected. A curved (far) line is drawn at
 			// half its colour's opacity, so long lines across the graph stay in the background.
+			if (IsOffScreen(Points, Wires->GotoLineThickness + 8.0f * ZoomFactor))
+			{
+				continue; // nothing of it shows (nor its arrow)
+			}
 			FLinearColor LineColor = bSelected ? Wires->GotoLineSelectedColor : Wires->GotoLineColor;
 			if (bCurved)
 			{

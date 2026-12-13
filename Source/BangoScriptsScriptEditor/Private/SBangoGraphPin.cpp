@@ -249,6 +249,13 @@ EVisibility SBangoGraphPin::GetInputTagVisibility() const
 	return GetPinObj()->LinkedTo.Num() == 0 ? EVisibility::Visible : EVisibility::Collapsed;
 }
 
+bool SBangoGraphPin::IsOwnerZoomedOut() const
+{
+	const UEdGraphPin* PinObj = GetPinObj();
+	const UBangoEdGraphNode* Owner = PinObj ? Cast<UBangoEdGraphNode>(PinObj->GetOwningNodeUnchecked()) : nullptr;
+	return Owner && Owner->bZoomedOut;
+}
+
 TSharedRef<SWidget> SBangoGraphPin::MakeJumpTag()
 {
 	if (GetPinObj() && GetPinObj()->Direction == EGPD_Input)
@@ -259,6 +266,7 @@ TSharedRef<SWidget> SBangoGraphPin::MakeJumpTag()
 			.ForInput(true)
 			.Visibility(this, &SBangoGraphPin::GetInputTagVisibility)
 			.ShowWhenEmpty_Lambda([this]() { return bWireDragOver; }) // to drop a wire on, for a jump
+			.HideWhenEmpty_Lambda([this]() { return IsOwnerZoomedOut(); })
 			.Label_Lambda([this]()
 			{
 				const UBangoEdGraphNode* Node = GetBadgeNode();
@@ -280,18 +288,21 @@ TSharedRef<SWidget> SBangoGraphPin::MakeJumpTag()
 				return Node->RenameInLabel(NewLabel, OutError);
 			})
 			.EmptyToolTip(LOCTEXT("LabelBadgeEmptyTip", "Label: type a name here to put a label just before this node (written 'label name;' on the line before it), so gotos, Then jumps and entries' -> can come here."))
-			.OnDrawn([this](const FVector2f& LineEnd)
+			.OnDrawn([this](const FVector2f& LineEnd, const FSlateRect& Bounds)
 			{
 				if (UBangoEdGraphNode* Node = GetBadgeNode())
 				{
 					Node->InLabelAnchor.Point = LineEnd;
 					Node->InLabelAnchor.Frame = GFrameCounter;
+					Node->InLabelAnchor.Rect = Bounds;
+					Node->InLabelAnchor.RectFrame = GFrameCounter;
 				}
 			});
 	}
 	// The jump tag (SBangoJumpTag), bound to its node's Then jump; its goto line starts where it's drawn.
 	return SNew(SBangoJumpTag)
 		.Visibility(this, &SBangoGraphPin::GetJumpTagVisibility)
+		.HideWhenEmpty_Lambda([this]() { return IsOwnerZoomedOut(); })
 		.Label_Lambda([this]() { return GetJumpLabel(); })
 		.LabelExists_Lambda([this]()
 		{
@@ -308,12 +319,14 @@ TSharedRef<SWidget> SBangoGraphPin::MakeJumpTag()
 			}
 			return Node->SetThenGoto(NewLabel, OutError);
 		})
-		.OnDrawn([this](const FVector2f& LineStart)
+		.OnDrawn([this](const FVector2f& LineStart, const FSlateRect& Bounds)
 		{
 			if (UBangoEdGraphNode* Node = GetJumpTagNode())
 			{
 				Node->ThenGotoAnchor.Point = LineStart;
 				Node->ThenGotoAnchor.Frame = GFrameCounter;
+				Node->ThenGotoAnchor.Rect = Bounds;
+				Node->ThenGotoAnchor.RectFrame = GFrameCounter;
 			}
 		})
 		.EmptyToolTip(LOCTEXT("JumpTagEmptyTip", "Jump: type a label's name here to go there after this node (written '-> label' at the end of its line)."));
@@ -362,6 +375,19 @@ int32 SBangoGraphPin::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedG
 	int32 MaxLayer = SGraphPin::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
 
 	const UEdGraphPin* Pin = GetPinObj();
+
+	// Where it's drawn on its node (graph units), for its wires while the node is zoomed out and it isn't (v0.247).
+	const TSharedPtr<SGraphNode> PaintOwner = OwnerNodePtr.Pin();
+	UBangoEdGraphNode* PlaceNode = Pin ? Cast<UBangoEdGraphNode>(Pin->GetOwningNodeUnchecked()) : nullptr;
+	// Both in paint space (the node's, from its paint this frame, before its pins'): its tick-space position (Unreal's
+	// GetUnscaledPosition) is on the desktop, not the window, so it can't be mixed with a paint position.
+	const FGeometry* OwnerPaint = PaintOwner.IsValid() ? &PaintOwner->GetPaintSpaceGeometry() : nullptr;
+	if (OwnerPaint && PlaceNode && OwnerPaint->Scale > KINDA_SMALL_NUMBER)
+	{
+		UBangoEdGraphNode::FPinPaintPlace& Place = PlaceNode->PinPaintPlaces.FindOrAdd(Pin->PinName);
+		Place.Offset = (FVector2f(AllottedGeometry.GetAbsolutePosition()) - FVector2f(OwnerPaint->GetAbsolutePosition())) / OwnerPaint->Scale;
+		Place.Size = FVector2f(AllottedGeometry.GetAbsoluteSize()) / OwnerPaint->Scale;
+	}
 
 	if (!bPaintsLabel || !Pin || !Pin->GetOwningNodeUnchecked() || UseLowDetailPinNames() || !FSlateApplication::IsInitialized())
 	{

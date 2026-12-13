@@ -6,6 +6,7 @@
 #include "BangoGraphEdit.h"
 #include "BangoGraphLayout.h"
 #include "BangoCommand.h"
+#include "Layout/SlateRect.h"
 #include "BangoEdGraphNode.generated.h"
 
 /** What's wrong with a node's default, for a command that keeps its default itself (DefaultWhenAllConditional). */
@@ -275,18 +276,50 @@ public:
 	{
 		FVector2f Point = FVector2f::ZeroVector;
 		uint64 Frame = 0;
+		/**
+		 * Where it was last drawn on its node, from the node's top left, in graph units (set by the wire drawer): for its
+		 * goto line while it isn't drawn (its node zoomed out to a summary, v0.247).
+		 */
+		mutable FVector2f NodeOffset = FVector2f::ZeroVector;
+		mutable bool bHasNodeOffset = false;
+		/** Its tag's whole box as last drawn (draw space), and on which frame (SBangoJumpTag's OnDrawn). */
+		FSlateRect Rect;
+		uint64 RectFrame = 0;
+		/**
+		 * That box from the node's top left, and its size, in the node's units (SBangoGraphNode::PaintTagPlaces, drawn
+		 * in full): a see-through box is drawn there while the node is zoomed out (v0.249).
+		 */
+		FVector2f RectOffset = FVector2f::ZeroVector;
+		FVector2f RectSize = FVector2f::ZeroVector;
+		bool bHasRect = false;
 	};
 	TArray<FEntryGotoAnchor> EntryGotoAnchors;
 	/** Where its Then jump's tag (SBangoGraphPin) was last drawn: its right side, halfway down. Not saved. */
 	FEntryGotoAnchor ThenGotoAnchor;
 	/** Where its label badge was last drawn: its left side, halfway down (where goto lines end). Not saved. */
 	FEntryGotoAnchor InLabelAnchor;
+	/**
+	 * Where each of its pins was last drawn, by pin name (SBangoGraphPin::OnPaint): its top left from the node's top
+	 * left, and its size, in graph units. The wire drawer ends wires there while the node is zoomed out to a summary
+	 * and its pins aren't drawn (v0.247). Not saved.
+	 */
+	struct FPinPaintPlace
+	{
+		FVector2f Offset = FVector2f::ZeroVector;
+		FVector2f Size = FVector2f::ZeroVector;
+	};
+	TMap<FName, FPinPaintPlace> PinPaintPlaces;
 
 	/**
 	 * BangoScripts' slot entry rows (FBangoSlotEntryRows): each entry's slot box as last built, and the entry whose box
 	 * gets keyboard focus once it's drawn (Enter in a slot box moves on to the next entry's), or INDEX_NONE. Not saved.
 	 */
 	TArray<TWeakPtr<SWidget>> SlotEntryBoxes;
+	/**
+	 * Whether its graph is zoomed out to Medium detail or further (zoom -3 and out; set each frame its node widget is
+	 * drawn, SBangoGraphNode::UpdateDetail): parts only for editing are hidden, keeping their space (spec v0.247). Not saved.
+	 */
+	bool bZoomedOut = false;
 	int32 PendingSlotFocusEntry = INDEX_NONE;
 	/** When it was asked for (FPlatformTime::Seconds): a rebuild much later (an edit with no rebuild, then another) doesn't take focus. */
 	double PendingSlotFocusTime = 0.0;
@@ -469,9 +502,10 @@ public:
 	bool CanHaveThenJump() const;
 	/**
 	 * The Section node of the section it's in (SectionNode, while that's still a Section node in this graph), or null for
-	 * the main script's own code. A Section node is in its own section, but this gives null for it.
+	 * the main script's own code. A Section node is in its own section, but this gives null for it. GraphNodes: its
+	 * graph's nodes, as a set, for a caller asking for many nodes (else Graph->Nodes is searched, each call).
 	 */
-	UBangoEdGraphNode* GetSectionNode() const;
+	UBangoEdGraphNode* GetSectionNode(const TSet<const UEdGraphNode*>* GraphNodes = nullptr) const;
 	/** Whether it can be moved into a section: a node of the main graph that isn't an entry or a Section node. */
 	bool CanBeInSection() const;
 	/**
@@ -486,7 +520,10 @@ public:
 	static UBangoEdGraphNode* FindSectionBoxAt(const UEdGraph* Graph, const FVector2f& Point);
 	/** Sets or (empty) removes its Then jump as one undoable change; a jump takes the Then pin's wire off. False, with why, if refused. */
 	bool SetThenGoto(const FString& Label, FString& OutError);
-	/** Whether its graph has a label named Name (a Label node, or a node's badge): a jump to another is shown in red. */
+	/**
+	 * Whether its graph has a label named Name (a Label node, or a node's badge): a jump to another is shown in red. For
+	 * drawing: the graph's labels are gathered once a frame (and again if its node count changes).
+	 */
 	bool GraphHasLabel(const FString& Name) const;
 	/** How many labels named Name its graph has (Label nodes and badges): more than one is a compile error. */
 	int32 CountGraphLabels(const FString& Name) const;

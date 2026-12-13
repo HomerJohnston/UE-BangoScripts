@@ -28,6 +28,9 @@
 #include "Framework/Notifications/NotificationManager.h"
 #include "Styling/AppStyle.h"
 #include "Styling/CoreStyle.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
+#include "Widgets/Layout/SScaleBox.h"
+#include "Widgets/Layout/SWidgetSwitcher.h"
 #include "Widgets/Images/SImage.h"
 #include "Fonts/FontMeasure.h"
 #include "Rendering/SlateRenderer.h"
@@ -50,6 +53,10 @@
 #include "Widgets/Text/SInlineEditableTextBlock.h"
 #include "Widgets/SOverlay.h"
 #include "SCommentBubble.h"
+#include "Slate/SRetainerWidget.h"
+#include "BangoGraphDrawStats.h"
+#include "Logging/TokenizedMessage.h"
+#include "Widgets/Layout/SSpacer.h"
 
 #define LOCTEXT_NAMESPACE "SBangoGraphNode"
 
@@ -119,6 +126,7 @@ FReply SBangoGraphNode::OnPreviewMouseButtonDown(const FGeometry& MyGeometry, co
 
 void SBangoGraphNode::UpdateGraphNode()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(Bango_UpdateGraphNode);
 	// The form is picked each time the node is built: renaming a label or goto to or from a name with _ switches it.
 	bCompact = BangoNode && BangoNode->IsCompactJump();
 	if (bCompact)
@@ -133,6 +141,7 @@ void SBangoGraphNode::UpdateGraphNode()
 		CompactComment.Reset();
 		SGraphNode::UpdateGraphNode();
 	}
+	WrapForDetail();
 	OnceBadge = BangoNode && BangoNode->CanHaveOnce() ? MakeOnceBadge() : TSharedPtr<SWidget>();
 	if (bConstructed)
 	{
@@ -140,6 +149,503 @@ void SBangoGraphNode::UpdateGraphNode()
 		MarkPrepassAsDirty();
 		SlatePrepass(GetPrepassLayoutScaleMultiplier());
 	}
+}
+
+void SBangoGraphNode::WrapForDetail()
+{
+	// The body in a switcher with its zoomed-out forms (spec v0.247): Slate measures and draws only the one shown.
+	FullBody.Reset();
+	DetailSwitcher.Reset();
+	BodyHolder.Reset();
+	BodyRetainer.Reset();
+	RetainedPad.Reset();
+	ShownDetail = EDetail::Full;
+	bFullDrawnSinceBuild = false;
+	FNodeSlot* Center = bCompact ? nullptr : GetSlot(ENodeZone::Center);
+	const TSharedPtr<SWidget> Body = Center ? Center->DetachWidget() : TSharedPtr<SWidget>();
+	if (!Body.IsValid())
+	{
+		return;
+	}
+	FullBody = Body;
+	SAssignNew(DetailSwitcher, SWidgetSwitcher)
+		.WidgetIndex((int32)EDetail::Full)
+		+ SWidgetSwitcher::Slot()
+		[
+			// (Never hit itself: drawn from a cached image, it reaches past the body: SetRetained.)
+			SAssignNew(BodyHolder, SBox)
+			.Visibility(EVisibility::SelfHitTestInvisible)
+			[
+				Body.ToSharedRef()
+			]
+		]
+		+ SWidgetSwitcher::Slot()
+		[
+			MakeSummary(/*bBlock*/ false)
+		]
+		+ SWidgetSwitcher::Slot()
+		[
+			MakeSummary(/*bBlock*/ true)
+		];
+	Center->AttachWidget(DetailSwitcher.ToSharedRef());
+}
+
+TSharedRef<SWidget> SBangoGraphNode::MakeSummary(bool bBlock)
+{
+	// The full node's size, as it was last measured (the switcher keeps it while another form is shown).
+	const TAttribute<FOptionalSize> Width = TAttribute<FOptionalSize>::CreateLambda([this]()
+	{
+		const float FullWidth = FullBody.IsValid() ? (float)FullBody->GetDesiredSize().X : 0.0f;
+		return FullWidth > 0.0f ? FOptionalSize(FullWidth) : FOptionalSize();
+	});
+	const TAttribute<FOptionalSize> Height = TAttribute<FOptionalSize>::CreateLambda([this]()
+	{
+		const float FullHeight = FullBody.IsValid() ? (float)FullBody->GetDesiredSize().Y : 0.0f;
+		return FullHeight > 0.0f ? FOptionalSize(FullHeight) : FOptionalSize();
+	});
+
+	// Its title's first line, scaled to fill its space.
+	FString TitleString = GraphNode ? GraphNode->GetNodeTitle(ENodeTitleType::FullTitle).ToString() : FString();
+	int32 LineBreak = INDEX_NONE;
+	if (TitleString.FindChar(TEXT('\n'), LineBreak))
+	{
+		TitleString.LeftInline(LineBreak);
+	}
+	const TSharedRef<SWidget> TitleText = SNew(SScaleBox)
+		.Stretch(EStretch::ScaleToFit)
+		.StretchDirection(EStretchDirection::Both)
+		[
+			SNew(STextBlock)
+			.Text(FText::FromString(TitleString))
+			.Font(FCoreStyle::GetDefaultFontStyle("Bold", 12))
+			.ColorAndOpacity(FLinearColor::White)
+		];
+
+	// The summary: a line per entry, its command as written (its slot first), each its row's height.
+	const TSharedRef<SVerticalBox> Lines = SNew(SVerticalBox);
+	int32 LineCount = 0;
+	if (!bBlock && BangoNode && BangoNode->IsEntries())
+	{
+		for (int32 Entry = 0; Entry < BangoNode->CaseValues.Num(); ++Entry)
+		{
+			const bool bDefault = BangoNode->IsDefaultEntry(Entry);
+			FString Line = bDefault ? FString(TEXT("default"))
+				: BangoNode->EntryRows.IsValidIndex(Entry) && BangoNode->EntryRows[Entry].Statements.Num() > 0 ? BangoNode->EntryRows[Entry].Statements[0].Text
+				: BangoNode->CaseValues[Entry];
+			int32 TextBreak = INDEX_NONE;
+			if (Line.FindChar(TEXT('\n'), TextBreak))
+			{
+				Line.LeftInline(TextBreak);
+			}
+			if (!bDefault && BangoNode->EntrySlots.IsValidIndex(Entry))
+			{
+				Line = FString::Printf(TEXT("%02d  %s"), BangoNode->EntrySlots[Entry], *Line);
+			}
+			const bool bEntryOff = BangoNode->EntryDisabled.IsValidIndex(Entry) && BangoNode->EntryDisabled[Entry];
+			Lines->AddSlot()
+				.AutoHeight()
+				[
+					SNew(STextBlock)
+					.Text(FText::FromString(Line))
+					.Font(FCoreStyle::GetDefaultFontStyle("Regular", 10))
+					.ColorAndOpacity(FLinearColor(1.0f, 1.0f, 1.0f, bEntryOff ? 0.4f : 0.9f))
+				];
+			++LineCount;
+		}
+	}
+
+	TSharedRef<SWidget> Content = TitleText;
+	if (LineCount > 0)
+	{
+		Content = SNew(SVerticalBox)
+			+ SVerticalBox::Slot()
+			.AutoHeight()
+			[
+				SNew(SBorder)
+				.BorderImage(FAppStyle::GetBrush("WhiteBrush"))
+				.BorderBackgroundColor_Lambda([this]() { return GetNodeTitleColor(); })
+				.Padding(FMargin(6.0f, 2.0f))
+				[
+					SNew(SBox)
+					// A quarter of the node, within reason: about its title bar's height, or more on a tall node.
+					.HeightOverride_Lambda([this]()
+					{
+						const float FullHeight = FullBody.IsValid() ? (float)FullBody->GetDesiredSize().Y : 0.0f;
+						return FOptionalSize(FMath::Clamp(FullHeight * 0.25f, 20.0f, 96.0f));
+					})
+					.HAlign(HAlign_Left)
+					[
+						TitleText
+					]
+				]
+			]
+			+ SVerticalBox::Slot()
+			.FillHeight(1.0f)
+			.Padding(FMargin(6.0f, 4.0f))
+			[
+				SNew(SScaleBox)
+				.Stretch(EStretch::ScaleToFitY) // each line about its row's height; a long one is cut off
+				.StretchDirection(EStretchDirection::Both)
+				.HAlign(HAlign_Left)
+				.VAlign(VAlign_Top)
+				.Clipping(EWidgetClipping::ClipToBounds)
+				[
+					Lines
+				]
+			];
+	}
+
+	return SNew(SBox)
+		.WidthOverride(Width)
+		.HeightOverride(Height)
+		[
+			SNew(SBorder)
+			.BorderImage(FAppStyle::GetBrush("Graph.Node.Body"))
+			// A block is its title's colour; a node with a compile error, red.
+			.BorderBackgroundColor_Lambda([this, bBlock]() -> FSlateColor
+			{
+				if (BangoNode && BangoNode->bHasCompilerMessage && BangoNode->ErrorType <= EMessageSeverity::Error)
+				{
+					return FSlateColor(BangoGraphNodeStyle::ErrorColor);
+				}
+				return bBlock ? GetNodeTitleColor() : GetNodeBodyColor();
+			})
+			.ColorAndOpacity_Lambda([this]()
+			{
+				return BangoNode && BangoNode->IsDisabledNode() ? FLinearColor(1.0f, 1.0f, 1.0f, 0.45f) : FLinearColor::White;
+			})
+			.Padding(bBlock || LineCount == 0 ? FMargin(8.0f) : FMargin(0.0f))
+			.VAlign(bBlock || LineCount == 0 ? VAlign_Center : VAlign_Fill)
+			[
+				Content
+			]
+		];
+}
+
+void SBangoGraphNode::Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime)
+{
+	FBangoGraphDrawTimer StatsTimer(FBangoGraphDrawStats::Get().NodeTickSeconds);
+	SGraphNode::Tick(AllottedGeometry, InCurrentTime, InDeltaTime);
+	UpdateDetail(AllottedGeometry);
+}
+
+/** SBangoNodeRetainer::HasBudget (the class is further down). */
+static bool BangoNodeRetainerHasBudget();
+
+void SBangoGraphNode::UpdateDetail(const FGeometry& NodeGeometry)
+{
+	const EGraphRenderingLOD::Type LOD = GetCurrentLOD();
+	if (BangoNode)
+	{
+		BangoNode->bZoomedOut = LOD <= EGraphRenderingLOD::MediumDetail;
+	}
+	if (!DetailSwitcher.IsValid() || !FullBody.IsValid() || !BodyHolder.IsValid())
+	{
+		return;
+	}
+	// Zoomed far out (zoom -4 and further, v0.250: Unreal's Low detail starts at -6), by the editor preference Zoomed
+	// Out Nodes: a cached image of the node, its simpler forms, or the node as it is.
+	constexpr float FarOutZoom = 0.5f; // zoom -4
+	const TSharedPtr<SGraphPanel> ZoomPanel = GetOwnerPanel();
+	const bool bFarOut = LOD <= EGraphRenderingLOD::LowDetail
+		|| (ZoomPanel.IsValid() && ZoomPanel->GetZoomAmount() <= FarOutZoom + KINDA_SMALL_NUMBER);
+	EDetail Wanted = EDetail::Full;
+	bool bWantRetained = false;
+	// Not before the full node has been drawn once since it was built: its pins note where they are as they're drawn,
+	// and the wires go there while they're hidden.
+	if (bFarOut && bFullDrawnSinceBuild)
+	{
+		switch (GetDefault<UBangoEditorSettings>()->ZoomedOutNodes)
+		{
+		case EBangoZoomedOutNodes::Simplified:
+			Wanted = LOD <= EGraphRenderingLOD::LowestDetail ? EDetail::Block : EDetail::Summary;
+			break;
+		case EBangoZoomedOutNodes::CachedImage:
+			// Not while something in it has the keyboard (a value being typed): an image's widgets can't.
+			bWantRetained = FSlateApplication::Get().GetRenderer() != nullptr && !HasFocusedDescendants();
+			// A new image costs a full draw of the node: only so many a frame (the others stay as they are, drawn
+			// live, till a later one), so zooming out to here doesn't pause.
+			if (bWantRetained && !IsRetained() && !BangoNodeRetainerHasBudget())
+			{
+				bWantRetained = false;
+			}
+			break;
+		default:
+			break;
+		}
+	}
+	bool bChanged = false;
+	if (Wanted != ShownDetail)
+	{
+		ShownDetail = Wanted;
+		DetailSwitcher->SetActiveWidgetIndex((int32)Wanted);
+		bChanged = true;
+	}
+	if (bWantRetained != IsRetained())
+	{
+		SetRetained(bWantRetained);
+		bChanged = true;
+	}
+	if (IsRetained())
+	{
+		RefreshRetained(NodeGeometry);
+	}
+	if (bChanged)
+	{
+		// Laid out at once, as after a rebuild (UpdateGraphNode), so the new form isn't drawn unsized for a frame.
+		MarkPrepassAsDirty();
+		SlatePrepass(GetPrepassLayoutScaleMultiplier());
+	}
+}
+
+/**
+ * A node's cached image (SBangoGraphNode::BodyRetainer). As SRetainerWidget, but its content is laid out only when
+ * the image is about to be drawn again: when the layout scale (the graph's zoom) changes, and when asked (Redraw).
+ *
+ * SRetainerWidget's own CustomPrepass lays its whole content out every frame once it has been asked to draw again
+ * (RequestRender leaves it needing its slow path, which only a paint clears, and it paints only when asked), and
+ * otherwise still runs its content's attributes and volatile widgets every frame. For a graph of nodes that is most of
+ * what drawing them live costs. Every draw here is a slow-path one (RequestRender, or a change of size), which needs
+ * none of that bookkeeping.
+ *
+ * Drawing again is rationed (the editor preference Cached Node Redraw Budget): once this frame's images have taken
+ * that long to draw (and at least two were drawn), the others wait for a later frame, drawn until then from the image
+ * they have, stretched to their new size. So a change of zoom, which has every image drawn again, is spread over
+ * several frames instead of pausing one. An image that hasn't been drawn yet never waits (it would show nothing).
+ */
+class SBangoNodeRetainer : public SRetainerWidget
+{
+public:
+	/** Has the image drawn again, its content laid out first: when the retainer is next painted, or once there's time for it. */
+	void Redraw()
+	{
+		if (!bHasImage)
+		{
+			return; // new: it's laid out, and draws itself as it's first painted
+		}
+		bRedrawWanted = true;
+		RequestRender();
+	}
+
+	/** Whether there's still time this frame to draw an image (again, or a new one's first). */
+	static bool HasBudget()
+	{
+		SyncFrame();
+		const double Budget = (double)GetDefault<UBangoEditorSettings>()->CachedNodeRedrawBudgetMs * 0.001;
+		return Budget <= 0.0 || FrameRedraws < 2 || FrameSeconds < Budget;
+	}
+
+protected:
+	virtual bool CustomPrepass(float LayoutScaleMultiplier) override
+	{
+		if (!Advanced_IsInvalidationRoot())
+		{
+			return SRetainerWidget::CustomPrepass(LayoutScaleMultiplier); // not retaining (Slate.EnableRetainedRendering 0): as any widget
+		}
+		if (!bHasImage && LayoutScaleMultiplier != LaidOutScale)
+		{
+			LayOutContent(LayoutScaleMultiplier); // new: sized before it's first drawn (from then on, laid out as it's drawn: OnPaint)
+		}
+		return false;
+	}
+
+	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect, FSlateWindowElementList& OutDrawElements,
+		int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override
+	{
+		if (!Advanced_IsInvalidationRoot())
+		{
+			return SRetainerWidget::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+		}
+		SBangoNodeRetainer* MutableThis = const_cast<SBangoNodeRetainer*>(this);
+		const double Start = FPlatformTime::Seconds();
+		// Out of time this frame: SRetainerWidget is told it has done its frame's work, so it draws the image it has
+		// (it compares the retainers drawn this frame, at least two by now, with the most it may draw: one).
+		const bool bWait = bHasImage && !HasBudget();
+		const float LayoutScale = GetPrepassLayoutScaleMultiplier();
+		if (!bWait && (bRedrawWanted || LayoutScale != LaidOutScale))
+		{
+			// About to be drawn again (asked to, or the zoom changed, and so its size): laid out for it now.
+			MutableThis->LayOutContent(LayoutScale);
+			MutableThis->bRedrawWanted = false;
+		}
+		MutableThis->bDrewThisPaint = false;
+		int32 MaxLayer = LayerId;
+		{
+			TGuardValue<int32> WorkGuard(SRetainerWidget::Shared_MaxRetainerWorkPerFrame, bWait ? 1 : 0);
+			MaxLayer = SRetainerWidget::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId, InWidgetStyle, bParentEnabled);
+		}
+		if (bDrewThisPaint)
+		{
+			SyncFrame();
+			++FrameRedraws;
+			FrameSeconds += FPlatformTime::Seconds() - Start;
+		}
+		return MaxLayer;
+	}
+
+	virtual int32 PaintSlowPath(const FSlateInvalidationContext& Context) override
+	{
+		bDrewThisPaint = true;
+		bHasImage = true;
+		if (FBangoGraphDrawStats::IsOn())
+		{
+			++FBangoGraphDrawStats::Get().ImageRedraws;
+		}
+		return SRetainerWidget::PaintSlowPath(Context);
+	}
+
+private:
+	/** This frame's images drawn (by any node's retainer), and how long they took; reset when the frame changes. */
+	static inline uint64 BudgetFrame = 0;
+	static inline int32 FrameRedraws = 0;
+	static inline double FrameSeconds = 0.0;
+	static void SyncFrame()
+	{
+		if (BudgetFrame != GFrameCounter)
+		{
+			BudgetFrame = GFrameCounter;
+			FrameRedraws = 0;
+			FrameSeconds = 0.0;
+		}
+	}
+
+	/** Its image has been drawn at least once; the paint under way drew it; Redraw asked, and it hasn't been laid out for it yet. */
+	bool bHasImage = false;
+	bool bDrewThisPaint = false;
+	bool bRedrawWanted = false;
+
+	void LayOutContent(float LayoutScaleMultiplier)
+	{
+		LaidOutScale = LayoutScaleMultiplier;
+		Prepass_ChildLoop(LayoutScaleMultiplier, SCompoundWidget::GetChildren());
+		if (FBangoGraphDrawStats::IsOn())
+		{
+			++FBangoGraphDrawStats::Get().ImageLayouts;
+		}
+	}
+
+	/** The layout scale its content was last laid out with. */
+	float LaidOutScale = -1.0f;
+};
+
+static bool BangoNodeRetainerHasBudget()
+{
+	return SBangoNodeRetainer::HasBudget();
+}
+
+void SBangoGraphNode::SetRetained(bool bRetained)
+{
+	if (bRetained == IsRetained() || !BodyHolder.IsValid() || !FullBody.IsValid())
+	{
+		return;
+	}
+	const TSharedRef<SWidget> Body = FullBody.ToSharedRef();
+	if (!bRetained)
+	{
+		// The body goes back where it was, and the retainer (its texture with it) is dropped.
+		RetainedPad->SetContent(SNullWidget::NullWidget);
+		BodyHolder->SetPadding(FMargin(0.0f));
+		BodyHolder->SetContent(Body);
+		BodyRetainer.Reset();
+		RetainedPad.Reset();
+		return;
+	}
+	// The image is as large as the retainer and cut off at its edges, so the retainer reaches past the body by the
+	// margins (negative padding outside it, the same padding inside it: the body stays where it was). It's drawn only
+	// when asked (RefreshRetained) or when its size on screen changes (the zoom), not every so many frames. Its
+	// widgets can't be clicked: a click goes to the node, to select or move it.
+	const FMargin Margin(RetainedMarginX, RetainedMarginY);
+	BodyHolder->SetContent(SNullWidget::NullWidget);
+	BodyRetainer = SNew(SBangoNodeRetainer)
+		.RenderOnPhase(false)
+		.RenderOnInvalidation(false)
+		.bWarnOnInvalidSize(false)
+		.Visibility(EVisibility::HitTestInvisible)
+		[
+			SAssignNew(RetainedPad, SBox)
+			.Padding(Margin)
+			[
+				Body
+			]
+		];
+	BodyHolder->SetPadding(Margin * -1.0f);
+	BodyHolder->SetContent(BodyRetainer.ToSharedRef());
+	// Drawn as it's first shown (a new retainer draws itself); from then on, RefreshRetained. Each node's next
+	// routine redraw is at its own time, so they don't all come in one frame.
+	RetainedLook = GetRetainedLook();
+	RetainedVisibleArea = FBox2f(ForceInit);
+	RetainedScale = 0.0f;
+	NextRetainedRefresh = FPlatformTime::Seconds() + (double)GetDefault<UBangoEditorSettings>()->CachedNodeRefreshSeconds * (1.0 + (double)FMath::FRand());
+}
+
+uint32 SBangoGraphNode::GetRetainedLook() const
+{
+	uint32 Look = GetTypeHash(GetNodeTitleColor().GetSpecifiedColor());
+	Look = HashCombineFast(Look, GetTypeHash(GetNodeBodyColor().GetSpecifiedColor()));
+	if (BangoNode)
+	{
+		Look = HashCombineFast(Look, GetTypeHash((int32)BangoNode->DebugState));
+		Look = HashCombineFast(Look, GetTypeHash(BangoNode->ErrorType));
+		const int32 Flags = (BangoNode->IsDisabledNode() ? 1 : 0) | (BangoNode->bHasCompilerMessage ? 2 : 0) | (BangoNode->bOnce ? 4 : 0);
+		Look = HashCombineFast(Look, GetTypeHash(Flags));
+	}
+	return Look;
+}
+
+FBox2f SBangoGraphNode::GetRetainedVisibleArea(const FGeometry& NodeGeometry) const
+{
+	const FVector2f Margin(RetainedMarginX, RetainedMarginY);
+	const FBox2f Whole(-Margin, FVector2f(NodeGeometry.GetLocalSize()) + Margin);
+	const TSharedPtr<SGraphPanel> Panel = GetOwnerPanel();
+	if (!Panel.IsValid())
+	{
+		return Whole;
+	}
+	// The panel's rectangle in the node's own units (both geometries are tick-space ones, of this frame).
+	const FGeometry& PanelGeometry = Panel->GetTickSpaceGeometry();
+	const FVector2f PanelMin = NodeGeometry.AbsoluteToLocal(FVector2f(PanelGeometry.GetAbsolutePosition()));
+	const FVector2f PanelMax = NodeGeometry.AbsoluteToLocal(FVector2f(PanelGeometry.GetAbsolutePosition()) + FVector2f(PanelGeometry.GetAbsoluteSize()));
+	FBox2f Visible(FVector2f::Max(Whole.Min, PanelMin), FVector2f::Min(Whole.Max, PanelMax));
+	if (Visible.Max.X <= Visible.Min.X || Visible.Max.Y <= Visible.Min.Y)
+	{
+		Visible = FBox2f(Whole.Min, Whole.Min); // none of it
+	}
+	return Visible;
+}
+
+void SBangoGraphNode::RefreshRetained(const FGeometry& NodeGeometry)
+{
+	if (!BodyRetainer.IsValid())
+	{
+		return;
+	}
+	const double Now = FPlatformTime::Seconds();
+	const double Period = (double)GetDefault<UBangoEditorSettings>()->CachedNodeRefreshSeconds;
+	const uint32 Look = GetRetainedLook();
+	const FBox2f Visible = GetRetainedVisibleArea(NodeGeometry);
+	// What's outside the panel isn't drawn into the image: drawn again when more of the node is inside than was then.
+	constexpr float Slack = 0.5f;
+	const bool bMoreVisible = !RetainedVisibleArea.bIsValid
+		|| Visible.Min.X < RetainedVisibleArea.Min.X - Slack || Visible.Min.Y < RetainedVisibleArea.Min.Y - Slack
+		|| Visible.Max.X > RetainedVisibleArea.Max.X + Slack || Visible.Max.Y > RetainedVisibleArea.Max.Y + Slack;
+	// (The retainer draws again by itself when the zoom changes; what's visible then is noted here.)
+	const bool bScaled = !FMath::IsNearlyEqual(NodeGeometry.Scale, RetainedScale, 1.e-4f);
+	const bool bDue = Period > 0.0 && Now >= NextRetainedRefresh;
+	if (Look == RetainedLook && !bMoreVisible && !bScaled && !bDue)
+	{
+		return;
+	}
+	RetainedLook = Look;
+	RetainedVisibleArea = Visible;
+	RetainedScale = NodeGeometry.Scale;
+	NextRetainedRefresh = Now + Period;
+	BodyRetainer->Redraw();
+}
+
+bool SBangoGraphNode::IsHidingPinWidgets() const
+{
+	// (A cached image's pins aren't widgets the panel can find either.)
+	return ShownDetail != EDetail::Full || IsRetained();
 }
 
 TSharedRef<SWidget> SBangoGraphNode::MakeOnceBadge()
@@ -173,6 +679,10 @@ TSharedRef<SWidget> SBangoGraphNode::MakeOnceBadge()
 
 TArray<FOverlayWidgetInfo> SBangoGraphNode::GetOverlayWidgets(bool bSelected, const FVector2f& WidgetSize) const
 {
+	if (ShownDetail != EDetail::Full)
+	{
+		return {}; // zoomed out to a summary or a block
+	}
 	TArray<FOverlayWidgetInfo> Widgets = SGraphNode::GetOverlayWidgets(bSelected, WidgetSize);
 	if (!OnceBadge.IsValid() || !BangoNode || !BangoNode->CanHaveOnce())
 	{
@@ -184,7 +694,7 @@ TArray<FOverlayWidgetInfo> SBangoGraphNode::GetOverlayWidgets(bool bSelected, co
 	const TSharedPtr<SGraphPanel> Panel = GetOwnerPanel();
 	const bool bNodeSelected = bSelected || (Panel.IsValid() && Panel->SelectionManager.IsNodeSelected(GraphNode));
 	const bool bPlaying = GEditor && GEditor->PlayWorld;
-	if (BangoNode->bOnce || (bNodeSelected && !bPlaying))
+	if (BangoNode->bOnce || (bNodeSelected && !bPlaying && !BangoNode->bZoomedOut)) // off, it's only for editing
 	{
 		FOverlayWidgetInfo& Info = Widgets.Emplace_GetRef(OnceBadge);
 		Info.OverlayOffset = FVector2f(WidgetSize.X + 2.0f, 2.0f); // just right of the title bar, outside the node
@@ -453,6 +963,7 @@ void SBangoGraphNode::AddAddPinButton(const TSharedPtr<SVerticalBox>& OutputBox)
 		.Padding(0.0f, 0.0f, BodyInset.Right - HalfPin, 0.0f) // the button is a whole pin row tall
 		[
 			SNew(SBangoAddPinButton)
+			.Visibility_Lambda([this]() { return BangoNode && BangoNode->bZoomedOut ? EVisibility::Hidden : EVisibility::Visible; })
 			.ToolTipText(Tip)
 			.OnClicked_Lambda([this]() { OnAddPin(); })
 		];
@@ -1024,6 +1535,11 @@ void SBangoGraphNode::PrepareDecorator()
 		};
 		TSharedPtr<SBangoJumpTag> Tag;
 		SAssignNew(Tag, SBangoJumpTag)
+			.HideWhenEmpty_Lambda([WeakNode]()
+			{
+				const UBangoEdGraphNode* Zoomed = WeakNode.Get();
+				return Zoomed && Zoomed->bZoomedOut;
+			})
 			.Label_Lambda(GetGoto)
 			.LabelExists_Lambda([WeakNode, GetGoto]()
 			{
@@ -1040,7 +1556,7 @@ void SBangoGraphNode::PrepareDecorator()
 				}
 				return EdNode->SetEntryGoto(Entry, NewLabel, OutError);
 			})
-			.OnDrawn([WeakNode, Entry](const FVector2f& LineStart)
+			.OnDrawn([WeakNode, Entry](const FVector2f& LineStart, const FSlateRect& Bounds)
 			{
 				UBangoEdGraphNode* EdNode = WeakNode.Get();
 				if (EdNode && Entry >= 0)
@@ -1051,6 +1567,8 @@ void SBangoGraphNode::PrepareDecorator()
 					}
 					EdNode->EntryGotoAnchors[Entry].Point = LineStart;
 					EdNode->EntryGotoAnchors[Entry].Frame = GFrameCounter;
+					EdNode->EntryGotoAnchors[Entry].Rect = Bounds;
+					EdNode->EntryGotoAnchors[Entry].RectFrame = GFrameCounter;
 				}
 			})
 			.EmptyToolTip(LOCTEXT("EntryJumpTagEmptyTip", "Where the script goes after this entry: type a label's name (the block closes, then it goes there). Empty: the command decides what's next."));
@@ -1096,6 +1614,12 @@ void SBangoGraphNode::PrepareDecorator()
 			FlagToolTip = FText::Format(LOCTEXT("EntryUndeclaredFlagTip", "<{0}> isn't a flag of this command's entries: click to take it off."), FText::FromString(FlagName));
 		}
 		return SNew(SBangoFlagToggle)
+			// Zoomed out (Medium detail and further), only for editing: hidden, its space kept.
+			.Visibility_Lambda([WeakNode]()
+			{
+				const UBangoEdGraphNode* Zoomed = WeakNode.Get();
+				return Zoomed && Zoomed->bZoomedOut ? EVisibility::Hidden : EVisibility::Visible;
+			})
 			.Icon(Bit != 0 ? Bango::GetEntryFlagIcon(Bit) : FlagInfo ? Bango::GetEntryFlagIcon(*FlagInfo) : nullptr)
 			.Label(FlagInfo && !FlagInfo->Label.IsEmpty() ? FlagInfo->Label : FText::FromString(FlagName))
 			.IsOn_Lambda(IsSet)
@@ -1729,8 +2253,30 @@ int32 SBangoGraphNode::AddTextPartRows(const TSharedRef<SGridPanel>& Grid, int32
 int32 SBangoGraphNode::OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
 	FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(Bango_PaintNode); // the node and all its widgets
+	FBangoGraphDrawTimer StatsTimer(FBangoGraphDrawStats::Get().NodeDrawSeconds);
+	if (FBangoGraphDrawStats::IsOn())
+	{
+		++FBangoGraphDrawStats::Get().NodesDrawn;
+		FBangoGraphDrawStats::Get().CachedNodesDrawn += IsRetained() ? 1 : 0;
+	}
 	const EBangoNodeDebugState DebugState = BangoNode ? BangoNode->DebugState : EBangoNodeDebugState::None;
 	static const FSlateRoundedBoxBrush OutlineBrush(FLinearColor::Transparent, 10.0f, FLinearColor::White, 3.0f);
+	if (ShownDetail == EDetail::Full && !IsRetained())
+	{
+		bFullDrawnSinceBuild = true; // (its pins, drawn now, note where they are)
+	}
+	else if (ShownDetail == EDetail::Block || (IsRetained() && GetCurrentLOD() <= EGraphRenderingLOD::LowestDetail))
+	{
+		// Zoomed all the way out the panel draws no selection glow: a selected block gets an orange rim, 3 px on screen.
+		const TSharedPtr<SGraphPanel> SelectionPanel = GetOwnerPanel();
+		if (SelectionPanel.IsValid() && GraphNode && SelectionPanel->SelectionManager.IsNodeSelected(GraphNode))
+		{
+			const float Rim = 3.0f / FMath::Max(AllottedGeometry.Scale, KINDA_SMALL_NUMBER);
+			FSlateDrawElement::MakeBox(OutDrawElements, LayerId, AllottedGeometry.ToInflatedPaintGeometry(FVector2D(Rim, Rim)),
+				FAppStyle::GetBrush("WhiteBrush"), ESlateDrawEffect::None, FLinearColor(1.0f, 0.6f, 0.1f, 1.0f));
+		}
+	}
 
 	// The trail: a node the script just ran gets a pale blue outline that fades out over a second.
 	constexpr double PingSeconds = 1.0;
@@ -1743,7 +2289,8 @@ int32 SBangoGraphNode::OnPaint(const FPaintArgs& Args, const FGeometry& Allotted
 	}
 	if (DebugState == EBangoNodeDebugState::None)
 	{
-		return SGraphNode::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId + 1, InWidgetStyle, bParentEnabled);
+		const int32 NodeLayer = SGraphNode::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId + 1, InWidgetStyle, bParentEnabled);
+		return PaintTagPlaces(AllottedGeometry, OutDrawElements, NodeLayer);
 	}
 
 	// An outline a little outside the node: pulsing yellow where it is (like Blueprint's), a dim one along the calls on
@@ -1765,7 +2312,53 @@ int32 SBangoGraphNode::OnPaint(const FPaintArgs& Args, const FGeometry& Allotted
 		break;
 	}
 	FSlateDrawElement::MakeBox(OutDrawElements, LayerId, AllottedGeometry.ToInflatedPaintGeometry(FVector2D(5.0f, 5.0f)), &OutlineBrush, ESlateDrawEffect::None, Color);
-	return SGraphNode::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId + 1, InWidgetStyle, bParentEnabled);
+	const int32 MaxLayer = SGraphNode::OnPaint(Args, AllottedGeometry, MyCullingRect, OutDrawElements, LayerId + 1, InWidgetStyle, bParentEnabled);
+	return PaintTagPlaces(AllottedGeometry, OutDrawElements, MaxLayer);
+}
+
+int32 SBangoGraphNode::PaintTagPlaces(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 MaxLayer) const
+{
+	if (!BangoNode || IsRetained())
+	{
+		return MaxLayer; // (a cached image has its tags in it: nothing to note, no boxes to draw)
+	}
+	// Drawn in full: each jump tag and label badge with a label, drawn just now, is noted on the node (its box, in the
+	// node's own units, from its top left). Zoomed out (a summary or a block), where its tags aren't drawn: a
+	// see-through box in each one's place (v0.249), red for a label the graph hasn't got, as the tag is.
+	static const FSlateRoundedBoxBrush TagBrush(FLinearColor::White, 4.0f);
+	const bool bFull = ShownDetail == EDetail::Full;
+	int32 TopLayer = MaxLayer;
+	auto PlaceTag = [&](UBangoEdGraphNode::FEntryGotoAnchor& TagAnchor, const FString& TagLabel)
+	{
+		if (bFull)
+		{
+			if (TagAnchor.RectFrame == GFrameCounter)
+			{
+				TagAnchor.RectOffset = UE::Slate::CastToVector2f(AllottedGeometry.AbsoluteToLocal(UE::Slate::CastToVector2f(TagAnchor.Rect.GetTopLeft())));
+				TagAnchor.RectSize = UE::Slate::CastToVector2f(AllottedGeometry.AbsoluteToLocal(UE::Slate::CastToVector2f(TagAnchor.Rect.GetBottomRight()))) - TagAnchor.RectOffset;
+				TagAnchor.bHasRect = true;
+			}
+			return;
+		}
+		if (!TagAnchor.bHasRect || TagLabel.TrimStartAndEnd().IsEmpty())
+		{
+			return;
+		}
+		const FLinearColor Fill = BangoNode->GraphHasLabel(TagLabel)
+			? GetDefault<UBangoEditorSettings>()->GotoLineColor.CopyWithNewOpacity(0.35f)
+			: BangoGraphNodeStyle::ErrorColor.CopyWithNewOpacity(0.5f);
+		FSlateDrawElement::MakeBox(OutDrawElements, MaxLayer + 1,
+			AllottedGeometry.ToPaintGeometry(TagAnchor.RectSize, FSlateLayoutTransform(TagAnchor.RectOffset)),
+			&TagBrush, ESlateDrawEffect::None, Fill);
+		TopLayer = MaxLayer + 1;
+	};
+	PlaceTag(BangoNode->ThenGotoAnchor, BangoNode->ThenGoto);
+	PlaceTag(BangoNode->InLabelAnchor, BangoNode->InLabel);
+	for (int32 Entry = 0; Entry < BangoNode->EntryGotoAnchors.Num(); ++Entry)
+	{
+		PlaceTag(BangoNode->EntryGotoAnchors[Entry], BangoNode->EntryGotos.IsValidIndex(Entry) ? BangoNode->EntryGotos[Entry] : FString());
+	}
+	return TopLayer;
 }
 
 void SBangoGraphNode::MoveTo(const FVector2f& NewPosition, FNodeSet& NodeFilter, bool bMarkDirty)
@@ -1795,10 +2388,15 @@ void SBangoGraphNode::MoveTo(const FVector2f& NewPosition, FNodeSet& NodeFilter,
 	{
 		const int32 DeltaX = BangoNode->NodePosX - OldX;
 		const int32 DeltaY = BangoNode->NodePosY - OldY;
+		TSet<const UEdGraphNode*> GraphNodes;
+		for (const UEdGraphNode* Each : BangoNode->GetGraph()->Nodes)
+		{
+			GraphNodes.Add(Each);
+		}
 		for (UEdGraphNode* Each : BangoNode->GetGraph()->Nodes)
 		{
 			UBangoEdGraphNode* Member = Cast<UBangoEdGraphNode>(Each);
-			if (!Member || Member->GetSectionNode() != BangoNode || OwnerPanel->SelectionManager.IsNodeSelected(Member))
+			if (!Member || Member->GetSectionNode(&GraphNodes) != BangoNode || OwnerPanel->SelectionManager.IsNodeSelected(Member))
 			{
 				continue;
 			}

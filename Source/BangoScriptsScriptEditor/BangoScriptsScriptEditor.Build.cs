@@ -38,6 +38,7 @@ public class BangoScriptsScriptEditor : ModuleRules
 				"PropertyEditor",
 				"Settings",
 				"ToolWidgets",
+				"UMG", // SRetainerWidget: a zoomed-out node's cached image (SBangoGraphNode)
 				"BangoScripts",
 			}
 		);

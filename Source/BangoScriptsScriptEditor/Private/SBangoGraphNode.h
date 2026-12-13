@@ -82,12 +82,81 @@ protected:
 	virtual TArray<FOverlayWidgetInfo> GetOverlayWidgets(bool bSelected, const FVector2f& WidgetSize) const override;
 	//~ End SGraphNode
 
+	/** Picks the node's detail for the graph's zoom (UpdateDetail), after SGraphNode's. */
+	virtual void Tick(const FGeometry& AllottedGeometry, const double InCurrentTime, const float InDeltaTime) override;
+	/** Drawn as a summary or a block (zoomed out), its pins aren't drawn: the panel draws wires to where they last were. */
+	virtual bool IsHidingPinWidgets() const override;
+
 	/** Draws the debugger's outline (see EBangoNodeDebugState) behind the node. */
 	virtual int32 OnPaint(const FPaintArgs& Args, const FGeometry& AllottedGeometry, const FSlateRect& MyCullingRect,
 		FSlateWindowElementList& OutDrawElements, int32 LayerId, const FWidgetStyle& InWidgetStyle, bool bParentEnabled) const override;
 
 private:
 	UBangoEdGraphNode* BangoNode = nullptr;
+
+	/**
+	 * How the node is drawn for the graph's zoom (spec section 12, Zoomed out; v0.247): in full (Default and Medium
+	 * detail; at Medium, the parts only for editing are hidden: UBangoEdGraphNode::bZoomedOut), as a summary (Low: its
+	 * title and a line per entry), or as a block (Lowest: its title). The summary and the block take the full node's
+	 * size, so nothing moves as the zoom changes. Values are DetailSwitcher's slot indices.
+	 *
+	 * The summary and the block are only for the editor preference Zoomed Out Nodes: Simplified. With Cached Image
+	 * (the default) the node stays Full at Low and Lowest, drawn from a cached image (IsRetained); with Live, Full as it is.
+	 */
+	enum class EDetail : uint8 { Full, Summary, Block };
+	EDetail ShownDetail = EDetail::Full;
+	/** The full node has been drawn since it was built: its pins know where they are, for the wires while they're hidden. */
+	mutable bool bFullDrawnSinceBuild = false;
+	/** The node's body (SGraphNode's centre slot, title and all), its summary and its block; and that body. Null for a compact node. */
+	TSharedPtr<class SWidgetSwitcher> DetailSwitcher;
+	TSharedPtr<SWidget> FullBody;
+	/** Puts the body SGraphNode::UpdateGraphNode made in DetailSwitcher, with its summary and block forms. */
+	void WrapForDetail();
+	/** Notes the zoom on the node (bZoomedOut) and shows the form for it. NodeGeometry: the node's, from Tick. */
+	void UpdateDetail(const FGeometry& NodeGeometry);
+
+	// ---- Zoomed out, drawn from a cached image (UBangoEditorSettings::ZoomedOutNodes: Cached Image) ----
+
+	/**
+	 * How far the cached image reaches past the body, sideways and up and down (graph units): the pins' outer halves and
+	 * their jump tags and label badges are drawn out there, and an image is cut off at its edges.
+	 */
+	static constexpr float RetainedMarginX = 128.0f;
+	static constexpr float RetainedMarginY = 16.0f;
+	/** DetailSwitcher's first slot: holds the body, or (zoomed out, cached) BodyRetainer with the body in it. */
+	TSharedPtr<SBox> BodyHolder;
+	/**
+	 * Made only while the node is drawn from a cached image, and dropped when it's drawn in full again, so zoomed in
+	 * the node's widgets are just as they'd be without it. It draws the body to a texture the size it is on screen,
+	 * and from then on draws that texture; while it does, the body's widgets aren't laid out, drawn, ticked or clicked.
+	 */
+	TSharedPtr<class SBangoNodeRetainer> BodyRetainer;
+	/** Inside BodyRetainer: makes room for the margins round the body. */
+	TSharedPtr<SBox> RetainedPad;
+	bool IsRetained() const { return BodyRetainer.IsValid(); }
+	/** Puts the body in a new BodyRetainer, or takes it out and drops the retainer. */
+	void SetRetained(bool bRetained);
+	/** Has the cached image drawn again if what it shows may have changed (see the members below). */
+	void RefreshRetained(const FGeometry& NodeGeometry);
+	/** What of the node's state the image shows that can change without the node being rebuilt, hashed. */
+	uint32 GetRetainedLook() const;
+	/**
+	 * The part of the image's area (the node's own units) that is inside the graph panel: what's outside isn't drawn
+	 * into the image, so when more comes into view the image is drawn again.
+	 */
+	FBox2f GetRetainedVisibleArea(const FGeometry& NodeGeometry) const;
+	/** As the image was last drawn: GetRetainedLook, GetRetainedVisibleArea, the node's scale; and when it's next drawn anyway. */
+	uint32 RetainedLook = 0;
+	FBox2f RetainedVisibleArea = FBox2f(ForceInit);
+	float RetainedScale = 0.0f;
+	double NextRetainedRefresh = 0.0;
+	/**
+	 * Drawn in full, notes where its jump tags and label badge were drawn; zoomed out, draws a see-through box in each
+	 * one's place (v0.249). Gives the top layer drawn.
+	 */
+	int32 PaintTagPlaces(const FGeometry& AllottedGeometry, FSlateWindowElementList& OutDrawElements, int32 MaxLayer) const;
+	/** The summary (a line per entry, under the title) or the block (the title, filling it), at the full node's size. */
+	TSharedRef<SWidget> MakeSummary(bool bBlock);
 
 	/**
 	 * `<once:UID>` (spec section 8, once): a small toggle with the once icon, bright when on (UBangoEdGraphNode::SetOnce).

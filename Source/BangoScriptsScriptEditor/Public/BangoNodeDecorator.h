@@ -93,6 +93,13 @@ struct FBangoNodeDecoratorContext
 	FString Comment;
 	/** Its compile error, from the last Compile, or empty (a row can outline its line in red). */
 	FString ErrorMessage;
+	/**
+	 * Whether the graph is zoomed out to Medium detail or further (zoom -3 and out, v0.247): a decorator can hide the
+	 * parts of its rows that are only for editing (toggles, buttons, faint IDs), keeping their space (EVisibility::Hidden,
+	 * not Collapsed) so the node's size doesn't change with the zoom. Ask it each frame (in a Visibility attribute).
+	 * Further out still (zoom -6 and out), the plugin draws the node as a summary, without the decorator's rows.
+	 */
+	TFunction<bool()> IsZoomedOut;
 
 	// ---- The node's areas, and its pins ----
 

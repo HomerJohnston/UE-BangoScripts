@@ -5,6 +5,18 @@
 #include "BangoGraph.h"
 #include "BangoEditorSettings.generated.h"
 
+/** How a graph's nodes are drawn zoomed far out (zoom -4 and out, v0.250). */
+UENUM()
+enum class EBangoZoomedOutNodes : uint8
+{
+	/** A picture of the node as it is, drawn once and kept (redrawn when the zoom or the node changes): looks like the node, costs little. */
+	CachedImage,
+	/** A simpler form: its title and a line per entry (zoom -4 to -7), or its title alone, as a block (Lowest detail: -8 and out). */
+	Simplified,
+	/** The node itself, drawn every frame as it is zoomed in: looks like the node, costs the most. */
+	Live,
+};
+
 /**
  * Editor Preferences > Plugins > Bango: your own preferences for editing Bango scripts. Saved for you alone (in
  * EditorPerProjectUserSettings.ini), not with the project.
@@ -157,6 +169,26 @@ public:
 	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Appearance", meta = (DisplayName = "Hide Goto Node Connections"))
 	bool bHideGotoNodeConnections = false;
+
+	/** How the graph's nodes are drawn zoomed far out (zoom -4 and out). */
+	UPROPERTY(Config, EditAnywhere, Category = "Appearance", meta = (DisplayName = "Zoomed Out Nodes"))
+	EBangoZoomedOutNodes ZoomedOutNodes = EBangoZoomedOutNodes::CachedImage;
+
+	/**
+	 * A node drawn from a cached image is drawn again this often, in case something on it changed that the editor
+	 * didn't notice (it's always drawn again when the zoom changes, when it's rebuilt, and when more of it comes into
+	 * view). 0: never.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Appearance", meta = (EditCondition = "ZoomedOutNodes == EBangoZoomedOutNodes::CachedImage", ClampMin = "0.0", ClampMax = "60.0", Units = "s"))
+	float CachedNodeRefreshSeconds = 1.0f;
+
+	/**
+	 * How long a frame may spend drawing nodes' cached images again, in milliseconds. When many need it at once (the
+	 * zoom changed), the rest wait for later frames, drawn from their old images stretched to the new size until then,
+	 * so zooming doesn't pause. At least two are drawn each frame. 0: all at once.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Appearance", meta = (EditCondition = "ZoomedOutNodes == EBangoZoomedOutNodes::CachedImage", ClampMin = "0.0", ClampMax = "100.0", Units = "ms"))
+	float CachedNodeRedrawBudgetMs = 2.0f;
 
 	/** Whether Name is shown, by this setting: not an automatic one while Collapse Automatic Labels is on. */
 	static bool ShowsLabelName(const FString& Name)

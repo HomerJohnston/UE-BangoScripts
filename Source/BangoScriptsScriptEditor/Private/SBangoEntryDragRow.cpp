@@ -454,7 +454,13 @@ void SBangoEntryDragRow::Construct(const FArguments& InArgs)
 bool SBangoEntryDragRow::AreControlsShown(const TSharedPtr<const SWidget>& Widget)
 {
 	const bool bPlaying = GEditor && GEditor->PlayWorld;
-	return !bPlaying && Widget.IsValid() && BangoEntryDragRowPrivate::IsOwningNodeSelected(Widget);
+	if (bPlaying || !Widget.IsValid() || !BangoEntryDragRowPrivate::IsOwningNodeSelected(Widget))
+	{
+		return false;
+	}
+	// Not zoomed out (Medium detail and further, v0.247): they're only for editing.
+	const TSharedPtr<SGraphNode> OwningNode = FindOwningNode(Widget);
+	return !OwningNode.IsValid() || OwningNode->GetCurrentLOD() > EGraphRenderingLOD::MediumDetail;
 }
 
 TSharedRef<SWidget> SBangoEntryDragRow::MakeControlButton(const FSlateBrush* Icon, const FText& ToolTipText, TFunction<void()> OnClicked, float IconSize,
