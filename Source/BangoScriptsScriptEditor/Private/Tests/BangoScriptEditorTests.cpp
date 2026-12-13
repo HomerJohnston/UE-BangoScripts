@@ -425,6 +425,10 @@ bool FBangoSlotEntriesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("two entries in one slot"), Talk->SetEntrySlot(1, 1, Reason) && Talk->EntrySlots == TArray<int32>({ 1, 1 }));
 	TestTrue(TEXT("a fallback before an ordinary entry goes in"), Talk->SetEntryFlag(0, Bango::GraphEntryFallback, true, Reason)
 		&& (Talk->EntryFlags[0] & Bango::GraphEntryFallback) != 0 && Talk->SetEntryFlag(0, Bango::GraphEntryFallback, false, Reason));
+	TestTrue(TEXT("tailOnly turns fallback off, and fallback tailOnly"), Talk->SetEntryFlag(1, Bango::GraphEntryFallback, true, Reason)
+		&& Talk->SetEntryFlag(1, Bango::GraphEntryTailOnly, true, Reason) && Talk->EntryFlags[1] == Bango::GraphEntryTailOnly
+		&& Talk->SetEntryFlag(1, Bango::GraphEntryFallback, true, Reason) && Talk->EntryFlags[1] == Bango::GraphEntryFallback
+		&& Talk->SetEntryFlag(1, Bango::GraphEntryFallback, false, Reason) && Talk->EntryFlags[1] == 0);
 	TestFalse(TEXT("a flag the command doesn't declare is refused"), Talk->SetEntryCustomFlag(0, TEXT("twice"), true, Reason));
 	TestTrue(TEXT("the command's own flag turns off once, which it excludes"), Talk->SetEntryCustomFlag(0, TEXT("showOnce"), true, Reason)
 		&& Talk->EntryFlags[0] == 0 && Talk->HasEntryCustomFlag(0, TEXT("showOnce")));

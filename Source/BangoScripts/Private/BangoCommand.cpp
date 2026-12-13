@@ -806,9 +806,9 @@ bool FBangoCommandTable::Add(const FBangoCommand& Command, FString& OutError)
 	for (int32 Index = 0; Index < EntryFlags.Num(); ++Index)
 	{
 		const FBangoEntryFlagInfo& Flag = EntryFlags[Index];
-		if (!Bango::IsValidIdentifier(Flag.Name) || Flag.Name == TEXT("once") || Flag.Name == TEXT("fallback"))
+		if (!Bango::IsValidIdentifier(Flag.Name) || Flag.Name == TEXT("once") || Flag.Name == TEXT("fallback") || Flag.Name == TEXT("tailOnly"))
 		{
-			OutError = FString::Printf(TEXT("'%s' declares the entry flag '%s' (EntryFlag): a flag's name is letters, digits and '_', and once and fallback are every entry's already."), *Name, *Flag.Name);
+			OutError = FString::Printf(TEXT("'%s' declares the entry flag '%s' (EntryFlag): a flag's name is letters, digits and '_', and once, fallback and tailOnly are every entry's already."), *Name, *Flag.Name);
 			return false;
 		}
 		for (int32 Before = 0; Before < Index; ++Before)
@@ -821,9 +821,9 @@ bool FBangoCommandTable::Add(const FBangoCommand& Command, FString& OutError)
 		}
 		for (const FString& Excluded : Flag.Excludes)
 		{
-			if (Excluded != TEXT("once") && Excluded != TEXT("fallback") && !EntryFlags.ContainsByPredicate([&Excluded](const FBangoEntryFlagInfo& Other) { return Other.Name == Excluded; }))
+			if (Excluded != TEXT("once") && Excluded != TEXT("fallback") && Excluded != TEXT("tailOnly") && !EntryFlags.ContainsByPredicate([&Excluded](const FBangoEntryFlagInfo& Other) { return Other.Name == Excluded; }))
 			{
-				OutError = FString::Printf(TEXT("'%s': its entry flag '%s' excludes '%s', which isn't once, fallback or one of its flags (EntryFlag)."), *Name, *Flag.Name, *Excluded);
+				OutError = FString::Printf(TEXT("'%s': its entry flag '%s' excludes '%s', which isn't once, fallback, tailOnly or one of its flags (EntryFlag)."), *Name, *Flag.Name, *Excluded);
 				return false;
 			}
 		}

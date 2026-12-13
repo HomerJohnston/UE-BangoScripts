@@ -146,7 +146,7 @@ struct FBangoOpenEntries
 	TArray<bool> Passed;
 	/** The entry running, or -1. */
 	int32 Running = -1;
-	/** Whether each entry is eligible (passed, not used up, and for a fallback, nothing else eligible). */
+	/** Whether each entry is eligible (passed, not used up, and for a fallback, nothing else eligible; for a tailOnly, one above it eligible or run). */
 	TArray<bool> Eligible;
 	/** Whether each entry was used up (a <once> that ran, or UseUpEntry) when the block opened. */
 	TArray<bool> UsedUp;

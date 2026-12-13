@@ -1167,7 +1167,7 @@ namespace BangoGraphPrivate
 						Slots.Add(Entry.Slot);
 						Ids.Add(Entry.Id);
 						Gotos.Add(Entry.GotoLabel);
-						Flags.Add((Entry.bOnce ? Bango::GraphEntryOnce : 0) | (Entry.bFallback ? Bango::GraphEntryFallback : 0)
+						Flags.Add((Entry.bOnce ? Bango::GraphEntryOnce : 0) | (Entry.bFallback ? Bango::GraphEntryFallback : 0) | (Entry.bTailOnly ? Bango::GraphEntryTailOnly : 0)
 							| (Entry.bHasId ? 0 : Bango::GraphEntryKeyed));
 						FString EntryCustom;
 						for (const FString& Flag : Entry.Flags)

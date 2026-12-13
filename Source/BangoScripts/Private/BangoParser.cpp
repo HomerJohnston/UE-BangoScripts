@@ -2095,8 +2095,9 @@ namespace BangoParserPrivate
 			{
 				const FBangoToken& FlagTok = Advance();
 				Advance(); // its '>'
-				// <once> and <fallback> are every entry's; any other is one its block command declares (the compiler checks).
-				bool* Flag = FlagTok.Text == TEXT("once") ? &Entry.bOnce : FlagTok.Text == TEXT("fallback") ? &Entry.bFallback : nullptr;
+				// <once>, <fallback> and <tailOnly> are every entry's; any other is one its block command declares (the compiler checks).
+				bool* Flag = FlagTok.Text == TEXT("once") ? &Entry.bOnce : FlagTok.Text == TEXT("fallback") ? &Entry.bFallback
+					: FlagTok.Text == TEXT("tailOnly") ? &Entry.bTailOnly : nullptr;
 				if (Flag ? *Flag : Entry.Flags.Contains(FlagTok.Text))
 				{
 					return Fail(FlagTok.Loc, FString::Printf(TEXT("The flag '%s' is on this entry twice."), *FlagTok.Text));
@@ -2114,7 +2115,7 @@ namespace BangoParserPrivate
 
 			if (!Check(EBangoTokenKind::Semicolon))
 			{
-				const bool bAnyFlag = Entry.bOnce || Entry.bFallback || Entry.Flags.Num() > 0;
+				const bool bAnyFlag = Entry.bOnce || Entry.bFallback || Entry.bTailOnly || Entry.Flags.Num() > 0;
 				const TCHAR* Next = !Entry.GotoLabel.IsEmpty() || Entry.Condition || bAnyFlag ? TEXT("") : TEXT("'->', 'if', ");
 				if (!Stmt && Entry.GotoLabel.IsEmpty() && !Entry.Condition && !bAnyFlag)
 				{

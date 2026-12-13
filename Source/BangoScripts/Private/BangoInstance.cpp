@@ -2569,7 +2569,7 @@ void FBangoInstance::FillCallEntries(FBangoCommandCall& Call, int32 Block) const
 	Call.EntryFlags.Init(0, Call.EntryCount);
 	for (int32 Entry = 0; Entry < Call.EntryCount; ++Entry)
 	{
-		// Bits 0-3 as in the entry slot (passed, has a condition, used up, eligible); 4-7 its once, (none), fallback, has a target.
+		// Bits 0-3 as in the entry slot (passed, has a condition, used up, eligible); 4-7 its once, tailOnly, fallback, has a target.
 		const uint8 Static = Info.EntryStatic.IsValidIndex(Entry) ? Info.EntryStatic[Entry] : 0;
 		Call.EntryFlags[Entry] = (Values.IsValidIndex(Bango::EntryHeader + Entry) ? (uint8)(Values[Bango::EntryHeader + Entry] & 15) : 0) | (uint8)(Static << 4);
 	}
@@ -2593,9 +2593,11 @@ void FBangoInstance::UpdateEntryEligibility(int32 Block, TArray<int64>& Values) 
 	}
 	const FBangoBlockInfo& Info = Code->Blocks[Block];
 	bool bAnyOrdinary = false;
+	bool bAnyAbove = false;
 	for (int32 Pass = 0; Pass < 2; ++Pass)
 	{
-		// The ordinary entries first; then the fallbacks, eligible only when none of those is, and nothing has run.
+		// The ordinary entries first, in order (a <tailOnly> one is eligible only when an entry above it is, or has run
+		// since the block opened); then the fallbacks, eligible only when none of those is, and nothing has run.
 		for (int32 Entry = 0; Entry < Info.EntryStatic.Num() && Values.IsValidIndex(Bango::EntryHeader + Entry); ++Entry)
 		{
 			const bool bFallback = (Info.EntryStatic[Entry] & Bango::EntryFallback) != 0;
@@ -2611,7 +2613,12 @@ void FBangoInstance::UpdateEntryEligibility(int32 Block, TArray<int64>& Values) 
 			}
 			else
 			{
+				if ((Info.EntryStatic[Entry] & Bango::EntryTailOnly) != 0)
+				{
+					bEligible &= bAnyAbove;
+				}
 				bAnyOrdinary |= bEligible;
+				bAnyAbove |= bEligible || (Flags & Bango::EntryRan) != 0;
 			}
 			Flags = bEligible ? (Flags | Bango::EntryEligible) : (Flags & ~Bango::EntryEligible);
 		}
@@ -2834,6 +2841,7 @@ bool FBangoInstance::GoToEntry(int32 Block, int32 RunEntry, const FString& Comma
 	{
 		Values[0] = RunEntry;
 		Values[1] |= Bango::EntryAnyRun;
+		Values[Bango::EntryHeader + RunEntry] |= Bango::EntryRan;
 		WriteEntrySlot(Block, Values);
 	}
 	UseUpEntry(Block, RunEntry, Bango::UsedUpRan);

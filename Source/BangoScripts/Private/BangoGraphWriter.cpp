@@ -1382,6 +1382,7 @@ namespace BangoGraphWriterPrivate
 						{
 							Line += TEXT(" <") + CustomFlag + TEXT(">");
 						}
+						Line += (Flags & Bango::GraphEntryTailOnly) ? TEXT(" <tailOnly>") : TEXT("");
 						Line += (Flags & Bango::GraphEntryFallback) ? TEXT(" <fallback>") : TEXT("");
 						Line += TEXT(";");
 						if (bEntryDisabled)

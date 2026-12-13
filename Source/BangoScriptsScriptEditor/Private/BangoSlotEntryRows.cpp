@@ -100,7 +100,7 @@ namespace BangoSlotEntryRowsPrivate
 			];
 	}
 
-	/** The toggle for <once> or <fallback> (Bango::GraphEntryOnce, GraphEntryFallback), with BangoScripts' icon. */
+	/** The toggle for <once>, <tailOnly> or <fallback> (Bango::GraphEntryOnce, GraphEntryTailOnly, GraphEntryFallback), with BangoScripts' icon. */
 	static TSharedRef<SWidget> MakeFlagToggle(const FBangoNodeDecoratorContext& Context, int32 Entry, uint8 Flag, const FText& Label, const FText& ToolTip)
 	{
 		const bool bOn = Context.EntryFlags.IsValidIndex(Entry) && (Context.EntryFlags[Entry] & Flag) != 0;
@@ -345,7 +345,7 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 				]
 			];
 
-		// Once, then the command's own flags, then fallback (as they're written).
+		// Once, then the command's own flags, then tailOnly and fallback (as they're written).
 		const TSharedRef<SHorizontalBox> Flags = SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().Padding(FMargin(6.0f, 0.0f, 0.0f, 0.0f))
 			[
@@ -358,6 +358,10 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 				MakeCustomFlagToggle(Context, Entry, Info)
 			];
 		}
+		Flags->AddSlot().AutoWidth()
+		[
+			MakeFlagToggle(Context, Entry, Bango::GraphEntryTailOnly, LOCTEXT("TailOnly", "Tail Only"), LOCTEXT("TailOnlyTip", "<tailOnly>: only when an entry above it can be offered, or has run. Not the first entry, and not a fallback."))
+		];
 		Flags->AddSlot().AutoWidth()
 		[
 			MakeFlagToggle(Context, Entry, Bango::GraphEntryFallback, LOCTEXT("Fallback", "Fallback"), LOCTEXT("FallbackTip", "<fallback>: only when no other entry can be offered. Fallbacks go in the last slot."))

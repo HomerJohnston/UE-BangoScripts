@@ -228,7 +228,8 @@ namespace BangoDumpPrivate
 					{
 						Flags += FString::Printf(TEXT(" <%s>"), *Flag);
 					}
-					Flags += Entry.bFallback ? TEXT(" <fallback>") : TEXT("");
+					Flags += Entry.bTailOnly ? TEXT(" <tailOnly>") : TEXT("");
+				Flags += Entry.bFallback ? TEXT(" <fallback>") : TEXT("");
 					Entries += FString::Printf(TEXT(" (%sentry %d %s %s%s%s%s)"), Entry.bDisabled ? TEXT("disabled ") : TEXT(""), Entry.Slot,
 						Entry.bHasId ? *FString::Printf(TEXT("#%d"), Entry.Id) : TEXT("#key"), *DumpBlock(Entry.Body),
 						Entry.GotoLabel.IsEmpty() ? TEXT("") : *(TEXT(" -> ") + Entry.GotoLabel),

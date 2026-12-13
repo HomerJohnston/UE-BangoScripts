@@ -557,6 +557,33 @@ bool UBangoEdGraphNode::CheckEntryOrder(const TArray<int32>& Slots, const TArray
 	return true;
 }
 
+bool UBangoEdGraphNode::CheckEntryTailOnly(const TArray<uint8>& Flags, const TArray<bool>& Disabled, int32 Entry, FString& OutError)
+{
+	// As the compiler's rules (spec section 7, Commands with entries). Only shown (the tailOnly toggle's warning).
+	if (!Flags.IsValidIndex(Entry) || (Flags[Entry] & Bango::GraphEntryTailOnly) == 0)
+	{
+		return true;
+	}
+	if ((Flags[Entry] & Bango::GraphEntryFallback) != 0)
+	{
+		OutError = TEXT("An entry can't be both a fallback and tailOnly.");
+		return false;
+	}
+	if (Disabled.IsValidIndex(Entry) && Disabled[Entry])
+	{
+		return true;
+	}
+	for (int32 Above = 0; Above < Entry; ++Above)
+	{
+		if (!(Disabled.IsValidIndex(Above) && Disabled[Above]))
+		{
+			return true;
+		}
+	}
+	OutError = TEXT("A tailOnly entry needs an entry above it: the block's first entry could never run.");
+	return false;
+}
+
 bool UBangoEdGraphNode::SetEntrySlot(int32 Entry, int32 Slot, FString& OutError)
 {
 	SyncEntryData();
@@ -1446,8 +1473,18 @@ bool UBangoEdGraphNode::SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString&
 	TArray<uint8> Flags = EntryFlags;
 	uint8& Bits = Flags[Entry];
 	Bits = bOn ? (Bits | Flag) : (Bits & ~Flag);
+	// Fallback and tailOnly are opposites: turning one on turns the other off.
+	if (bOn && Flag == Bango::GraphEntryFallback)
+	{
+		Bits &= ~Bango::GraphEntryTailOnly;
+	}
+	else if (bOn && Flag == Bango::GraphEntryTailOnly)
+	{
+		Bits &= ~Bango::GraphEntryFallback;
+	}
 	// Turning it on turns off the command's own flags that exclude it (a prompt's showOnce, for once).
-	const FString FlagName = Flag == Bango::GraphEntryOnce ? TEXT("once") : Flag == Bango::GraphEntryFallback ? TEXT("fallback") : FString();
+	const FString FlagName = Flag == Bango::GraphEntryOnce ? TEXT("once") : Flag == Bango::GraphEntryFallback ? TEXT("fallback")
+		: Flag == Bango::GraphEntryTailOnly ? TEXT("tailOnly") : FString();
 	FString Custom = EntryCustomFlags[Entry];
 	if (bOn && !FlagName.IsEmpty())
 	{
@@ -1463,7 +1500,7 @@ bool UBangoEdGraphNode::SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString&
 	{
 		return true;
 	}
-	// A fallback out of its place is the compiler's to report (v0.245).
+	// A fallback or tailOnly out of its place is the compiler's to report (v0.245).
 	const FScopedTransaction Transaction(LOCTEXT("SetEntryFlag", "Set Entry Flag"));
 	Modify();
 	EntryFlags = MoveTemp(Flags);
@@ -1536,6 +1573,7 @@ bool UBangoEdGraphNode::SetEntryCustomFlag(int32 Entry, const FString& Name, boo
 		}
 		Bits &= Info->Excludes.Contains(TEXT("once")) ? ~Bango::GraphEntryOnce : 0xFF;
 		Bits &= Info->Excludes.Contains(TEXT("fallback")) ? ~Bango::GraphEntryFallback : 0xFF;
+		Bits &= Info->Excludes.Contains(TEXT("tailOnly")) ? ~Bango::GraphEntryTailOnly : 0xFF;
 	}
 	if (Custom == EntryCustomFlags[Entry] && Bits == EntryFlags[Entry])
 	{

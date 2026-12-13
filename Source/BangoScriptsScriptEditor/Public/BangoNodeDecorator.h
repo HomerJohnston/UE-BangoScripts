@@ -135,7 +135,7 @@ struct FBangoNodeDecoratorContext
 	TArray<bool> EntryDisabled;
 	/**
 	 * Each entry's slot number, ID (`ID:number`), `-> label` (empty for none) and flags (Bango::GraphEntryOnce,
-	 * GraphEntryFallback, in BangoGraph.h). One per entry.
+	 * GraphEntryFallback, GraphEntryTailOnly, in BangoGraph.h). One per entry.
 	 */
 	TArray<int32> EntrySlots;
 	TArray<int32> EntryIds;
@@ -164,7 +164,7 @@ struct FBangoNodeDecoratorContext
 	TArray<FString> EntryCustomFlags;
 	/**
 	 * Turns a flag of the command's own on or off on entry Entry, one undoable change; on turns off the flags it
-	 * excludes and those that exclude it (once and fallback too). False, with why, if it can't.
+	 * excludes and those that exclude it (once, fallback and tailOnly too). False, with why, if it can't.
 	 */
 	TFunction<bool(int32 Entry, const FString& Name, bool bOn, FString& OutError)> SetEntryCustomFlag;
 	/** The `default:` entry (the last; its condition is empty), which passes when none of the others does, or -1. */
@@ -202,8 +202,8 @@ struct FBangoNodeDecoratorContext
 	TFunction<TSharedRef<SWidget>(int32 Entry)> MakeEntryJumpTag;
 	/**
 	 * The flag badge (SBangoFlagToggle, as a node's once badge: BangoYap request 25) for entry Entry's flag FlagName:
-	 * `once` or `fallback` (EntryFlags' bits), or a flag the command declares (EntryFlagInfos). Bound to it: bright when
-	 * it's set; red when it's set where it doesn't belong (a fallback out of place, or a flag the command doesn't
+	 * `once`, `fallback` or `tailOnly` (EntryFlags' bits), or a flag the command declares (EntryFlagInfos). Bound to it: bright when
+	 * it's set; red when it's set where it doesn't belong (a fallback or tailOnly out of place, or a flag the command doesn't
 	 * declare), to be taken off; clicked, it's set or cleared (SetEntryFlag, SetEntryCustomFlag: turning one on turns
 	 * off those it excludes) as one undoable change, and a refusal is reported in a notification. Not clickable while a
 	 * game plays in the editor. For MakeRowsArea or MakeFieldsArea; the decorator places it, and decides when it shows

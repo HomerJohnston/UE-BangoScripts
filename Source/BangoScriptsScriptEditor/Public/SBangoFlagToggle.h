@@ -31,7 +31,7 @@ public:
 		SLATE_ARGUMENT(const FSlateBrush*, Icon)
 		SLATE_ARGUMENT(FText, Label)
 		SLATE_ATTRIBUTE(bool, IsOn)
-		/** Drawn red: the flag is set where it doesn't belong (a misplaced fallback, a flag the command doesn't declare). */
+		/** Drawn red: the flag is set where it doesn't belong (a misplaced fallback or tailOnly, a flag the command doesn't declare). */
 		SLATE_ATTRIBUTE(bool, Warning)
 		/** False: dim and not clickable. Unset, it's false only while a game plays in the editor. */
 		SLATE_ATTRIBUTE(bool, IsEditable)
@@ -72,7 +72,7 @@ private:
 
 namespace Bango
 {
-	/** The icon of the built-in entry flag Flag (Bango::GraphEntryOnce or GraphEntryFallback, BangoGraph.h), or null. */
+	/** The icon of the built-in entry flag Flag (Bango::GraphEntryOnce, GraphEntryFallback or GraphEntryTailOnly, BangoGraph.h), or null. */
 	BANGOSCRIPTSSCRIPTEDITOR_API const FSlateBrush* GetEntryFlagIcon(uint8 Flag);
 	/** The icon a command's own entry flag names (FBangoEntryFlagInfo::IconStyle and IconBrush), or null: none, or not found. */
 	BANGOSCRIPTSSCRIPTEDITOR_API const FSlateBrush* GetEntryFlagIcon(const FBangoEntryFlagInfo& Info);

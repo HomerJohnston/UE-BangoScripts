@@ -2310,6 +2310,17 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				};
 				AddEntryCommand(Flag);
 
+				// SetFlag(ID, N): an entry's command that sets the test's flag (so a condition on Flag() changes while the block is open).
+				FBangoCommand SetFlag;
+				SetFlag.Signature = FBangoCommandSignature::Make(TEXT("SetFlag")).Param(TEXT("ID"), FBangoType::Int()).Param(TEXT("N"), FBangoType::Int());
+				SetFlag.Start = [&EntryLog, &bFlag](FBangoCommandCall& Call)
+				{
+					bFlag = Call.Args[1].GetInt() != 0;
+					EntryLog.Add(FString::Printf(TEXT("setflag %lld"), (long long)Call.Args[1].GetInt()));
+					return EBangoCommandResult::Done;
+				};
+				AddEntryCommand(SetFlag);
+
 				// Pick(): a prompt. It shows each slot's candidate, with the arguments read when it opened (its target/ID:N),
 				// watches, and runs the candidate of slot ChooseSlot once that's set. No EntryEnded: it closes after it.
 				FBangoCommand Pick;
@@ -2633,6 +2644,18 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				{ TEXT("<fallback> once every <once> is used up"),
 					TEXT("global int out;\nfor (int _i = 0; _i < 3; _i++)\n{\n\tTalk(0)\n\t{\n\t\t1 ID:20 Line(1) <once>;\n\t\t2 ID:21 Line(2) <once>;\n\t\t3 ID:22 Line(3) <fallback>;\n\t}\n}\nout = 1;"),
 					TEXT("open EEp 01-, line 20 1, end 0, line 21 2, end 1, close, open uuE --2, line 22 3, end 2, close, open uuE --2, line 22 3, end 2, close"), 1, -1 },
+				{ TEXT("<tailOnly>: only when an entry above it is eligible"),
+					TEXT("global int out;\nTalk(0)\n{\n\t1 ID:1 Line(1) if (false);\n\t2 ID:2 Line(2) <tailOnly>;\n}\nTalk(0)\n{\n\t1 ID:3 Line(3);\n\t2 ID:4 Line(4) <tailOnly>;\n}\nout = 1;"),
+					TEXT("open 0p --, close, open EE 01, line 3 3, end 0, line 4 4, end 1, close"), 1, -1 },
+				{ TEXT("<tailOnly>: an entry under it doesn't count, a tailOnly above it that's eligible does, and the fallback stays out"),
+					TEXT("global int out;\nTalk(0)\n{\n\t1 ID:1 Line(1) if (false);\n\t2 ID:2 Line(2) <tailOnly>;\n\t3 ID:3 Line(3);\n\t4 ID:4 Line(4) <tailOnly>;\n\t5 ID:5 Line(5) <tailOnly>;\n\t6 ID:6 Line(6) <fallback>;\n}\nout = 1;"),
+					TEXT("open 0pEEEp --234-, line 3 3, end 2, line 4 4, end 3, line 5 5, end 4, close"), 1, -1 },
+				{ TEXT("<tailOnly> once the <once> entries above it are used up"),
+					TEXT("global int out;\nfor (int _i = 0; _i < 2; _i++)\n{\n\tTalk(0)\n\t{\n\t\t1 ID:40 Line(1) <once>;\n\t\t2 ID:41 Line(2) <tailOnly>;\n\t}\n}\nout = 1;"),
+					TEXT("open EE 01, line 40 1, end 0, line 41 2, end 1, close, open up --, close"), 1, -1 },
+				{ TEXT("<tailOnly>: an entry above it that ran counts, though it passes no longer"),
+					TEXT("global int out;\nTalk(1)\n{\n\t1 ID:1 SetFlag(1);\n}\nTalk(2)\n{\n\t1 ID:2 SetFlag(0) if (Flag());\n\t2 ID:3 Line(3) <tailOnly>;\n}\nout = 1;"),
+					TEXT("open E 0, setflag 1, end 0, close, open EE 01, setflag 0, end 0, poll end 1 0E -1, line 3 3, end 1, poll end 0 0E -1, close"), 1, -1 },
 				{ TEXT("-> closes the block as at its end, then jumps"),
 					TEXT("global int out;\nout = 0;\nTalk(0)\n{\n\t1 ID:1 Line(1) -> away;\n\t2 ID:2 Line(2);\n}\nout = 1;\nlabel away;\nout = out * 10 + 3;"),
 					TEXT("open EE 01, line 1 1, close"), 3, -1 },
@@ -2898,12 +2921,15 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					{ TEXT("a keyed entry's text without a key"), TEXT("KTalk()\n{\n\t1 KSay(TEXT_INV(\"a\"), 1);\n}"), TEXT("An entry's line needs a keyed text for 'Line' of 'KSay'") },
 					{ TEXT("a keyed entry's text that isn't written out"), TEXT("text _t;\nKTalk()\n{\n\t1 KSay(_t, 1);\n}"), TEXT("An entry's line needs a keyed text") },
 					{ TEXT("two entries with one key, in different blocks"), TEXT("KTalk()\n{\n\t1 KSay(TEXT_NS(\"N\", \"K1\", \"a\"), 1);\n}\nKTalk()\n{\n\t1 KSay(TEXT_NS(\"Other\", \"K1\", \"b\"), 2);\n}"), TEXT("The key 'K1' is already the ID of the entry on line 3") },
-					{ TEXT("a flag the command doesn't declare"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) <showOnce>;\n}"), TEXT("'showOnce' isn't a flag of 'Talk' entries. Its entries' flags are once, fallback, tagged.") },
+					{ TEXT("a flag the command doesn't declare"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) <showOnce>;\n}"), TEXT("'showOnce' isn't a flag of 'Talk' entries. Its entries' flags are once, fallback, tailOnly, tagged.") },
 					{ TEXT("a flag with one it excludes"), TEXT("Pick()\n{\n\t1 ID:1 Line(1) <once> <showOnce>;\n}"), TEXT("An entry of 'Pick' can't be both <showOnce> and <once>") },
 					{ TEXT("slots out of order"), TEXT("Talk(0)\n{\n\t2 ID:1 Line(1);\n\t1 ID:2 Line(2);\n}"), TEXT("Slot 1 comes after slot 2. Write a block's entries in increasing slot order") },
 					{ TEXT("an entry after a fallback"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) <fallback>;\n\t2 ID:2 Line(2);\n}"), TEXT("A fallback entry goes in the block's last slot") },
 					{ TEXT("a fallback sharing a slot"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1);\n\t1 ID:2 Line(2) <fallback>;\n}"), TEXT("but slot 1 also has an ordinary entry (line 3)") },
-					{ TEXT("-> into a block"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) -> inside;\n}\nif (true)\n{\n\tfor (int _i = 0; _i < 1; _i++)\n\t{\n\t\tlabel inside;\n\t}\n}"), TEXT("jumps into a for or forEach loop") },
+					{ TEXT("a tailOnly first in its block"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) <tailOnly>;\n\t2 ID:2 Line(2);\n}"), TEXT("A tailOnly entry is eligible only when an entry above it in its block is, but this is the block's first entry") },
+				{ TEXT("a tailOnly under disabled entries only"), TEXT("Talk(0)\n{\n\t/* 1 ID:1 Line(1); */\n\t2 ID:2 Line(2) <tailOnly>;\n}"), TEXT("this is the block's first entry, so it could never run") },
+				{ TEXT("a fallback that's tailOnly too"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1);\n\t2 ID:2 Line(2) <tailOnly> <fallback>;\n}"), TEXT("An entry can't be both <fallback> and <tailOnly>") },
+				{ TEXT("-> into a block"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) -> inside;\n}\nif (true)\n{\n\tfor (int _i = 0; _i < 1; _i++)\n\t{\n\t\tlabel inside;\n\t}\n}"), TEXT("jumps into a for or forEach loop") },
 				};
 				for (const FEntryCompileError& Case : EntryCompileErrors)
 				{

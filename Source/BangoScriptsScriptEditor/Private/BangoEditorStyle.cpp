@@ -77,9 +77,10 @@ void FBangoEditorStyle::Initialize()
 	// A Go To node's button that shows its label: an arrow into a ring (Resources/Icons/GotoLabel.svg, 12 by 12).
 	StyleSet->Set("Bango.GotoLabel", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/GotoLabel"), TEXT(".svg")), FVector2D(12.0f, 12.0f)));
 	// An entry's flags' icons (the toggles in its row), drawn 12 high: <once> (a play triangle and a 1), <fallback> (an
-	// arrow landing in a tray). Other plugins' rows can use them by name too. (A command's own flags bring their own.)
+	// arrow landing in a tray), <tailOnly> (an arrow coming down from a tray above). Other plugins' rows can use them by name too. (A command's own flags bring their own.)
 	StyleSet->Set("Bango.Flag.Once", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/FlagOnce"), TEXT(".svg")), FVector2D(19.2f, 12.0f)));
 	StyleSet->Set("Bango.Flag.Fallback", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/FlagFallback"), TEXT(".svg")), FVector2D(12.0f, 12.0f)));
+	StyleSet->Set("Bango.Flag.TailOnly", new FSlateVectorImageBrush(StyleSet->RootToContentDir(TEXT("Icons/FlagTailOnly"), TEXT(".svg")), FVector2D(12.0f, 12.0f)));
 	StyleSet->Set("Bango.White", new FSlateColorBrush(FLinearColor::White));
 
 	// A Bango script (the scripts' folder tree and tabs), from Resources/ClassIcons.
@@ -196,6 +197,7 @@ const FSlateBrush* FBangoEditorStyle::GetEntryFlagIcon(uint8 Flag)
 	{
 	case Bango::GraphEntryOnce:     return StyleSet->GetBrush("Bango.Flag.Once");
 	case Bango::GraphEntryFallback: return StyleSet->GetBrush("Bango.Flag.Fallback");
+	case Bango::GraphEntryTailOnly: return StyleSet->GetBrush("Bango.Flag.TailOnly");
 	default:                        return nullptr;
 	}
 }

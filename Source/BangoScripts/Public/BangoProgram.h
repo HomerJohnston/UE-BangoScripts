@@ -30,10 +30,16 @@ namespace Bango
 	constexpr int64 EntryHasCondition = 2;
 	/** Used up (a <once> that ran, or one the command used up: UseUpEntry) when the block opened. */
 	constexpr int64 EntryUsedUp = 4;
-	/** Eligible: passed, not used up, and for a fallback, no other entry eligible and none run. */
+	/**
+	 * Eligible: passed, not used up, and for a fallback, no other entry eligible and none run; for a <tailOnly>, an
+	 * entry above it eligible or run.
+	 */
 	constexpr int64 EntryEligible = 8;
+	/** The entry has run since the block opened: a <tailOnly> entry under it is eligible after that. */
+	constexpr int64 EntryRan = 16;
 	/** FBangoBlockInfo::EntryStatic bits. */
 	constexpr uint8 EntryOnce = 1;
+	constexpr uint8 EntryTailOnly = 2;
 	constexpr uint8 EntryFallback = 4;
 	constexpr uint8 EntryHasTarget = 8;
 	/** The global-store key a used-up entry is kept under (FBangoGlobalStore::DeclarePersistentLocal): this, the owner, '|', the ID. */
@@ -267,7 +273,7 @@ struct FBangoBlockInfo
 	TArray<FString> EntryGotoLabels;
 	/** Each entry's line, for messages. */
 	TArray<int32> EntryLines;
-	/** Each entry's Bango::EntryOnce, EntryFallback and EntryHasTarget bits. */
+	/** Each entry's Bango::EntryOnce, EntryTailOnly, EntryFallback and EntryHasTarget bits. */
 	TArray<uint8> EntryStatic;
 	/** Each entry's flags of its block command's own (FBangoCommandSignature::EntryFlags): bit i for flag i. */
 	TArray<uint32> EntryCustomFlags;

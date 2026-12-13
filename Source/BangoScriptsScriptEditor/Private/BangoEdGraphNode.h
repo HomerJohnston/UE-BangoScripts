@@ -608,6 +608,11 @@ public:
 	 * own), as the compiler checks; for showing a warning only, not for refusing an edit (v0.245).
 	 */
 	static bool CheckEntryOrder(const TArray<int32>& Slots, const TArray<uint8>& Flags, FString& OutError);
+	/**
+	 * Whether entry Entry's <tailOnly>, if it has one, is where it can be (not on a fallback, and with an entry that
+	 * isn't disabled above it), as the compiler checks; for showing a warning only, not for refusing an edit.
+	 */
+	static bool CheckEntryTailOnly(const TArray<uint8>& Flags, const TArray<bool>& Disabled, int32 Entry, FString& OutError);
 	/** The case (or entry) an output pin is for, or INDEX_NONE (Default, Then, the input, or neither kind of node). */
 	int32 GetCaseOfPin(const UEdGraphPin* Pin) const;
 

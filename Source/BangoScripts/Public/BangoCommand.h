@@ -89,7 +89,7 @@ struct FBangoCommandParam
 };
 
 /**
- * A flag a block command's entries may have, besides <once> and <fallback> (FBangoCommandSignature::EntryFlag):
+ * A flag a block command's entries may have, besides <once>, <fallback> and <tailOnly> (FBangoCommandSignature::EntryFlag):
  * `<showOnce>`. The command decides what it means (FBangoCommandCall::IsEntryFlagSet, UseUpEntry).
  */
 struct FBangoEntryFlagInfo
@@ -101,7 +101,7 @@ struct FBangoEntryFlagInfo
 	FText ToolTip;
 	FName IconStyle;
 	FName IconBrush;
-	/** The flags it can't be on an entry with (`once`, `fallback`, or the command's other flags'); it works both ways. */
+	/** The flags it can't be on an entry with (`once`, `fallback`, `tailOnly`, or the command's other flags'); it works both ways. */
 	TArray<FString> Excludes;
 };
 
@@ -197,7 +197,7 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	TArray<FString> EntryOnlyOf;
 	/** As an entry's command, its entry's ID is the text key of this parameter's argument, not `ID:`. See EntryIdFromTextKey. */
 	FString EntryIdTextParam;
-	/** With bEntries: the flags its entries may have besides <once> and <fallback>, in order. See EntryFlag. */
+	/** With bEntries: the flags its entries may have besides <once>, <fallback> and <tailOnly>, in order. See EntryFlag. */
 	TArray<FBangoEntryFlagInfo> EntryFlags;
 	/** The first parameter, an int, is a UID unique across the project, written as a number in each call. See UniqueId. */
 	bool bUniqueId = false;
@@ -325,7 +325,7 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	FBangoCommandSignature& Inside(const FString& BlockCommand, bool bOptional = false);
 	/**
 	 * With Block: the block is a list of entries, one per line, and nothing else:
-	 * `<slot> ID:<number> [target] Command(args) [-> label] [if (condition)] [<once>|<fallback>|<a flag it declares>];`.
+	 * `<slot> ID:<number> [target] Command(args) [-> label] [if (condition)] [<once>|<fallback>|<tailOnly>|<a flag it declares>];`.
 	 * Every entry's condition is worked out when the block opens, after the arguments; each slot's candidate is its
 	 * first eligible entry; and the command chooses which entries run (FBangoCommandCall::RunEntry), and in what
 	 * order. At the end of each entry without a `->`, its EntryEnded handler is called. A condition must answer at
@@ -378,9 +378,9 @@ struct BANGOSCRIPTS_API FBangoCommandSignature
 	 */
 	FBangoCommandSignature& EntryJumpsKeptWhen(const FString& ParamName, const FString& Value);
 	/**
-	 * With Entries: a flag its entries may have besides <once> and <fallback>, written `<FlagName>` (`<showOnce>`). The
+	 * With Entries: a flag its entries may have besides <once>, <fallback> and <tailOnly>, written `<FlagName>` (`<showOnce>`). The
 	 * plugin keeps it and tells the command (FBangoCommandCall::IsEntryFlagSet); what it means is the command's, which
-	 * can use the entry up (UseUpEntry). Excludes: the flags it can't be with (`once`, `fallback`, or another of the
+	 * can use the entry up (UseUpEntry). Excludes: the flags it can't be with (`once`, `fallback`, `tailOnly`, or another of the
 	 * command's). The label, tooltip and icon (a brush in a Slate style set, by name) are for the graph editor's toggle.
 	 * At most 32.
 	 */
@@ -574,7 +574,8 @@ struct FBangoCommandCall
 	bool IsEntryUsedUp(int32 Index) const { return HasEntryFlag(Index, 4); }
 	/**
 	 * True if the entry may be chosen now: its condition passed and it isn't used up (and, for a fallback, no other
-	 * entry is eligible and none has run since the block opened).
+	 * entry is eligible and none has run since the block opened; for a tailOnly, an entry above it is eligible or has
+	 * run since the block opened).
 	 */
 	bool IsEntryEligible(int32 Index) const { return HasEntryFlag(Index, 8); }
 	bool IsEntryOnce(int32 Index) const { return HasEntryFlag(Index, 16); }
@@ -591,6 +592,8 @@ struct FBangoCommandCall
 		return false;
 	}
 	bool IsEntryFallback(int32 Index) const { return HasEntryFlag(Index, 64); }
+	/** True for a `<tailOnly>` entry: eligible only when an entry above it in the block is eligible or has run. */
+	bool IsEntryTailOnly(int32 Index) const { return HasEntryFlag(Index, 32); }
 	/** The entry's slot (an index, 0 to GetSlotCount() - 1, in the order written), or -1. */
 	int32 GetEntrySlot(int32 Index) const { return EntrySlotIndex.IsValidIndex(Index) ? EntrySlotIndex[Index] : INDEX_NONE; }
 	/** The entry's ID (`ID:number`), or 0. */

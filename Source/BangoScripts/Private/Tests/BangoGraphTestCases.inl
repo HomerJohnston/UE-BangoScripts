@@ -269,7 +269,7 @@ static const TCHAR* const GBangoGraphRoundTripSources[] =
 	// The main graph's code after a section's end (=====) joins its chain; an empty section.
 	TEXT("Talk(1);\n=== s ===\nTalk(2);\n=====\nTalk(3);\nvisit s;\nvisit empty;\n=== empty ===\n"),
 	// Commands with entries (spec section 7): a row per entry; disabled ones; jumps, conditions and flags; in a function.
-	TEXT("global bool hasKey;\n@john Prompt()\n{\n\t01 ID:000001 \"guy\" Say(\"Key\") -> key if (hasKey) <once>;\n\t/* 01 ID:000002 Say(\"Later\"); */\n\t// bye\n\t02 ID:000003 Say(\"Bye\") <showOnce>;\n\t03 ID:000004 Say(\"Nothing\") <fallback>;\n}\nLog(\"after\");\nlabel key;\n"),
+	TEXT("global bool hasKey;\n@john Prompt()\n{\n\t01 ID:000001 \"guy\" Say(\"Key\") -> key if (hasKey) <once>;\n\t/* 01 ID:000002 Say(\"Later\"); */\n\t// bye\n\t02 ID:000003 Say(\"Bye\") <showOnce> <tailOnly>;\n\t03 ID:000004 Say(\"Nothing\") <fallback>;\n}\nLog(\"after\");\nlabel key;\n"),
 	// Labelled sections (spec section 6, Labelled sections): a hub, its choices' sections, and the hidden done; between them.
 	TEXT("label firstPrompt;\n@wally Prompts()\n{\n\t01 ID:000001 @wally Say(\"Ghosts?\") -> first_uhHuh;\n\t02 ID:000002 @wally Say(\"Bye.\") -> first_goodBye;\n}\ndone;\n\nlabel first_uhHuh;\n@wally Speech(1);\nsaidGhostBusting = true;\ngoto firstPrompt;\n\nlabel first_goodBye;\nsay_goodBye();\n"),
 	TEXT("Talk(\"start\");\nif (x)\n{\n\tgoto inner;\n\tdone;\n\tlabel inner;\n\tTalk(\"in\");\n}\ngoto outer;\nlabel outer;\nTalk(\"end\");\n"),

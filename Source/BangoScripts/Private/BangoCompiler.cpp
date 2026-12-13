@@ -2621,7 +2621,7 @@ namespace BangoCompilerPrivate
 					Info.EntryKeys.Add(EntryKey);
 					Info.EntryGotoLabels.Add(Entry.GotoLabel);
 					Info.EntryLines.Add(Entry.Loc.Line);
-					Info.EntryStatic.Add((Entry.bOnce ? Bango::EntryOnce : 0) | (Entry.bFallback ? Bango::EntryFallback : 0)
+					Info.EntryStatic.Add((Entry.bOnce ? Bango::EntryOnce : 0) | (Entry.bFallback ? Bango::EntryFallback : 0) | (Entry.bTailOnly ? Bango::EntryTailOnly : 0)
 						| (EntryCallExpr && EntryCallExpr->Target ? Bango::EntryHasTarget : 0));
 					// Its block command's own flags (checked in CheckEntries): bit i for EntryFlags[i].
 					uint32 CustomFlags = 0;
@@ -2711,7 +2711,25 @@ namespace BangoCompilerPrivate
 					return Fail(Entry.Loc, FString::Printf(TEXT("A fallback entry goes in a slot of its own, the block's last, with only other fallbacks, but slot %d also has an ordinary entry (line %d). Give the fallbacks a higher slot number."), Entry.Slot, Before.Loc.Line));
 				}
 			}
-			// Its flags: <once> and <fallback>, and the ones the command declares (EntryFlag), each without those it excludes.
+			// <tailOnly> (fallback's opposite) needs an entry above it, and can't be on a fallback.
+			bool bAnyAbove = false;
+			for (const FBangoEntry& Entry : BlockCall.Entries)
+			{
+				if (Entry.bTailOnly && Entry.bFallback)
+				{
+					return Fail(Entry.Loc, TEXT("An entry can't be both <fallback> and <tailOnly>: a fallback is for when no other entry is eligible, a tailOnly for when one above it is. Keep one of them."));
+				}
+				if (Entry.bDisabled)
+				{
+					continue;
+				}
+				if (Entry.bTailOnly && !bAnyAbove)
+				{
+					return Fail(Entry.Loc, TEXT("A tailOnly entry is eligible only when an entry above it in its block is, but this is the block's first entry, so it could never run. Put an entry above it, or take <tailOnly> off."));
+				}
+				bAnyAbove = true;
+			}
+			// Its flags: <once>, <fallback> and <tailOnly>, and the ones the command declares (EntryFlag), each without those it excludes.
 			for (const FBangoEntry& Entry : BlockCall.Entries)
 			{
 				for (int32 Index = 0; Index < Entry.Flags.Num(); ++Index)
@@ -2720,7 +2738,7 @@ namespace BangoCompilerPrivate
 					const FBangoEntryFlagInfo* FlagInfo = Signature.EntryFlags.FindByPredicate([&Name](const FBangoEntryFlagInfo& Each) { return Each.Name == Name; });
 					if (!FlagInfo)
 					{
-						FString Known = TEXT("once, fallback");
+						FString Known = TEXT("once, fallback, tailOnly");
 						for (const FBangoEntryFlagInfo& Each : Signature.EntryFlags)
 						{
 							Known += TEXT(", ") + Each.Name;
@@ -2729,7 +2747,7 @@ namespace BangoCompilerPrivate
 					}
 					for (const FString& Excluded : FlagInfo->Excludes)
 					{
-						const bool bHas = Excluded == TEXT("once") ? Entry.bOnce : Excluded == TEXT("fallback") ? Entry.bFallback : Entry.Flags.Contains(Excluded);
+						const bool bHas = Excluded == TEXT("once") ? Entry.bOnce : Excluded == TEXT("fallback") ? Entry.bFallback : Excluded == TEXT("tailOnly") ? Entry.bTailOnly : Entry.Flags.Contains(Excluded);
 						if (bHas)
 						{
 							return Fail(Entry.FlagLocs[Index], FString::Printf(TEXT("An entry of '%s' can't be both <%s> and <%s>: keep one of them."), *Signature.Name, *Name, *Excluded));

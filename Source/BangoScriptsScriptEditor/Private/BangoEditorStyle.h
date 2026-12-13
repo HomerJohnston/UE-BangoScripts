@@ -43,8 +43,8 @@ public:
 	static const FSlateBrush* GetGotoLabelIcon();
 
 	/**
-	 * An entry flag's icon (Bango::GraphEntryOnce, GraphEntryFallback), 12 high, white (tint it); null for any other.
-	 * In the style set by name too: Bango.Flag.Once, Bango.Flag.Fallback.
+	 * An entry flag's icon (Bango::GraphEntryOnce, GraphEntryFallback, GraphEntryTailOnly), 12 high, white (tint it); null for
+	 * any other. In the style set by name too: Bango.Flag.Once, Bango.Flag.Fallback, Bango.Flag.TailOnly.
 	 */
 	static const FSlateBrush* GetEntryFlagIcon(uint8 Flag);
 

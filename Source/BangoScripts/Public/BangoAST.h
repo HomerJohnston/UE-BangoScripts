@@ -527,6 +527,11 @@ struct FBangoEntry
 	TArray<FBangoSourceLocation> FlagLocs;
 	/** `<fallback>`: eligible only when no other entry of the block is. Fallbacks make up the block's last slot. */
 	bool bFallback = false;
+	/**
+	 * `<tailOnly>`: eligible only when an entry above it in the block is eligible, or has run since the block opened
+	 * (fallback's opposite). Never the block's first entry, and never a fallback too.
+	 */
+	bool bTailOnly = false;
 	/** Disabled (inside the disabled-code markers): left out, as a disabled statement is. */
 	bool bDisabled = false;
 	/** The entry's command: one call statement (an FBangoCallStmt). */

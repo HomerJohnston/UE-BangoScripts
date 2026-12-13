@@ -1582,8 +1582,9 @@ void SBangoGraphNode::PrepareDecorator()
 			return SNullWidget::NullWidget;
 		}
 		const TWeakObjectPtr<UBangoEdGraphNode> WeakNode = This->BangoNode;
-		// `once` and `fallback` are bits; any other name is a flag the command declares (or, set anyway, one it doesn't).
-		const uint8 Bit = FlagName == TEXT("once") ? Bango::GraphEntryOnce : FlagName == TEXT("fallback") ? Bango::GraphEntryFallback : uint8(0);
+		// `once`, `fallback` and `tailOnly` are bits; any other name is a flag the command declares (or, set anyway, one it doesn't).
+		const uint8 Bit = FlagName == TEXT("once") ? Bango::GraphEntryOnce : FlagName == TEXT("fallback") ? Bango::GraphEntryFallback
+			: FlagName == TEXT("tailOnly") ? Bango::GraphEntryTailOnly : uint8(0);
 		const FBangoEntryFlagInfo* FlagInfo = Bit != 0 ? nullptr
 			: This->BangoNode->GetEntryFlagInfos().FindByPredicate([&FlagName](const FBangoEntryFlagInfo& Each) { return Each.Name == FlagName; });
 		const auto IsSet = [WeakNode, Entry, Bit, FlagName]()
@@ -1605,6 +1606,10 @@ void SBangoGraphNode::PrepareDecorator()
 		{
 			FlagToolTip = LOCTEXT("EntryFallbackTip", "Fallback: offered only when no other entry is (last, in a slot of its own).");
 		}
+		else if (Bit == Bango::GraphEntryTailOnly)
+		{
+			FlagToolTip = LOCTEXT("EntryTailOnlyTip", "Tail only: offered only when an entry above it is, or has run (not the first entry, and not a fallback).");
+		}
 		else if (FlagInfo)
 		{
 			FlagToolTip = FlagInfo->ToolTip.IsEmpty() ? FText::FromString(FString::Printf(TEXT("<%s>"), *FlagName)) : FlagInfo->ToolTip;
@@ -1623,7 +1628,7 @@ void SBangoGraphNode::PrepareDecorator()
 			.Icon(Bit != 0 ? Bango::GetEntryFlagIcon(Bit) : FlagInfo ? Bango::GetEntryFlagIcon(*FlagInfo) : nullptr)
 			.Label(FlagInfo && !FlagInfo->Label.IsEmpty() ? FlagInfo->Label : FText::FromString(FlagName))
 			.IsOn_Lambda(IsSet)
-			.Warning_Lambda([WeakNode, IsSet, Bit, bDeclared]()
+			.Warning_Lambda([WeakNode, IsSet, Bit, bDeclared, Entry]()
 			{
 				const UBangoEdGraphNode* EdNode = WeakNode.Get();
 				if (!EdNode || !IsSet())
@@ -1635,6 +1640,10 @@ void SBangoGraphNode::PrepareDecorator()
 					return true;
 				}
 				FString OrderError;
+				if (Bit == Bango::GraphEntryTailOnly)
+				{
+					return !UBangoEdGraphNode::CheckEntryTailOnly(EdNode->EntryFlags, EdNode->EntryDisabled, Entry, OrderError);
+				}
 				return Bit == Bango::GraphEntryFallback && !UBangoEdGraphNode::CheckEntryOrder(EdNode->EntrySlots, EdNode->EntryFlags, OrderError);
 			})
 			.ToolTipText(FlagToolTip)
