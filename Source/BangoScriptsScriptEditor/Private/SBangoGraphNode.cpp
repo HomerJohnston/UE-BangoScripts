@@ -4,6 +4,7 @@
 #include "BangoEdGraphSchema.h"
 #include "BangoEditorStyle.h"
 #include "BangoEditorSettings.h"
+#include "BangoSettings.h"
 #include "BangoGraphEdit.h"
 #include "BangoGraph.h"
 #include "BangoGraphLayout.h"
@@ -422,8 +423,9 @@ private:
 
 void SBangoGraphNode::CreateOutputSideAddButton(TSharedPtr<SVerticalBox> OutputBox)
 {
-	// A sequence's or switch's Add pin goes under all its outputs (Then is the first of them).
-	if (!HasRowsArea())
+	// A sequence's or switch's Add pin goes under all its outputs (Then is the first of them); with Then last, it was
+	// put above Then already (CreatePinWidgets).
+	if (!HasRowsArea() && !bThenPinLast)
 	{
 		AddAddPinButton(OutputBox);
 	}
@@ -493,6 +495,35 @@ void SBangoGraphNode::AddOutputGap()
 			[
 				SNew(SBox).HeightOverride((float)BangoGraphGridSize)
 			];
+	}
+}
+
+void SBangoGraphNode::CreatePinWidgets()
+{
+	// Then is a node's first output (made first, AllocateDefaultPins), beside its input; with Then Pins On Top off, its
+	// widget is made last instead, so it's drawn under the other outputs.
+	UEdGraphPin* Then = BangoNode && !bCompact && !GetDefault<UBangoSettings>()->bThenPinsOnTop ? BangoNode->GetNextPin() : nullptr;
+	bThenPinLast = Then != nullptr;
+	if (!Then)
+	{
+		SGraphNode::CreatePinWidgets();
+		return;
+	}
+	for (UEdGraphPin* Pin : GraphNode->Pins)
+	{
+		if (Pin && Pin != Then && !Pin->bHidden)
+		{
+			CreateStandardPinWidget(Pin);
+		}
+	}
+	// A sequence's or switch's Add pin goes under its scopes or cases, above Then.
+	if (!HasRowsArea())
+	{
+		AddAddPinButton(RightNodeBox);
+	}
+	if (!Then->bHidden)
+	{
+		CreateStandardPinWidget(Then);
 	}
 }
 

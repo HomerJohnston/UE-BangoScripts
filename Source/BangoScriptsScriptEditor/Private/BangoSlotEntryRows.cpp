@@ -165,7 +165,7 @@ TSharedPtr<SWidget> FBangoSlotEntryRows::MakeRowsArea(const FBangoNodeDecoratorC
 		const bool bDimmed = Context.bHasEntryDebug && !(Context.DebugEntryPassed.IsValidIndex(Entry) && Context.DebugEntryPassed[Entry]);
 		const bool bRunning = Context.bHasEntryDebug && Context.DebugRunningEntry == Entry;
 
-		// Its slot: a whole number; the slots go up (the node checks).
+		// Its slot: a whole number, any (slots out of order are a compile error).
 		const TFunction<bool(int32, int32, FString&)> SetSlot = Context.SetEntrySlot;
 		const TSharedRef<SEditableTextBox> SlotEdit = SNew(SEditableTextBox)
 			.Text(FText::FromString(FString::Printf(TEXT("%02d"), Slot)))

@@ -86,7 +86,8 @@ float FBangoConnectionDrawingPolicy::GetKinkDistance(int32 Index, int32 Count, b
 	return Base + Step * (float)PinsPassed;
 }
 
-void FBangoConnectionDrawingPolicy::MakeWirePath(const FVector2f& Start, const FVector2f& End, float OutKink, float InKink, float BackDrop, TArray<FVector2f>& OutPoints)
+void FBangoConnectionDrawingPolicy::MakeWirePath(const FVector2f& Start, const FVector2f& End, float OutKink, float InKink, float BackDrop, TArray<FVector2f>& OutPoints,
+	const FVector2f* InNodeSpan)
 {
 	OutPoints.Reset();
 	OutPoints.Add(Start);
@@ -116,9 +117,13 @@ void FBangoConnectionDrawingPolicy::MakeWirePath(const FVector2f& Start, const F
 	}
 	else
 	{
-		// Back to the left: out, down (or between the two, if they're far apart), across to the left, up (or down), in.
+		// Back to the left: out, down (or up), across to the left, up (or down), in. Across just past the node it goes
+		// into: above it when it's lower than the start, below it when it's higher or level. Without the node (a wire
+		// being dragged): between the two if they're far apart, else below both.
 		const float Rise = FMath::Abs(End.Y - Start.Y);
-		const float Y = Rise >= BackDrop * 2.0f ? (Start.Y + End.Y) * 0.5f : FMath::Max(Start.Y, End.Y) + BackDrop;
+		const float Y = InNodeSpan
+			? (End.Y > Start.Y ? InNodeSpan->X - BackDrop : InNodeSpan->Y + BackDrop)
+			: Rise >= BackDrop * 2.0f ? (Start.Y + End.Y) * 0.5f : FMath::Max(Start.Y, End.Y) + BackDrop;
 		OutPoints.Add(FVector2f(OutX, Start.Y));
 		OutPoints.Add(FVector2f(OutX, Y));
 		OutPoints.Add(FVector2f(InX, Y));
@@ -221,7 +226,8 @@ void FBangoConnectionDrawingPolicy::DrawConnection(int32 LayerId, const FVector2
 	}
 	else
 	{
-		MakeWirePath(Start, End, OutKink * ZoomFactor, InKink * ZoomFactor, Wires->BackWireDrop * ZoomFactor, Points);
+		const UEdGraphNode* InNode = InputPin ? InputPin->GetOwningNodeUnchecked() : nullptr;
+		MakeWirePath(Start, End, OutKink * ZoomFactor, InKink * ZoomFactor, Wires->BackWireDrop * ZoomFactor, Points, InNode ? NodeSpans.Find(InNode) : nullptr);
 	}
 
 	bool bSliced = false;
@@ -485,6 +491,16 @@ void FBangoConnectionDrawingPolicy::MakeSplinePoints(const FVector2f& Start, con
 void FBangoConnectionDrawingPolicy::Draw(TMap<TSharedRef<SWidget>, FArrangedWidget>& InPinGeometries, FArrangedChildren& ArrangedNodes)
 {
 	DrawSectionBoxes(ArrangedNodes);
+	NodeSpans.Reset();
+	for (int32 Index = 0; Index < ArrangedNodes.Num(); ++Index)
+	{
+		const FArrangedWidget& Arranged = ArrangedNodes[Index];
+		if (const UEdGraphNode* Node = StaticCastSharedRef<SGraphNode>(Arranged.Widget)->GetNodeObj())
+		{
+			const float Top = (float)Arranged.Geometry.GetAbsolutePosition().Y;
+			NodeSpans.Add(Node, FVector2f(Top, Top + (float)Arranged.Geometry.GetAbsoluteSize().Y));
+		}
+	}
 	FConnectionDrawingPolicy::Draw(InPinGeometries, ArrangedNodes);
 	DrawGotoLines(ArrangedNodes);
 }
@@ -788,7 +804,8 @@ void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNod
 			{
 				// Shaped as a wire is (DrawConnection): its kinks and its rounded corners.
 				TArray<FVector2f> Corners;
-				MakeWirePath(Jump.Start, Label.End, Kink, Kink, Wires->BackWireDrop * ZoomFactor, Corners);
+				const FVector2f LabelSpan(Label.Top, Label.Bottom);
+				MakeWirePath(Jump.Start, Label.End, Kink, Kink, Wires->BackWireDrop * ZoomFactor, Corners, &LabelSpan);
 				MakeRoundedPoints(Corners, Wires->KinkRadius * ZoomFactor, Points);
 			}
 			// Light blue while the goto (or the entry's node) or the label is selected. A curved (far) line is drawn at

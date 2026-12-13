@@ -2900,6 +2900,9 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					{ TEXT("two entries with one key, in different blocks"), TEXT("KTalk()\n{\n\t1 KSay(TEXT_NS(\"N\", \"K1\", \"a\"), 1);\n}\nKTalk()\n{\n\t1 KSay(TEXT_NS(\"Other\", \"K1\", \"b\"), 2);\n}"), TEXT("The key 'K1' is already the ID of the entry on line 3") },
 					{ TEXT("a flag the command doesn't declare"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) <showOnce>;\n}"), TEXT("'showOnce' isn't a flag of 'Talk' entries. Its entries' flags are once, fallback, tagged.") },
 					{ TEXT("a flag with one it excludes"), TEXT("Pick()\n{\n\t1 ID:1 Line(1) <once> <showOnce>;\n}"), TEXT("An entry of 'Pick' can't be both <showOnce> and <once>") },
+					{ TEXT("slots out of order"), TEXT("Talk(0)\n{\n\t2 ID:1 Line(1);\n\t1 ID:2 Line(2);\n}"), TEXT("Slot 1 comes after slot 2. Write a block's entries in increasing slot order") },
+					{ TEXT("an entry after a fallback"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) <fallback>;\n\t2 ID:2 Line(2);\n}"), TEXT("A fallback entry goes in the block's last slot") },
+					{ TEXT("a fallback sharing a slot"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1);\n\t1 ID:2 Line(2) <fallback>;\n}"), TEXT("but slot 1 also has an ordinary entry (line 3)") },
 					{ TEXT("-> into a block"), TEXT("Talk(0)\n{\n\t1 ID:1 Line(1) -> inside;\n}\nif (true)\n{\n\tfor (int _i = 0; _i < 1; _i++)\n\t{\n\t\tlabel inside;\n\t}\n}"), TEXT("jumps into a for or forEach loop") },
 				};
 				for (const FEntryCompileError& Case : EntryCompileErrors)

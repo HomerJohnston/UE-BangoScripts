@@ -40,6 +40,13 @@ public:
 	virtual void OnDragLeave(const FDragDropEvent& DragDropEvent) override;
 	virtual FReply OnDragOver(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent) override;
 	virtual FReply OnDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent) override;
+	/**
+	 * A right-click on the half of the pin outside its node: the graph panel only looks for a node (and its pins) under
+	 * the mouse inside a node's own rectangle, so it would offer the graph's menu there. The pin takes the click itself
+	 * and opens its own menu, as a right-click on its inner half does.
+	 */
+	virtual FReply OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
+	virtual FReply OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent) override;
 	//~ End SWidget
 
 private:
@@ -73,4 +80,6 @@ private:
 	FSlateColor GetCircleColor() const;
 
 	bool bPaintsLabel = true;
+	/** The right button went down on the pin's half outside its node (OnMouseButtonDown): its menu opens when it's let go. */
+	bool bRightPressOutsideNode = false;
 };

@@ -14,6 +14,7 @@
 #include "Widgets/SBoxPanel.h"
 #include "Widgets/Text/STextBlock.h"
 #include "SBangoJumpTag.h"
+#include "SGraphNode.h"
 #include "SGraphPanel.h"
 #include "BangoEdGraphSchema.h"
 #include "GraphEditorDragDropAction.h"
@@ -155,6 +156,48 @@ FReply SBangoGraphPin::OnDragOver(const FGeometry& MyGeometry, const FDragDropEv
 {
 	UpdateWireOverBadge(DragDropEvent);
 	return SGraphPin::OnDragOver(MyGeometry, DragDropEvent);
+}
+
+FReply SBangoGraphPin::OnMouseButtonDown(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	const TSharedPtr<SGraphNode> OwnerNode = OwnerNodePtr.Pin();
+	if (MouseEvent.GetEffectingButton() == EKeys::RightMouseButton && OwnerNode.IsValid()
+		&& !OwnerNode->GetCachedGeometry().IsUnderLocation(MouseEvent.GetScreenSpacePosition()))
+	{
+		bRightPressOutsideNode = true;
+		return FReply::Handled().CaptureMouse(SharedThis(this));
+	}
+	return SGraphPin::OnMouseButtonDown(MyGeometry, MouseEvent);
+}
+
+FReply SBangoGraphPin::OnMouseButtonUp(const FGeometry& MyGeometry, const FPointerEvent& MouseEvent)
+{
+	if (MouseEvent.GetEffectingButton() != EKeys::RightMouseButton || !bRightPressOutsideNode)
+	{
+		return SGraphPin::OnMouseButtonUp(MyGeometry, MouseEvent);
+	}
+	bRightPressOutsideNode = false;
+	FReply Reply = FReply::Handled().ReleaseMouseCapture();
+	const TSharedPtr<SGraphNode> OwnerNode = OwnerNodePtr.Pin();
+	const TSharedPtr<SGraphPanel> Panel = OwnerNode.IsValid() ? OwnerNode->GetOwnerPanel() : TSharedPtr<SGraphPanel>();
+	UEdGraphPin* Pin = GetPinObj();
+	if (!Panel.IsValid() || !Pin || !Pin->GetOwningNode() || !MyGeometry.IsUnderLocation(MouseEvent.GetScreenSpacePosition()))
+	{
+		return Reply; // let go somewhere else: no menu
+	}
+	// As the panel does for a right-click on a node: its node is selected (unless it already is), then the pin's menu.
+	UEdGraphNode* Node = Pin->GetOwningNode();
+	if (!Panel->SelectionManager.IsNodeSelected(Node))
+	{
+		Panel->SelectionManager.SelectSingleNode(Node);
+	}
+	const FVector2f Where(MouseEvent.GetScreenSpacePosition());
+	const FVector2f InGraph(Panel->PanelCoordToGraphCoord(Panel->GetTickSpaceGeometry().AbsoluteToLocal(Where)));
+	if (const TSharedPtr<SWidget> Menu = Panel->SummonContextMenu(Where, InGraph, Node, Pin, TArray<UEdGraphPin*>()))
+	{
+		Reply.SetUserFocus(Menu.ToSharedRef(), EFocusCause::SetDirectly);
+	}
+	return Reply;
 }
 
 FReply SBangoGraphPin::OnDrop(const FGeometry& MyGeometry, const FDragDropEvent& DragDropEvent)

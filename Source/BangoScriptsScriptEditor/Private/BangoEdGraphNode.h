@@ -566,7 +566,10 @@ public:
 	const TArray<FBangoEntryFlagInfo>& GetEntryFlagInfos() const;
 	/** Whether entry Entry has the command's own flag Name. */
 	bool HasEntryCustomFlag(int32 Entry, const FString& Name) const;
-	/** Whether entries with these slots and flags are in a right order: slots going up, fallbacks last in a slot of their own. */
+	/**
+	 * Whether entries with these slots and flags are in a right order (slots going up, fallbacks last in a slot of their
+	 * own), as the compiler checks; for showing a warning only, not for refusing an edit (v0.245).
+	 */
 	static bool CheckEntryOrder(const TArray<int32>& Slots, const TArray<uint8>& Flags, FString& OutError);
 	/** The case (or entry) an output pin is for, or INDEX_NONE (Default, Then, the input, or neither kind of node). */
 	int32 GetCaseOfPin(const UEdGraphPin* Pin) const;

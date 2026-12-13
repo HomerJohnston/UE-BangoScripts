@@ -141,10 +141,10 @@ struct FBangoNodeDecoratorContext
 	 */
 	TArray<FString> EntryKeys;
 	/**
-	 * Sets entry Entry's slot number (the entries' slots must still go up, a fallback's last), its `->` label (empty
-	 * for none; a name), or turns one of its flags on or off (turning <once> or <showOnce> on turns the other off; a
-	 * fallback must be in the last slot, with only fallbacks), each one undoable change, and draws the node again.
-	 * False, with why, if it's refused.
+	 * Sets entry Entry's slot number (any: slots out of order, or a fallback out of its place, are compile errors, not
+	 * refused), its `->` label (empty for none; a name), or turns one of its flags on or off (turning <once> or
+	 * <showOnce> on turns the other off), each one undoable change, and draws the node again. False, with why, if it's
+	 * refused.
 	 */
 	TFunction<bool(int32 Entry, int32 Slot, FString& OutError)> SetEntrySlot;
 	TFunction<bool(int32 Entry, const FString& Label, FString& OutError)> SetEntryGoto;

@@ -1893,22 +1893,8 @@ namespace BangoParserPrivate
 				{
 					return false;
 				}
-				if (BlockCall.Entries.Num() > 1)
-				{
-					const FBangoEntry& Before = BlockCall.Entries[BlockCall.Entries.Num() - 2];
-					if (Entry.Slot < Before.Slot)
-					{
-						return Fail(Entry.Loc, FString::Printf(TEXT("Slot %d comes after slot %d. Write a block's entries in increasing slot order, with entries that share a slot together."), Entry.Slot, Before.Slot));
-					}
-					if (Before.bFallback && !Entry.bFallback)
-					{
-						return Fail(Entry.Loc, TEXT("A fallback entry goes in the block's last slot, with only other fallbacks: this entry comes after one. Move the fallbacks to the end."));
-					}
-					if (Entry.bFallback && !Before.bFallback && Before.Slot == Entry.Slot)
-					{
-						return Fail(Entry.Loc, FString::Printf(TEXT("A fallback entry goes in a slot of its own, the block's last, with only other fallbacks, but slot %d also has an ordinary entry (line %d). Give the fallbacks a higher slot number."), Entry.Slot, Before.Loc.Line));
-					}
-				}
+				// The slots' order, and the fallbacks' place, are the compiler's to check (CheckEntries, v0.245), so a
+				// graph saved with them wrong still opens.
 			}
 			Advance(); // '}'
 			LeaveNesting();

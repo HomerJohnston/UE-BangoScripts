@@ -2692,6 +2692,25 @@ namespace BangoCompilerPrivate
 					}
 				}
 			}
+			// The slots go up, with entries that share a slot together, and fallbacks last, in a slot of their own (v0.245:
+			// the parser's until then).
+			for (int32 Index = 1; Index < BlockCall.Entries.Num(); ++Index)
+			{
+				const FBangoEntry& Before = BlockCall.Entries[Index - 1];
+				const FBangoEntry& Entry = BlockCall.Entries[Index];
+				if (Entry.Slot < Before.Slot)
+				{
+					return Fail(Entry.Loc, FString::Printf(TEXT("Slot %d comes after slot %d. Write a block's entries in increasing slot order, with entries that share a slot together."), Entry.Slot, Before.Slot));
+				}
+				if (Before.bFallback && !Entry.bFallback)
+				{
+					return Fail(Entry.Loc, TEXT("A fallback entry goes in the block's last slot, with only other fallbacks: this entry comes after one. Move the fallbacks to the end."));
+				}
+				if (Entry.bFallback && !Before.bFallback && Before.Slot == Entry.Slot)
+				{
+					return Fail(Entry.Loc, FString::Printf(TEXT("A fallback entry goes in a slot of its own, the block's last, with only other fallbacks, but slot %d also has an ordinary entry (line %d). Give the fallbacks a higher slot number."), Entry.Slot, Before.Loc.Line));
+				}
+			}
 			// Its flags: <once> and <fallback>, and the ones the command declares (EntryFlag), each without those it excludes.
 			for (const FBangoEntry& Entry : BlockCall.Entries)
 			{

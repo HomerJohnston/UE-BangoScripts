@@ -680,6 +680,8 @@ private:
 	 * rebuilding the whole panel makes the graph flash.
 	 */
 	void RebuildAllNodes();
+	/** A project setting changed: Then Pins On Top rebuilds every node widget, as its pins go elsewhere. */
+	void OnProjectSettingChanged(UObject* Settings, struct FPropertyChangedEvent& Event);
 
 	/** Reload: asks about unsaved changes, then reads the script again from its file. */
 	/**

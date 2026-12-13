@@ -420,10 +420,11 @@ bool FBangoSlotEntriesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("written back"), Text.Contains(TEXT("\t01 ID:000010 Say(1) if (true) <once>;")) && Text.Contains(TEXT("\t02 ID:000011 Say(2) -> away;")));
 
 	FString Reason;
-	TestFalse(TEXT("a slot out of order is refused"), Talk->SetEntrySlot(1, 0, Reason));
-	TestTrue(TEXT("why"), Reason.Contains(TEXT("would come after")));
+	// Slots out of order, and a fallback out of its place, go in: the compiler reports them (v0.245).
+	TestTrue(TEXT("a slot out of order goes in"), Talk->SetEntrySlot(1, 0, Reason) && Talk->EntrySlots == TArray<int32>({ 1, 0 }));
 	TestTrue(TEXT("two entries in one slot"), Talk->SetEntrySlot(1, 1, Reason) && Talk->EntrySlots == TArray<int32>({ 1, 1 }));
-	TestFalse(TEXT("a fallback before an ordinary entry is refused"), Talk->SetEntryFlag(0, Bango::GraphEntryFallback, true, Reason));
+	TestTrue(TEXT("a fallback before an ordinary entry goes in"), Talk->SetEntryFlag(0, Bango::GraphEntryFallback, true, Reason)
+		&& (Talk->EntryFlags[0] & Bango::GraphEntryFallback) != 0 && Talk->SetEntryFlag(0, Bango::GraphEntryFallback, false, Reason));
 	TestFalse(TEXT("a flag the command doesn't declare is refused"), Talk->SetEntryCustomFlag(0, TEXT("twice"), true, Reason));
 	TestTrue(TEXT("the command's own flag turns off once, which it excludes"), Talk->SetEntryCustomFlag(0, TEXT("showOnce"), true, Reason)
 		&& Talk->EntryFlags[0] == 0 && Talk->HasEntryCustomFlag(0, TEXT("showOnce")));
@@ -445,6 +446,12 @@ bool FBangoSlotEntriesTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Move Entry Down"), Talk->EntryIds[1] == 10 && Talk->EntrySlots == TArray<int32>({ 1, 1, 1, 2 }) && Talk->EntryGotos[1] == TEXT("away"));
 	Text = Write();
 	TestTrue(TEXT("an entry with no command yet is written without one"), Text.Contains(FString::Printf(TEXT("\t02 ID:%06d;"), NewId)));
+
+	// Moved to another node, an entry keeps its slot (v0.245).
+	FString MoveError;
+	UBangoEdGraphNode* NewTalk = Talk->MoveEntryToGraph(3, FVector2f(0.0f, 600.0f), MoveError);
+	TestTrue(*FString::Printf(TEXT("moved to a new node, it keeps slot 2 (%s)"), *MoveError), NewTalk && NewTalk->EntrySlots == TArray<int32>({ 2 }) && NewTalk->EntryIds == TArray<int32>({ NewId }));
+	TestTrue(TEXT("and back, still slot 2"), NewTalk && NewTalk->MoveEntryToNode(0, Talk, 0, MoveError) && Talk->EntrySlots == TArray<int32>({ 2, 1, 1, 1 }) && Talk->EntryIds[0] == NewId);
 	return true;
 }
 

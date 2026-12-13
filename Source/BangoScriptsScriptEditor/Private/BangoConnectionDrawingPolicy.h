@@ -40,10 +40,13 @@ public:
 
 	/**
 	 * The corners of a wire from Start (an output, left going right) to End (an input, entered going right): Start, the
-	 * kinks, End. OutKink and InKink are the kinks' distances from their pins, BackDrop how far below the lower end a
-	 * wire going back left runs (all in panel units, after zoom).
+	 * kinks, End. OutKink and InKink are the kinks' distances from their pins. A wire going back left runs across BackDrop
+	 * from the node it goes into (InNodeSpan: that node's top and bottom): above it when it's lower than Start, below it
+	 * when it's higher or level; without InNodeSpan, BackDrop below the lower end (or halfway, if they're far apart). All
+	 * in panel units, after zoom.
 	 */
-	static void MakeWirePath(const FVector2f& Start, const FVector2f& End, float OutKink, float InKink, float BackDrop, TArray<FVector2f>& OutPoints);
+	static void MakeWirePath(const FVector2f& Start, const FVector2f& End, float OutKink, float InKink, float BackDrop, TArray<FVector2f>& OutPoints,
+		const FVector2f* InNodeSpan = nullptr);
 
 	/**
 	 * Draws the wire through Points (MakeWirePath's), its corners rounded to Radius (panel units; 0: sharp). A corner
@@ -87,6 +90,8 @@ public:
 	static void MakeSplinePoints(const FVector2f& Start, const FVector2f& StartTangent, const FVector2f& End, const FVector2f& EndTangent, TArray<FVector2f>& OutPoints);
 
 private:
+	/** Each node's top and bottom as drawn (panel units), for a wire going back into it (Draw fills it). */
+	TMap<const UEdGraphNode*, FVector2f> NodeSpans;
 	/** Pin's place among its node's visible pins on its side (by where they're drawn, top first), and how many. */
 	void GetPinPlace(const UEdGraphPin* Pin, int32& OutIndex, int32& OutCount) const;
 	/** As CheckSplineConnectionOverlapWithCursor, for a wire of straight lines: hovering it, and the slice line. */

@@ -53,6 +53,10 @@ protected:
 	 */
 	virtual void UpdateGraphNode() override;
 	virtual void AddPin(const TSharedRef<SGraphPin>& PinToAdd) override;
+	/** As SGraphNode's, but with Then last, under the other outputs, unless the project setting Then Pins On Top. */
+	virtual void CreatePinWidgets() override;
+	/** Then's widget is made last (CreatePinWidgets): a sequence's or switch's Add pin goes above it, not under it. */
+	bool bThenPinLast = false;
 	/** A compact label's or goto's knot pins (SBangoJumpKnotPin); else as usual. */
 	virtual TSharedPtr<SGraphPin> CreatePinWidget(UEdGraphPin* Pin) const override;
 	/** A compact label or goto: a reroute's selection glow; else as usual. */

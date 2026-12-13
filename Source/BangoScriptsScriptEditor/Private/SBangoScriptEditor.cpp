@@ -109,6 +109,7 @@ FOptionalSize SBangoScriptEditor::VariableListHeight(int32 NumRows) const
 
 void SBangoScriptEditor::Construct(const FArguments& InArgs)
 {
+	GetMutableDefault<UBangoSettings>()->OnSettingChanged().AddSP(this, &SBangoScriptEditor::OnProjectSettingChanged);
 	GraphCommands = MakeShared<FUICommandList>();
 	GraphCommands->MapAction(FGenericCommands::Get().Delete,
 		FExecuteAction::CreateSP(this, &SBangoScriptEditor::DeleteSelectedNodes),
@@ -6313,6 +6314,14 @@ void SBangoScriptEditor::RebuildAllNodes()
 		{
 			Graph->NotifyGraphChanged();
 		}
+	}
+}
+
+void SBangoScriptEditor::OnProjectSettingChanged(UObject* Settings, FPropertyChangedEvent& Event)
+{
+	if (Event.GetMemberPropertyName() == GET_MEMBER_NAME_CHECKED(UBangoSettings, bThenPinsOnTop))
+	{
+		RebuildAllNodes();
 	}
 }
 

@@ -529,24 +529,25 @@ bool UBangoEdGraphNode::SetCaseValues(int32 Case, const FString& Values, FString
 
 bool UBangoEdGraphNode::CheckEntryOrder(const TArray<int32>& Slots, const TArray<uint8>& Flags, FString& OutError)
 {
-	// As the parser's rules (spec section 7, Commands with entries).
+	// As the compiler's rules (spec section 7, Commands with entries). Only shown (a fallback toggle's warning): edits
+	// aren't refused by it (v0.245).
 	for (int32 Entry = 1; Entry < Slots.Num(); ++Entry)
 	{
 		const bool bFallback = Flags.IsValidIndex(Entry) && (Flags[Entry] & Bango::GraphEntryFallback) != 0;
 		const bool bBeforeFallback = Flags.IsValidIndex(Entry - 1) && (Flags[Entry - 1] & Bango::GraphEntryFallback) != 0;
 		if (Slots[Entry] < Slots[Entry - 1])
 		{
-			OutError = FString::Printf(TEXT("Slot %d would come after slot %d: the entries' slots go up, with entries that share a slot together."), Slots[Entry], Slots[Entry - 1]);
+			OutError = FString::Printf(TEXT("Slot %d comes after slot %d: the entries' slots go up, with entries that share a slot together."), Slots[Entry], Slots[Entry - 1]);
 			return false;
 		}
 		if (bBeforeFallback && !bFallback)
 		{
-			OutError = TEXT("A fallback goes in the last slot, with only other fallbacks: move it to the end first.");
+			OutError = TEXT("A fallback goes in the last slot, with only other fallbacks.");
 			return false;
 		}
 		if (bFallback && !bBeforeFallback && Slots[Entry] == Slots[Entry - 1])
 		{
-			OutError = FString::Printf(TEXT("A fallback goes in a slot of its own, the last, but slot %d has an ordinary entry too. Give it a higher slot number first."), Slots[Entry]);
+			OutError = FString::Printf(TEXT("A fallback goes in a slot of its own, the last, but slot %d has an ordinary entry too."), Slots[Entry]);
 			return false;
 		}
 	}
@@ -565,15 +566,10 @@ bool UBangoEdGraphNode::SetEntrySlot(int32 Entry, int32 Slot, FString& OutError)
 	{
 		return true;
 	}
-	TArray<int32> Slots = EntrySlots;
-	Slots[Entry] = Slot;
-	if (!CheckEntryOrder(Slots, EntryFlags, OutError))
-	{
-		return false;
-	}
+	// Any number goes in: slots out of order are the compiler's to report (v0.245).
 	const FScopedTransaction Transaction(LOCTEXT("SetEntrySlot", "Set Entry Slot"));
 	Modify();
-	EntrySlots = MoveTemp(Slots);
+	EntrySlots[Entry] = Slot;
 	UpdateLayout();
 	if (UEdGraph* Graph = GetGraph())
 	{
@@ -1423,10 +1419,7 @@ bool UBangoEdGraphNode::SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString&
 	{
 		return true;
 	}
-	if (!CheckEntryOrder(EntrySlots, Flags, OutError))
-	{
-		return false;
-	}
+	// A fallback out of its place is the compiler's to report (v0.245).
 	const FScopedTransaction Transaction(LOCTEXT("SetEntryFlag", "Set Entry Flag"));
 	Modify();
 	EntryFlags = MoveTemp(Flags);
@@ -2780,6 +2773,7 @@ bool UBangoEdGraphNode::MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, 
 	const FString MovedGoto = EntryGotos[Entry];
 	const uint8 MovedFlags = EntryFlags[Entry];
 	const FString MovedCustomFlags = EntryCustomFlags[Entry]; // (the same command's, so the same flags)
+	const int32 MovedSlot = EntrySlots.IsValidIndex(Entry) ? EntrySlots[Entry] : 1;
 	ToNode->SyncEntryData();
 	const TArray<int32> ToOldSlots = ToNode->EntrySlots;
 	FBangoEdEntryRow Row = EntryRows.IsValidIndex(Entry) ? EntryRows[Entry] : FBangoEdEntryRow();
@@ -2818,8 +2812,8 @@ bool UBangoEdGraphNode::MoveEntryToNode(int32 Entry, UBangoEdGraphNode* ToNode, 
 	ToNode->EntryGotos[At] = MovedGoto;
 	ToNode->EntryFlags[At] = MovedFlags;
 	ToNode->EntryCustomFlags[At] = MovedCustomFlags;
-	ToNode->EntrySlots = ToOldSlots; // the others keep theirs; it shares the slot of the one above it (or below, first)
-	ToNode->EntrySlots.Insert(At > 0 ? ToOldSlots[At - 1] : ToOldSlots.Num() > 0 ? ToOldSlots[0] : 1, At);
+	ToNode->EntrySlots = ToOldSlots; // the others keep theirs, and it keeps its own (out of order, the compiler says so; v0.245)
+	ToNode->EntrySlots.Insert(MovedSlot, At);
 	for (int32 Index = 0; Index < Row.Statements.Num(); ++Index)
 	{
 		if (Row.Statements[Index].HasBlock())

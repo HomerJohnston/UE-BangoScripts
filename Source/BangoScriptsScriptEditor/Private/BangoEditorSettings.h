@@ -61,7 +61,10 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.0", ClampMax = "64.0"))
 	float KinkStep = 8.0f;
 
-	/** How far below the lower of its two nodes a wire going back to the left runs (graph units). */
+	/**
+	 * How far from the node it goes into a wire going back to the left runs across (graph units): above that node when
+	 * it's lower than the wire's start, below it when it's higher or level. (A wire being dragged: below the lower end.)
+	 */
 	UPROPERTY(Config, EditAnywhere, Category = "Graph Wires", meta = (ClampMin = "0.0", ClampMax = "256.0"))
 	float BackWireDrop = 48.0f;
 

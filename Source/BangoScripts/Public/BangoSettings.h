@@ -67,6 +67,15 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Packaging")
 	bool bPackageEveryScript = true;
 
+	/**
+	 * In the graph editor, a node's Then output is its first, beside its exec input (as on Blueprint's nodes), above
+	 * its other outputs. Off: it's its last, under them (Do, Else, a sequence's scopes, a switch's cases...). Only where
+	 * the pins are drawn: the script and the wires are the same either way. A decorator that places Then itself
+	 * (PinNames) keeps placing it.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Graph Editor")
+	bool bThenPinsOnTop = false;
+
 	/** A script that runs more instructions than this in one frame without pausing is stopped as an infinite loop. */
 	UPROPERTY(Config, EditAnywhere, Category = "Limits", meta = (ClampMin = "1000"))
 	int32 MaxInstructionsPerFrame = 1000000;
