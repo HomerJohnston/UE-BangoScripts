@@ -4,11 +4,13 @@
 #include "BangoEdGraphNode.h"
 #include "BangoEditorSettings.h"
 #include "BangoEditorStyle.h"
+#include "BangoSectionBoxes.h"
 #include "CoreGlobals.h"
 #include "EdGraph/EdGraphNode.h"
 #include "EdGraph/EdGraphPin.h"
 #include "GraphEditorSettings.h"
 #include "Rendering/DrawElements.h"
+#include "Brushes/SlateRoundedBoxBrush.h"
 #include "SGraphNode.h"
 #include "SGraphPanel.h"
 #include "SBangoGraphPin.h"
@@ -482,8 +484,73 @@ void FBangoConnectionDrawingPolicy::MakeSplinePoints(const FVector2f& Start, con
 
 void FBangoConnectionDrawingPolicy::Draw(TMap<TSharedRef<SWidget>, FArrangedWidget>& InPinGeometries, FArrangedChildren& ArrangedNodes)
 {
+	DrawSectionBoxes(ArrangedNodes);
 	FConnectionDrawingPolicy::Draw(InPinGeometries, ArrangedNodes);
 	DrawGotoLines(ArrangedNodes);
+}
+
+void FBangoConnectionDrawingPolicy::DrawSectionBoxes(FArrangedChildren& ArrangedNodes)
+{
+	if (ArrangedNodes.Num() == 0)
+	{
+		return;
+	}
+	// Graph space to the panel's: from any node on screen (its graph position and where it's drawn).
+	const FArrangedWidget& Reference = ArrangedNodes[0];
+	const TSharedRef<SGraphNode> ReferenceWidget = StaticCastSharedRef<SGraphNode>(Reference.Widget);
+	const UEdGraphNode* ReferenceNode = ReferenceWidget->GetNodeObj();
+	const TSharedPtr<SGraphPanel> Panel = ReferenceWidget->GetOwnerPanel();
+	const UEdGraph* Graph = Panel.IsValid() ? Panel->GetGraphObj() : nullptr;
+	if (!ReferenceNode || !Graph)
+	{
+		return;
+	}
+	const float Scale = Reference.Geometry.Scale;
+	const FVector2f Origin = FVector2f(Reference.Geometry.GetAbsolutePosition()) - FVector2f((float)ReferenceNode->NodePosX, (float)ReferenceNode->NodePosY) * Scale;
+
+	// Each section's box, in graph units (as a drag in progress has it, BangoSectionBoxes::GetBoxes).
+	TMap<UBangoEdGraphNode*, FBox2f> Boxes;
+	BangoSectionBoxes::GetBoxes(*Panel, Boxes);
+
+	const FLinearColor Teal(0.10f, 0.45f, 0.45f, 1.0f);
+	// Nodes outside every section being dragged: the boxes they could be let go on have thick dashed borders.
+	// So do they while a section's nodes are dragged with Shift held, to take them out.
+	const FBangoSectionDrag& Drag = FBangoSectionDrag::Get();
+	const bool bDashed = Drag.ShowsDashedBoxes();
+	// The one they'd join if let go now is green; the one they'd leave, red.
+	const UBangoEdGraphNode* JoinTarget = bDashed ? Drag.FindJoinTarget(*Panel) : nullptr;
+	const UBangoEdGraphNode* LeaveSource = bDashed ? Drag.FindLeaveSource(*Panel) : nullptr;
+	const FLinearColor Green(0.15f, 0.65f, 0.20f, 1.0f);
+	const FLinearColor Red(0.80f, 0.15f, 0.15f, 1.0f);
+	for (const TPair<UBangoEdGraphNode*, FBox2f>& Pair : Boxes)
+	{
+		if (!Pair.Value.bIsValid)
+		{
+			continue;
+		}
+		const bool bSelected = Panel->SelectionManager.IsNodeSelected(Pair.Key);
+		const FVector2f Min = Origin + Pair.Value.Min * Scale;
+		const FVector2f Size = (Pair.Value.Max - Pair.Value.Min) * Scale;
+		// One rounded box each. MakeBox fills a rounded box with the tint it's given (the brush's own fill colour isn't
+		// used), and draws its outline in the brush's outline colour (the tint doesn't change it). So the fill's colour
+		// is the tint, and the outline's is in the brush. Kept (static): the draw elements refer to them until drawn.
+		static const FSlateRoundedBoxBrush Brush(FLinearColor::White, 8.0f, Teal.CopyWithNewOpacity(0.5f), 1.5f);
+		static const FSlateRoundedBoxBrush SelectedBrush(FLinearColor::White, 8.0f, Teal.CopyWithNewOpacity(0.9f), 2.0f);
+		static const FSlateRoundedBoxBrush FillOnlyBrush(FLinearColor::White, 8.0f);
+		const FSlateBrush* BoxBrush = bDashed ? &FillOnlyBrush : bSelected ? &SelectedBrush : &Brush;
+		const FLinearColor& BoxColor = Pair.Key == JoinTarget ? Green : Pair.Key == LeaveSource ? Red : Teal;
+		FSlateDrawElement::MakeBox(DrawElementsList, WireLayerID - 1, FPaintGeometry(Min, Size, 1.0f), BoxBrush,
+			ESlateDrawEffect::None, BoxColor.CopyWithNewOpacity(0.05f));
+		if (bDashed)
+		{
+			// Square-cornered, just inside the box's edge.
+			const float Thickness = FMath::Max(3.0f * Scale, 1.5f);
+			const FVector2f A = Min + FVector2f(Thickness, Thickness) * 0.5f;
+			const FVector2f B = Min + Size - FVector2f(Thickness, Thickness) * 0.5f;
+			const TArray<FVector2f> Points = { A, FVector2f(B.X, A.Y), B, FVector2f(A.X, B.Y), A };
+			DrawDashedPath(WireLayerID - 1, Points, 12.0f * Scale, 8.0f * Scale, Thickness, BoxColor.CopyWithNewOpacity(0.9f));
+		}
+	}
 }
 
 void FBangoConnectionDrawingPolicy::DrawGotoLines(FArrangedChildren& ArrangedNodes)

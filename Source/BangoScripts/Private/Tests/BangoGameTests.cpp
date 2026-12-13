@@ -113,6 +113,27 @@ bool FBangoScriptPathTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("no name"), Rejects(TEXT("/Game"), TEXT("/Game")));
 	TestTrue(TEXT("a dot in the name"), Rejects(TEXT("/Game/A.B"), TEXT("/Game")));
 	TestEqual(TEXT("a script's folder"), Bango::GetScriptPathFolder(TEXT("/Game/Quests/Intro.bango")), FString(TEXT("/Game/Quests")));
+
+	// The paths a script runs with Exec, read from its text: literal first arguments only, not in strings, comments,
+	// disabled or disconnected code.
+	const FString ExecText =
+		TEXT("Exec(\"Intro\");\n")                                   // 1
+		TEXT("_h = Exec( \"../Shared/Greet\", 3);   // Exec(\"InComment\")\n") // 2
+		TEXT("WriteLog(\"Exec(\\\"InString\\\")\");\n")               // 3
+		TEXT("Exec(_name);\n")                                          // 4
+		TEXT("Exec(\"a\" + _b);\n")                                     // 5
+		TEXT("/*\nExec(\"Disabled\");\n*/\n")                           // 6-8
+		TEXT("//~Exec(\"Disconnected\");\n")                            // 9
+		TEXT("MyExec(\"NotExec\");\n")                                  // 10
+		TEXT("Exec(\n\t\"/Game/Full\\\\Path\");\n");                       // 11-12
+	TArray<Bango::FBangoWrittenScriptPath> ExecPaths;
+	Bango::FindExecPaths(ExecText, ExecPaths);
+	FString Found;
+	for (const Bango::FBangoWrittenScriptPath& Each : ExecPaths)
+	{
+		Found += FString::Printf(TEXT("%s@%d;"), *Each.Path, Each.Line);
+	}
+	TestEqual(TEXT("Exec paths written in a script"), Found, FString(TEXT("Intro@1;../Shared/Greet@2;/Game/Full\\Path@12;")));
 	return true;
 }
 

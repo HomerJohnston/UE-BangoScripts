@@ -854,6 +854,92 @@ bool UBangoEdGraphNode::SetThenGoto(const FString& Label, FString& OutError)
 	return true;
 }
 
+UBangoEdGraphNode* UBangoEdGraphNode::GetSectionNode() const
+{
+	UBangoEdGraphNode* Section = SectionNode.Get();
+	const UEdGraph* Graph = GetGraph();
+	return Section && Section != this && Graph && !bInFunctionGraph && Section->GetKind() == EBangoGraphNodeKind::Section
+		&& Section->GetGraph() == Graph && Graph->Nodes.Contains(static_cast<UEdGraphNode*>(Section)) ? Section : nullptr;
+}
+
+bool UBangoEdGraphNode::CanBeInSection() const
+{
+	return !bInFunctionGraph && !IsEntry() && GetKind() != EBangoGraphNodeKind::Section;
+}
+
+void UBangoEdGraphNode::MoveNodesToSection(const TArray<UBangoEdGraphNode*>& Nodes, UBangoEdGraphNode* Section)
+{
+	// The nodes, and every node wired after them (through any output, so their blocks too).
+	TArray<UBangoEdGraphNode*> Moving;
+	TArray<UBangoEdGraphNode*> Pending = Nodes;
+	while (Pending.Num() > 0)
+	{
+		UBangoEdGraphNode* Node = Pending.Pop(EAllowShrinking::No);
+		if (!Node || !Node->CanBeInSection() || Moving.Contains(Node))
+		{
+			continue;
+		}
+		Moving.Add(Node);
+		for (UEdGraphPin* Pin : Node->Pins)
+		{
+			if (Pin && Pin->Direction == EGPD_Output)
+			{
+				for (UEdGraphPin* Linked : Pin->LinkedTo)
+				{
+					if (UBangoEdGraphNode* After = Linked ? Cast<UBangoEdGraphNode>(Linked->GetOwningNodeUnchecked()) : nullptr)
+					{
+						Pending.Add(After);
+					}
+				}
+			}
+		}
+	}
+	Moving.RemoveAll([Section](const UBangoEdGraphNode* Node) { return Node->GetSectionNode() == Section; });
+	if (Moving.Num() == 0)
+	{
+		return;
+	}
+	const FScopedTransaction Transaction(Section ? LOCTEXT("MoveToSectionChange", "Move to Section") : LOCTEXT("MoveOutOfSectionChange", "Move out of Section"));
+	for (UBangoEdGraphNode* Node : Moving)
+	{
+		Node->Modify();
+		Node->SectionNode = Section;
+	}
+	for (UBangoEdGraphNode* Node : Moving)
+	{
+		if (UEdGraph* Graph = Node->GetGraph())
+		{
+			Graph->NotifyNodeChanged(Node);
+		}
+	}
+}
+
+UBangoEdGraphNode* UBangoEdGraphNode::FindSectionBoxAt(const UEdGraph* Graph, const FVector2f& Point)
+{
+	UBangoEdGraphNode* Best = nullptr;
+	if (!Graph)
+	{
+		return Best;
+	}
+	float BestDistance = 0.0f;
+	for (UEdGraphNode* Each : Graph->Nodes)
+	{
+		UBangoEdGraphNode* Section = Cast<UBangoEdGraphNode>(Each);
+		if (!Section || Section->GetKind() != EBangoGraphNodeKind::Section || Section->bInFunctionGraph
+			|| !Section->SectionBox.bIsValid || !Section->SectionBox.IsInside(Point))
+		{
+			continue;
+		}
+		const float Distance = FVector2f::DistSquared(Point, FVector2f((float)Section->NodePosX, (float)Section->NodePosY));
+		if (!Best || Distance < BestDistance)
+		{
+			Best = Section;
+			BestDistance = Distance;
+		}
+	}
+	return Best;
+}
+
 bool UBangoEdGraphNode::GraphHasLabel(const FString& Name) const
 {
 	const FString Trimmed = Name.TrimStartAndEnd();
@@ -2198,6 +2284,82 @@ void UBangoEdGraphNode::GetNodeContextMenuActions(UToolMenu* Menu, UGraphNodeCon
 			Section.AddMenuEntry(TEXT("UseEntries"), LOCTEXT("UseEntriesItem", "Use Entries"),
 				LOCTEXT("UseEntriesTooltip", "Its block becomes one entry, with no condition, holding what was in it. Add more entries after it."), FSlateIcon(),
 				FUIAction(FExecuteAction::CreateLambda([MutableThis]() { MutableThis->UseEntries(); })));
+		}
+	}
+	// Sections (=== name ===): move the selected nodes (or this one), with the nodes wired after them, into one, or out.
+	if (!Context->Pin && CanBeInSection())
+	{
+		UBangoEdGraphNode* MutableThis = const_cast<UBangoEdGraphNode*>(this);
+		const TWeakObjectPtr<UBangoEdGraphNode> Weak(MutableThis);
+		const UEdGraph* Graph = GetGraph();
+		const auto Selection = [Weak]()
+		{
+			TArray<UBangoEdGraphNode*> Nodes;
+			UBangoEdGraphNode* Node = Weak.Get();
+			const TSharedPtr<SGraphEditor> GraphEditor = Node ? SGraphEditor::FindGraphEditorForGraph(Node->GetGraph()) : nullptr;
+			if (GraphEditor.IsValid() && GraphEditor->GetSelectedNodes().Contains(Node))
+			{
+				for (UObject* Selected : GraphEditor->GetSelectedNodes())
+				{
+					UBangoEdGraphNode* Each = Cast<UBangoEdGraphNode>(Selected);
+					if (Each && Each->CanBeInSection())
+					{
+						Nodes.Add(Each);
+					}
+				}
+			}
+			else if (Node)
+			{
+				Nodes.Add(Node);
+			}
+			return Nodes;
+		};
+		TArray<UBangoEdGraphNode*> Sections;
+		for (UEdGraphNode* Each : Graph ? Graph->Nodes : TArray<TObjectPtr<UEdGraphNode>>())
+		{
+			UBangoEdGraphNode* Section = Cast<UBangoEdGraphNode>(Each);
+			if (Section && Section->GetKind() == EBangoGraphNodeKind::Section)
+			{
+				Sections.Add(Section);
+			}
+		}
+		Sections.Sort([](const UBangoEdGraphNode& A, const UBangoEdGraphNode& B) { return A.NodePosY != B.NodePosY ? A.NodePosY < B.NodePosY : A.NodePosX < B.NodePosX; });
+		if (Sections.Num() > 0 || GetSectionNode())
+		{
+			FToolMenuSection& Section = Menu->AddSection(TEXT("BangoSections"), LOCTEXT("SectionsSection", "Section"));
+			if (Sections.Num() > 0)
+			{
+				Section.AddSubMenu(TEXT("MoveToSection"), LOCTEXT("MoveToSectionItem", "Move to Section"),
+					LOCTEXT("MoveToSectionTooltip", "Puts the selected nodes, and the nodes wired after them, in a section (=== name ===): they're written under its header. A chain is all in one section."),
+					FNewToolMenuDelegate::CreateLambda([Sections, Selection](UToolMenu* SubMenu)
+					{
+						if (!SubMenu)
+						{
+							return;
+						}
+						FToolMenuSection& Names = SubMenu->AddSection(TEXT("BangoSectionNames"), LOCTEXT("SectionNamesSection", "Sections"));
+						for (UBangoEdGraphNode* Target : Sections)
+						{
+							const TWeakObjectPtr<UBangoEdGraphNode> WeakTarget(Target);
+							const FString Name = Target->Text.TrimStartAndEnd();
+							Names.AddMenuEntry(FName(*(TEXT("MoveToSection_") + Name)), FText::FromString(Name),
+								FText::Format(LOCTEXT("MoveToNamedSectionTooltip", "Into section {0}."), FText::FromString(Name)), FSlateIcon(),
+								FUIAction(FExecuteAction::CreateLambda([WeakTarget, Selection]()
+								{
+									if (UBangoEdGraphNode* Into = WeakTarget.Get())
+									{
+										MoveNodesToSection(Selection(), Into);
+									}
+								})));
+						}
+					}));
+			}
+			if (GetSectionNode())
+			{
+				Section.AddMenuEntry(TEXT("MoveOutOfSection"), LOCTEXT("MoveOutOfSectionItem", "Move out of Section"),
+					LOCTEXT("MoveOutOfSectionTooltip", "Puts the selected nodes, and the nodes wired after them, in the script's main code, outside every section."), FSlateIcon(),
+					FUIAction(FExecuteAction::CreateLambda([Selection]() { MoveNodesToSection(Selection(), nullptr); })));
+			}
 		}
 	}
 	if (Context->Pin || !CanBeDisabled())

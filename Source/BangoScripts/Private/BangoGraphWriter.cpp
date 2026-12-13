@@ -226,6 +226,7 @@ namespace BangoGraphWriterPrivate
 				return;
 			}
 			CountIncoming(Graph);
+			FindSectionsById(Graph);
 			PlaceSections(Graph);
 			for (int32 Section = 0; Section < Sections.Num(); ++Section)
 			{
@@ -264,6 +265,9 @@ namespace BangoGraphWriterPrivate
 			Key.Branch = Bango::SectionBlockBranch;
 			return Key;
 		}
+
+		/** The main graph's Section nodes by NodeID (FindSectionsById). */
+		TMap<int64, int32> SectionById;
 
 		/** Per node: whether it's written as part of the script (not //~), the block its chain is in, and the chain's first node. */
 		TArray<bool> Reached;
@@ -456,6 +460,12 @@ namespace BangoGraphWriterPrivate
 				}
 			}
 
+			FindSectionsById(Graph);
+			if (!CheckSectionMembers(Graph))
+			{
+				return false;
+			}
+
 			PlaceSections(Graph);
 			if (!WriteChain(Graph, Graph.Nodes[0].Next, Indent, -1, 0))
 			{
@@ -465,9 +475,29 @@ namespace BangoGraphWriterPrivate
 			{
 				return false;
 			}
+			// Disconnected chains in the graph's own code, before the first section's header (where reading puts them).
+			const auto WriteDisconnected = [this, &Graph, Indent](int32 InSection)
+			{
+				for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
+				{
+					if (Incoming[i] == 0 && !Written[i] && NodeSection(Graph, i) == InSection)
+					{
+						AddBlank();
+						if (!WriteChain(Graph, i, Indent, 0, 0))
+						{
+							return false;
+						}
+					}
+				}
+				return true;
+			};
+			if (!WriteDisconnected(INDEX_NONE))
+			{
+				return false;
+			}
 
 			// The sections (=== name ===), after the graph's own code: each header, then its chain, then the labelled
-			// sections in its block.
+			// sections in its block, then its disconnected chains.
 			for (const int32 Section : Bango::GetSectionNodes(Graph))
 			{
 				AddBlank();
@@ -481,6 +511,10 @@ namespace BangoGraphWriterPrivate
 					return false;
 				}
 				if (Body == INDEX_NONE && !WriteSections(Graph, SectionKey(Section), INDEX_NONE, Indent, 0))
+				{
+					return false;
+				}
+				if (!WriteDisconnected(Section))
 				{
 					return false;
 				}
@@ -529,6 +563,104 @@ namespace BangoGraphWriterPrivate
 					MarkChain(Graph, Node.Branches[Branch], Inner, Depth + 1);
 				}
 			}
+		}
+
+		/** The Section nodes (=== name ===) by NodeID, for FBangoGraphNode::SectionID. */
+		void FindSectionsById(const FBangoGraph& Graph)
+		{
+			SectionById.Reset();
+			for (int32 i = 1; i < Graph.Nodes.Num() && !Graph.bIsFunction; ++i)
+			{
+				if (Graph.Nodes[i].Kind == EBangoGraphNodeKind::Section)
+				{
+					SectionById.Add(Graph.Nodes[i].NodeID, i);
+				}
+			}
+		}
+
+		/**
+		 * The section node Node is in (its Section node's index), or INDEX_NONE for the graph's own code. A Section node
+		 * is in its own; a SectionID with no Section node (one deleted) is the graph's own.
+		 */
+		int32 NodeSection(const FBangoGraph& Graph, int32 Node) const
+		{
+			if (!Graph.Nodes.IsValidIndex(Node) || Graph.bIsFunction)
+			{
+				return INDEX_NONE;
+			}
+			if (Graph.Nodes[Node].Kind == EBangoGraphNodeKind::Section)
+			{
+				return Node;
+			}
+			const int32* Section = Graph.Nodes[Node].SectionID != 0 ? SectionById.Find(Graph.Nodes[Node].SectionID) : nullptr;
+			return Section ? *Section : INDEX_NONE;
+		}
+
+		/** "section 'hub'", or "the script's main code": for messages. */
+		static FString DescribeSection(const FBangoGraph& Graph, int32 Section)
+		{
+			return Graph.Nodes.IsValidIndex(Section) ? FString::Printf(TEXT("section '%s'"), *Graph.Nodes[Section].Text.TrimStartAndEnd()) : FString(TEXT("the script's main code"));
+		}
+
+		/**
+		 * Save checks for sections (spec section 12, Sections): every node of a chain, and of the blocks inside it, is in
+		 * the chain's section: the entry's chain in the graph's own code, a Section node's chain in that section, and any
+		 * other chain (a labelled one, or a disconnected one) in its first node's section.
+		 */
+		bool CheckSectionMembers(const FBangoGraph& Graph)
+		{
+			if (Graph.bIsFunction)
+			{
+				return true;
+			}
+			for (int32 Head = 0; Head < Graph.Nodes.Num(); ++Head)
+			{
+				const bool bStart = Head == 0 || Graph.Nodes[Head].Kind == EBangoGraphNodeKind::Section;
+				if (!bStart && Incoming[Head] != 0)
+				{
+					continue;
+				}
+				const int32 Wanted = Head == 0 ? INDEX_NONE : NodeSection(Graph, Head);
+				TArray<bool> InChain;
+				InChain.Init(false, Graph.Nodes.Num());
+				MarkChainNodes(Graph, bStart ? Graph.Nodes[Head].Next : Head, InChain, 0);
+				for (int32 i = 1; i < Graph.Nodes.Num(); ++i)
+				{
+					if (!InChain[i] || i == Head || NodeSection(Graph, i) == Wanted)
+					{
+						continue;
+					}
+					const FString From = bStart ? DescribeSection(Graph, Wanted)
+						: FString::Printf(TEXT("%s, which is in %s"), *NodeName(Graph.Nodes[Head]), *DescribeSection(Graph, Wanted));
+					return Fail(FString::Printf(TEXT("%s is wired from %s, but it's in %s. A chain is all in one section: move it into %s (right-click > Move to Section), or unwire it."),
+						*NodeName(Graph.Nodes[i]), *From, *DescribeSection(Graph, NodeSection(Graph, i)), *DescribeSection(Graph, Wanted)));
+				}
+			}
+			return true;
+		}
+
+		/** The section a block is in (its Section node's index), or INDEX_NONE for the graph's own code. */
+		int32 SectionOfBlock(FBlockKey Block) const
+		{
+			for (int32 Steps = 0; Block.Owner != INDEX_NONE && Steps <= Reached.Num(); ++Steps)
+			{
+				if (Block.Branch == Bango::SectionBlockBranch)
+				{
+					return Block.Owner;
+				}
+				if (!Reached.IsValidIndex(Block.Owner) || !Reached[Block.Owner])
+				{
+					return INDEX_NONE;
+				}
+				Block = NodeBlock[Block.Owner];
+			}
+			return INDEX_NONE;
+		}
+
+		/** The block of a labelled chain in Section (its Section node's index), or the graph's own for INDEX_NONE. */
+		static FBlockKey SectionTopBlock(int32 Section)
+		{
+			return Section != INDEX_NONE ? SectionKey(Section) : FBlockKey();
 		}
 
 		/** Marks the graph's own chain and each section's, in the blocks the sections are in now. */
@@ -660,6 +792,7 @@ namespace BangoGraphWriterPrivate
 				if (!IsJumpedTo(Graph, Sections[Section]))
 				{
 					SectionPlaced[Section] = true;
+					SectionBlock[Section] = SectionTopBlock(NodeSection(Graph, Sections[Section])); // in its own section
 				}
 			}
 			const auto Finish = [this, &Graph]()
@@ -708,7 +841,14 @@ namespace BangoGraphWriterPrivate
 					{
 						continue; // nothing placed jumps here (yet)
 					}
-					const FBlockKey Block = Common.Num() > 0 ? Common[0] : FBlockKey();
+					FBlockKey Block = Common.Num() > 0 ? Common[0] : FBlockKey();
+					// A labelled chain is written in its own section (its first node's: spec section 12, Sections), in the
+					// innermost block there holding its jumps; jumps from elsewhere are a compile error.
+					const int32 OwnSection = NodeSection(Graph, Head);
+					if (SectionOfBlock(Block) != OwnSection)
+					{
+						Block = SectionTopBlock(OwnSection);
+					}
 					if (!SectionPlaced[Section] || !(Block == SectionBlock[Section]))
 					{
 						SectionBlock[Section] = Block;

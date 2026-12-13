@@ -194,6 +194,13 @@ struct BANGOSCRIPTS_API FBangoGraphNode
 	bool bOnce = false;
 	int64 OnceUid = 0;
 
+	/**
+	 * The section it's in (`=== name ===`, spec section 12, Sections): its Section node's NodeID, or 0 for the main
+	 * graph's own code (and in a function's graph, and on a Section node itself). Reading text, it's the section the node
+	 * is written under; the writer writes it there, and refuses to save a chain split between sections.
+	 */
+	int64 SectionID = 0;
+
 	bool operator==(const FBangoGraphNode& Other) const;
 	bool operator!=(const FBangoGraphNode& Other) const { return !(*this == Other); }
 };

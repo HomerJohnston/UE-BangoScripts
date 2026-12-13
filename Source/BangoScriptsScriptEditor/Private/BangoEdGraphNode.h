@@ -229,6 +229,17 @@ public:
 	UPROPERTY()
 	bool bInFunctionGraph = false;
 
+	/**
+	 * The section (`=== name ===`) it's in (FBangoGraphNode::SectionID): its Section node, in this graph; none for the
+	 * main script's own code. Set reading the text, changed by Move to Section, written from here; not copied with the
+	 * node (a pasted node is in the main script's own code). Use GetSectionNode.
+	 */
+	UPROPERTY(TextExportTransient, DuplicateTransient)
+	TObjectPtr<UBangoEdGraphNode> SectionNode;
+
+	/** A Section node's box, as last drawn (graph units; BangoSectionBoxes::GetBoxes): where a new node joins it. */
+	FBox2f SectionBox = FBox2f(ForceInit);
+
 	/** How the node is shown: title and fields (see BangoGraphLayout.h). Rebuilt whenever Text changes. */
 	FBangoNodeLayout Layout;
 
@@ -456,6 +467,23 @@ public:
 	bool SetEntryFlag(int32 Entry, uint8 Flag, bool bOn, FString& OutError);
 	/** Whether its Then pin can carry a jump (`-> label`): a node with a Then that doesn't already jump away, not an entry's command. */
 	bool CanHaveThenJump() const;
+	/**
+	 * The Section node of the section it's in (SectionNode, while that's still a Section node in this graph), or null for
+	 * the main script's own code. A Section node is in its own section, but this gives null for it.
+	 */
+	UBangoEdGraphNode* GetSectionNode() const;
+	/** Whether it can be moved into a section: a node of the main graph that isn't an entry or a Section node. */
+	bool CanBeInSection() const;
+	/**
+	 * Moves Nodes, and every node wired after each of them (and in their blocks), into Section's section (null: the main
+	 * script's own code), as one undoable change (spec section 12, Sections).
+	 */
+	static void MoveNodesToSection(const TArray<UBangoEdGraphNode*>& Nodes, UBangoEdGraphNode* Section);
+	/**
+	 * The section whose box (as last drawn, SectionBox) holds Point in Graph: of several, the one whose Section node is
+	 * nearest. Null for none. Where a node made from the menu, or pasted, joins (spec section 12, Sections).
+	 */
+	static UBangoEdGraphNode* FindSectionBoxAt(const UEdGraph* Graph, const FVector2f& Point);
 	/** Sets or (empty) removes its Then jump as one undoable change; a jump takes the Then pin's wire off. False, with why, if refused. */
 	bool SetThenGoto(const FString& Label, FString& OutError);
 	/** Whether its graph has a label named Name (a Label node, or a node's badge): a jump to another is shown in red. */

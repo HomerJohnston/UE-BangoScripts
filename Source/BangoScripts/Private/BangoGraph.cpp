@@ -14,7 +14,7 @@ bool FBangoGraphNode::operator==(const FBangoGraphNode& Other) const
 		&& Text.Equals(Other.Text, ESearchCase::CaseSensitive) && Comment.Equals(Other.Comment, ESearchCase::CaseSensitive) && Next == Other.Next
 		&& Branches == Other.Branches && bDisabled == Other.bDisabled && CaseValues.Num() == Other.CaseValues.Num()
 		&& ThenGoto.Equals(Other.ThenGoto, ESearchCase::CaseSensitive) && InLabel.Equals(Other.InLabel, ESearchCase::CaseSensitive)
-		&& bOnce == Other.bOnce && OnceUid == Other.OnceUid
+		&& bOnce == Other.bOnce && OnceUid == Other.OnceUid && SectionID == Other.SectionID
 		&& bEntries == Other.bEntries && EntryDisabled == Other.EntryDisabled && bEntryDefault == Other.bEntryDefault
 		&& EntrySlots == Other.EntrySlots && EntryIds == Other.EntryIds && EntryFlags == Other.EntryFlags && EntryCustomFlags == Other.EntryCustomFlags
 		&& EntryGotos.Num() == Other.EntryGotos.Num() && [&]()
@@ -669,6 +669,7 @@ namespace BangoGraphPrivate
 						SectionHeaders.Add(Header);
 						SectionCode.AddDefaulted();
 					}
+					SectionRegions.Add(TPair<int32, int32>(Header->Loc.Line, bInSection ? SectionHeaders.Num() - 1 : INDEX_NONE));
 					continue;
 				}
 				(bInSection ? SectionCode.Last() : MainCode).Add(Stmt);
@@ -678,9 +679,20 @@ namespace BangoGraphPrivate
 			{
 				const int32 Node = BuildNode(-1, *SectionHeaders[Section], &MainTargets);
 				Doc.Main.Nodes[Node].Text = SectionHeaders[Section]->Name;
+				SectionNodes.Add(Node);
 				// Its labelled sections' block is the section's own (as the writer places them: Owner the Section node).
+				const int32 Before = Doc.Main.Nodes.Num();
 				const int32 Body = BuildChainOf(-1, SectionCode[Section], &MainTargets, Node, Bango::SectionBlockBranch);
 				Doc.Main.Nodes[Node].Next = Body;
+				// Every node made for its lines is in it.
+				while (MainNodeSection.Num() < Doc.Main.Nodes.Num())
+				{
+					MainNodeSection.Add(INDEX_NONE);
+				}
+				for (int32 Member = Before; Member < Doc.Main.Nodes.Num(); ++Member)
+				{
+					MainNodeSection[Member] = Section;
+				}
 			}
 
 			// Functions
@@ -768,13 +780,50 @@ namespace BangoGraphPrivate
 
 			for (const TArray<const FBangoSourceComment*>& Run : DetachedRuns)
 			{
+				const int32 Before = Doc.Main.Nodes.Num();
 				if (!BuildDetachedRun(Run))
 				{
 					return false;
 				}
+				// Disconnected nodes of the main graph: in the section whose lines they're written in.
+				const int32 Section = SectionAtLine(Run[0]->Line);
+				while (MainNodeSection.Num() < Doc.Main.Nodes.Num())
+				{
+					MainNodeSection.Add(INDEX_NONE);
+				}
+				for (int32 Member = Before; Member < Doc.Main.Nodes.Num(); ++Member)
+				{
+					MainNodeSection[Member] = Section;
+				}
 			}
 
-			return AssignIdsAndPositions();
+			if (!AssignIdsAndPositions())
+			{
+				return false;
+			}
+			// Each node's section, by its Section node's NodeID (now that every node has one).
+			for (int32 Member = 0; Member < MainNodeSection.Num() && Member < Doc.Main.Nodes.Num(); ++Member)
+			{
+				if (SectionNodes.IsValidIndex(MainNodeSection[Member]))
+				{
+					Doc.Main.Nodes[Member].SectionID = Doc.Main.Nodes[SectionNodes[MainNodeSection[Member]]].NodeID;
+				}
+			}
+			return true;
+		}
+
+		/** The section (an index into SectionNodes) whose lines Line is among, or INDEX_NONE for the main graph's own. */
+		int32 SectionAtLine(int32 Line) const
+		{
+			int32 Section = INDEX_NONE;
+			for (const TPair<int32, int32>& Region : SectionRegions)
+			{
+				if (Region.Key < Line)
+				{
+					Section = Region.Value;
+				}
+			}
+			return GraphForLine(Line) < 0 ? Section : INDEX_NONE;
 		}
 
 	private:
@@ -797,6 +846,15 @@ namespace BangoGraphPrivate
 		FBangoGraph& GraphAt(int32 Graph) { return Graph < 0 ? Doc.Main : Doc.Functions[Graph]; }
 
 		using FStmtList = TArray<const FBangoStmt*>;
+
+		/**
+		 * Sections (=== name ===): each one's Section node in the main graph, in order; per main graph node, the section
+		 * it's in (an index into SectionNodes, or INDEX_NONE); and each header's line with its section (INDEX_NONE for
+		 * `=====`), in order, for the disconnected nodes written between them.
+		 */
+		TArray<int32> SectionNodes;
+		TArray<int32> MainNodeSection;
+		TArray<TPair<int32, int32>> SectionRegions;
 
 		bool Fail(int32 Line, const FString& Message)
 		{

@@ -3207,6 +3207,28 @@ bool FBangoInstance::GoToJumpTaken(const FString& CommandName)
 	{
 		return RuntimeFail(FString::Printf(TEXT("%s, but there's no label '%s' here any more."), *Taken, *Jump.Label));
 	}
+	// A label is jumped to only from its own section (or the main graph's own code, for one there); a section's own name
+	// from anywhere (spec section 8, Sections and visit). A kept jump counts as made where its entry was written (v0.239),
+	// wherever it's taken.
+	if (!Label->bSectionHeader)
+	{
+		const FString LabelSection = Code->Sections.IsValidIndex(Label->Section) ? Code->Sections[Label->Section].Name : FString();
+		if (!LabelSection.Equals(Jump.Section, ESearchCase::CaseSensitive))
+		{
+			const auto Describe = [](const FString& Section)
+			{
+				return Section.IsEmpty() ? FString(TEXT("the script's main code")) : FString::Printf(TEXT("section '%s'"), *Section);
+			};
+			return RuntimeFail(FString::Printf(TEXT("%s, but label '%s' (line %d) is in %s, and the jump was written in %s: a label can be jumped to only from its own section."),
+				*Taken, *Jump.Label, Label->Line, *Describe(LabelSection), *Describe(Jump.Section)));
+		}
+		// The main graph's own code has no end that comes back to a visit.
+		if (Label->Section < 0 && Frames.Last().VisitReturns.Num() > 0)
+		{
+			return RuntimeFail(FString::Printf(TEXT("%s, but label '%s' (line %d) is in the script's main code, and a visit is open here: the visit could never come back. Take the jump outside the visited sections, or put the label in a section."),
+				*Taken, *Jump.Label, Label->Line));
+		}
+	}
 	for (const FBangoCodeRange& Range : Label->Inside)
 	{
 		if (!Range.Contains(TakerIP))
@@ -3237,7 +3259,7 @@ bool FBangoInstance::GoToJumpTaken(const FString& CommandName)
 	// A block open around a visit (spec section 8, Sections and visit) stays open while the visited sections run, and
 	// they come back into it: a jump from a section to a section, inside the visit, doesn't leave it. Such a block is
 	// one this command isn't written in (a section is written outside every block).
-	const bool bInVisit = Label->bInSection && Frames.Last().VisitReturns.Num() > 0;
+	const bool bInVisit = Label->Section >= 0 && Frames.Last().VisitReturns.Num() > 0;
 	for (int32 Block = 0; Block < Code->Blocks.Num(); ++Block)
 	{
 		const FBangoBlockInfo& Info = Code->Blocks[Block];
@@ -3250,11 +3272,6 @@ bool FBangoInstance::GoToJumpTaken(const FString& CommandName)
 			return RuntimeFail(FString::Printf(TEXT("%s, but label '%s' (line %d) is outside the block of '%s', which is open here: a kept jump can't leave a command's block. Take it inside that block, or put the label in it."),
 				*Taken, *Jump.Label, Label->Line, *BlockName(Block)));
 		}
-	}
-	if (!Label->bInSection && Frames.Last().VisitReturns.Num() > 0)
-	{
-		return RuntimeFail(FString::Printf(TEXT("%s, but label '%s' (line %d) is in the main graph's own code, outside the sections, and a visit is open here: a visited section can only jump to sections, so the visit can return. Enter the section with 'goto' to leave it for the main graph."),
-			*Taken, *Jump.Label, Label->Line));
 	}
 	Frames.Last().IP = Label->Address;
 	return true;
@@ -3272,6 +3289,13 @@ TOptional<FBangoKeptJump> FBangoInstance::GetEntryJump(int32 Block, int32 Entry)
 	Jump.Label = Info.EntryGotoLabels[Entry];
 	Jump.Function = Code->Name;
 	Jump.Line = Info.EntryLines.IsValidIndex(Entry) ? Info.EntryLines[Entry] : 0;
+	for (const FBangoSectionInfo& Section : Code->Sections)
+	{
+		if (Section.Range.Contains(Info.BodyAt))
+		{
+			Jump.Section = Section.Name; // where the entry is written: the jump counts as made there
+		}
+	}
 	return TOptional<FBangoKeptJump>(Jump);
 }
 
@@ -4453,12 +4477,6 @@ bool FBangoInstance::Execute(const FBangoExecContext& Context)
 			break;
 		}
 
-		case EBangoOp::CheckNoVisit:
-			if (Frames.Last().VisitReturns.Num() > 0)
-			{
-				return RuntimeFail(TEXT("This goto leaves the sections for the main graph's own code while a visit is open, so the visit could never return. A visited section can only jump to sections: enter the section with 'goto' to leave it for the main graph."));
-			}
-			break;
 
 		case EBangoOp::ErrorMissingReturn:
 			if (Function.Name.IsEmpty())

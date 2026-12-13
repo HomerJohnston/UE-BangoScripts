@@ -557,8 +557,7 @@ static const FBangoRuntimeTestCase GBangoRuntimeTestCases[] =
 	{ TEXT("sections: they see the script's variables"), TEXT("scriptVar int _n = 1;\nvisit Add;\nvisit Add;\nTalk(\"{0}\", _n);\n=== Add ===\n_n++;"), TEXT("3"), nullptr, nullptr },
 	{ TEXT("sections: their own locals, new each visit"), TEXT("int _n = 5;\nvisit S;\nvisit S;\nTalk(\"{0}\", _n);\n=== S ===\nint _n = 1;\n_n++;\nTalk(\"{0}\", _n);"), TEXT("2|2|5"), nullptr, nullptr },
 	{ TEXT("sections: goto between sections during a visit"), TEXT("visit A;\nTalk(\"end\");\n=== A ===\ngoto B;\n=== B ===\nTalk(\"b\");"), TEXT("b|end"), nullptr, nullptr },
-	{ TEXT("sections: entered with goto, goto back to the main graph"), TEXT("goto S;\nlabel Back;\nTalk(\"back\");\ndone;\n=== S ===\nTalk(\"s\");\ngoto Back;"), TEXT("s|back"), nullptr, nullptr },
-	{ TEXT("sections: a visited one can't goto the main graph"), TEXT("visit S;\nlabel Back;\nTalk(\"back\");\n=== S ===\ngoto Back;"), nullptr, TEXT("(5:"), TEXT("while a visit is open") },
+	{ TEXT("sections: a label in a section, jumped to from it"), TEXT("visit S;\nTalk(\"end\");\n=== S ===\ngoto L;\nTalk(\"no\");\nlabel L;\nTalk(\"l\");"), TEXT("l|end"), nullptr, nullptr },
 	{ TEXT("sections: visits without end"), TEXT("visit S;\n=== S ===\nvisit S;"), nullptr, TEXT("(3:"), TEXT("Too many visits open at once") },
 	{ TEXT("labelled sections: each ends with a jump or done"), TEXT("Talk(\"hub\");\ngoto First;\n\nlabel Second;\nTalk(\"second\");\ndone;\n\nlabel First;\nTalk(\"first\");\ngoto Second;\n\nlabel Never;\nTalk(\"never\");"), TEXT("hub|first|second"), nullptr, nullptr },
 	{ TEXT("goto into an if's block: the rest of it runs, then what follows"), TEXT("goto In;\nif (false)\n{\n\tTalk(\"skipped\");\n\tlabel In;\n\tTalk(\"in\");\n}\nelse\n{\n\tTalk(\"else\");\n}\nTalk(\"after\");"), TEXT("in|after"), nullptr, nullptr },
@@ -2583,6 +2582,9 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 				{ TEXT("run all: each slot's candidate, in order"),
 					TEXT("global int out;\nTalk(0)\n{\n\t01 ID:000001 Line(1) if (true);\n\t01 ID:000002 Line(2);\n\t02 ID:000003 Line(3) if (false);\n\t03 ID:000004 Line(4);\n}\nout = 1;"),
 					TEXT("open EE0E 0-3, line 1 1, end 0, line 4 4, end 3, close"), 1, -1 },
+				{ TEXT("slot 0: each entry is a slot of its own, so every eligible one runs"),
+					TEXT("global int out;\nTalk(0)\n{\n\t00 ID:1 Line(1);\n\t00 ID:2 Line(2) if (false);\n\t00 ID:3 Line(3);\n\t01 ID:4 Line(4);\n\t01 ID:5 Line(5);\n}\nout = 1;"),
+					TEXT("open E0EEE 0-23, line 1 1, end 0, line 3 3, end 2, line 4 4, end 3, close"), 1, -1 },
 				{ TEXT("select one: the first slot's candidate; a slot's later entry when the first doesn't pass"),
 					TEXT("global int out;\nTalk(1)\n{\n\t1 ID:1 Line(1) if (false);\n\t1 ID:2 Line(2);\n\t2 ID:3 Line(3);\n}\nout = 1;"),
 					TEXT("open 0EE 12, line 2 2, end 1, close"), 1, -1 },
@@ -2815,6 +2817,15 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 						{ TEXT("a jump between a visited section's lines, with a command's block open around the visit"),
 							TEXT("global int out;\nPlain()\n{\n\tvisit S;\n}\nout = out + 10;\n\n=== S ===\nQTalk(1)\n{\n\t1 ID:82 Line(1) -> there;\n}\nRunQ(0);\ndone;\nlabel there;\nout = 1;"),
 							TEXT("queue 82, runq there"), 11, TEXT("") },
+						{ TEXT("a jump kept in one section, taken in another: it counts as made where it's written"),
+							TEXT("global int out;\ngoto A;\n\n=== A ===\nQTalk(1)\n{\n\t1 ID:83 Line(1) -> there;\n}\ngoto B;\nlabel there;\nout = 1;\n\n=== B ===\nRunQ(0);"),
+							TEXT("queue 83, runq there"), 1, TEXT("") },
+						{ TEXT("a jump kept in a visited section, taken in the section that visited it: its section's end comes back to the open visit"),
+							TEXT("global int out;\nPlain()\n{\n\tvisit S1;\n}\nout = out + 10;\n\n=== S1 ===\nvisit C;\nRunQ(0);\nout = 100;\n\n=== C ===\nQTalk(1)\n{\n\t1 ID:84 Line(1) -> there;\n}\ndone;\nlabel there;\nout = 1;"),
+							TEXT("queue 84, runq there"), 11, TEXT("") },
+						{ TEXT("a jump kept in the main code, taken in a visited section"),
+							TEXT("global int out;\nQTalk(1)\n{\n\t1 ID:85 Line(1) -> back;\n}\nvisit S;\nlabel back;\nout = 1;\n\n=== S ===\nRunQ(0);"),
+							TEXT("queue 85, runq back"), -1, TEXT("is in the script's main code, and a visit is open here") },
 					};
 					for (const FKeptCase& Case : KeptCases)
 					{
@@ -2854,9 +2865,11 @@ static void BangoRunInstanceScenarios(TArray<FString>& OutFailures)
 					JumpIn.Label = TEXT("hub");
 					JumpIn.Function = TEXT("Talk");
 					JumpIn.Line = 42;
+					JumpIn.Section = TEXT("common");
 					FBangoKeptJump JumpOut;
 					FBangoKeptEntry EntryOut;
 					Expect(FBangoKeptJump::FromValue(JumpIn.ToValue(), JumpOut) && JumpOut.Label == TEXT("hub") && JumpOut.Function == TEXT("Talk") && JumpOut.Line == 42
+						&& JumpOut.Section == TEXT("common")
 						&& !FBangoKeptJump::FromValue(FBangoValue::MakeString(TEXT("hub")), JumpOut) && !FBangoKeptEntry::FromValue(JumpIn.ToValue(), EntryOut),
 						TEXT("kept jumps: as values, and back"));
 				}

@@ -160,6 +160,19 @@ namespace BangoScriptEditor
 			Nodes.Add(Node);
 		}
 
+		// Each node's section (=== name ===): its Section node, by NodeID.
+		for (int32 i = 0; i < Graph.Nodes.Num(); ++i)
+		{
+			if (Graph.Nodes[i].SectionID != 0)
+			{
+				const int32 Section = Graph.Nodes.IndexOfByPredicate([&Graph, i](const FBangoGraphNode& Each)
+				{
+					return Each.Kind == EBangoGraphNodeKind::Section && Each.NodeID == Graph.Nodes[i].SectionID;
+				});
+				Nodes[i]->SectionNode = Nodes.IsValidIndex(Section) ? Nodes[Section] : nullptr;
+			}
+		}
+
 		for (int32 i = 0; i < Graph.Nodes.Num(); ++i)
 		{
 			const FBangoGraphNode& Source = Graph.Nodes[i];
@@ -370,6 +383,8 @@ namespace BangoScriptEditor
 				Out.InLabel = Node->CanHaveLabelBadge() ? Node->InLabel.TrimStartAndEnd() : FString();
 				Out.bOnce = Node->bOnce && Node->CanHaveOnce();
 				Out.OnceUid = Out.bOnce ? Node->OnceUid : 0;
+				const UBangoEdGraphNode* InSection = Node->GetSectionNode();
+				Out.SectionID = InSection ? InSection->NodeID : 0;
 				if (Node->IsSequence() || Node->HasCaseRows())
 				{
 					Out.Branches.Init(INDEX_NONE, Node->GetBranchCount());

@@ -173,7 +173,6 @@ namespace Bango
 		case EBangoOp::Halt:               return TEXT("Halt");
 		case EBangoOp::Visit:              return TEXT("Visit");
 		case EBangoOp::SectionEnd:         return TEXT("SectionEnd");
-		case EBangoOp::CheckNoVisit:       return TEXT("CheckNoVisit");
 		case EBangoOp::ErrorMissingReturn: return TEXT("ErrorMissingReturn");
 		case EBangoOp::SpawnBlock:         return TEXT("SpawnBlock");
 		case EBangoOp::CloseBlock:         return TEXT("CloseBlock");

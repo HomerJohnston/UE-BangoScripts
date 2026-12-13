@@ -133,6 +133,7 @@ bool FBangoModule::GetInlineProgram(const FString& Source, const FBangoInputsSig
 void FBangoModule::ShutdownModule()
 {
 	BangoModulePrivate::Loaded = nullptr;
+	Bango::ShutdownMessages();
 	Bango::SetDefineErrorReporter(nullptr); // its code is going
 	InlinePrograms.Reset();
 	ScriptCache.Clear();

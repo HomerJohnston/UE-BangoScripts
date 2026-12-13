@@ -7221,6 +7221,13 @@ void SBangoScriptEditor::PasteNodesHere(const FVector2f& Location)
 		Node->UpdateLayout();
 	}
 
+	// They join the section whose box they're pasted in (by the paste point; spec section 12, Sections).
+	UBangoEdGraphNode* PasteSection = UBangoEdGraphNode::FindSectionBoxAt(Graph, Location);
+	for (UBangoEdGraphNode* Node : Pasted)
+	{
+		Node->SectionNode = Node->CanBeInSection() ? PasteSection : nullptr;
+	}
+
 	// The import puts the nodes in the graph's list without telling the panel. Adding each one again through AddNode
 	// tells the panel about just that node (like adding one from the menu), rather than rebuilding every node
 	// widget; their widgets appear next frame.

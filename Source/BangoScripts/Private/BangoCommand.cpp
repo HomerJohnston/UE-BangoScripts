@@ -567,7 +567,7 @@ FBangoCommandSignature& FBangoCommandSignature::EntryJumpsKeptWhen(const FString
 
 FBangoValue FBangoKeptJump::ToValue() const
 {
-	return FBangoValue::MakeString(FString::Printf(TEXT("keptJump\n%s\n%s\n%d"), *Label, *Function, Line));
+	return FBangoValue::MakeString(FString::Printf(TEXT("keptJump\n%s\n%s\n%d\n%s"), *Label, *Function, Line, *Section));
 }
 
 bool FBangoKeptJump::FromValue(const FBangoValue& Value, FBangoKeptJump& Out)
@@ -578,12 +578,13 @@ bool FBangoKeptJump::FromValue(const FBangoValue& Value, FBangoKeptJump& Out)
 	}
 	TArray<FString> Parts;
 	Value.GetString().ParseIntoArray(Parts, TEXT("\n"), false);
-	if (Parts.Num() != 4 || Parts[0] != TEXT("keptJump") || Parts[1].IsEmpty())
+	if (Parts.Num() != 5 || Parts[0] != TEXT("keptJump") || Parts[1].IsEmpty())
 	{
 		return false;
 	}
 	Out.Label = Parts[1];
 	Out.Function = Parts[2];
+	Out.Section = Parts[4];
 	Out.Line = 0;
 	for (int32 At = 0; At < Parts[3].Len(); ++At)
 	{

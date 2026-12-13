@@ -11,4 +11,11 @@ namespace Bango
 
 	/** Logs a note and shows it on screen for a few seconds, in Color (like a script being reloaded). */
 	BANGOSCRIPTS_API void ReportNote(const FString& Message, const FColor& Color, bool bWarning = false);
+
+	/**
+	 * In a Test build, where Unreal compiles out the log and its on-screen messages, Report* draw their messages in the
+	 * game viewport themselves (Bango.ShowMessagesOnScreen turns it off). This takes them down; the module calls it
+	 * when it shuts down.
+	 */
+	BANGOSCRIPTS_API void ShutdownMessages();
 }

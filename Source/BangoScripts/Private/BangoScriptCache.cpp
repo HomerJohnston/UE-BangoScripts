@@ -33,6 +33,9 @@ bool FBangoScriptCache::GetProgram(const FString& ScriptPath, const IBangoComman
 	if (!Object)
 	{
 		OutError = FString::Printf(TEXT("Script '%s' not found: there's no Bango Script asset at %s."), *ScriptPath, *PackagePath);
+#if !WITH_EDITOR
+		OutError += TEXT(" Was it packaged? Project Settings > Bango > Package Every Script puts every script in the game.");
+#endif
 		return false;
 	}
 	const UBangoScriptAsset* Asset = Cast<UBangoScriptAsset>(Object);

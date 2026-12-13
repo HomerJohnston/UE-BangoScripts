@@ -1687,6 +1687,7 @@ namespace Bango
 					}
 					const int32 At = Graph.Nodes.Add(Statement);
 					Graph.Nodes[At].Next = INDEX_NONE;
+					Graph.Nodes[At].SectionID = Graph.Nodes[Owner].SectionID; // in its command's section
 					if (Previous == INDEX_NONE)
 					{
 						Graph.Nodes[Owner].Branches[Entry.Entry] = At;

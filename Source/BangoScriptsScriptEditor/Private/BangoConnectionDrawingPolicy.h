@@ -71,6 +71,13 @@ public:
 	 */
 	void DrawGotoLines(FArrangedChildren& ArrangedNodes);
 
+	/**
+	 * Each section's box (=== name ===, spec section 12, Sections; BangoSectionBoxes::GetBoxes): around its Section node
+	 * and the nodes in it, 24 graph units larger on every side, behind the wires and nodes (above comment boxes). Worked
+	 * out from the graph's nodes, not only those on screen, so a section partly in view is drawn whole.
+	 */
+	void DrawSectionBoxes(FArrangedChildren& ArrangedNodes);
+
 	/** Where Pin is drawn (as the wires' ends are: its right side's middle for an output, its left's for an input). */
 	bool GetPinPoint(const UEdGraphPin* Pin, FVector2f& OutPoint) const;
 	/** The middle of where Pin is drawn: a compact label's or goto's knot (its input pin, under its output). */

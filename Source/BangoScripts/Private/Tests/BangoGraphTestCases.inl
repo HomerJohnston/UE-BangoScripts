@@ -560,6 +560,50 @@ static void BangoRunGraphScenarios(TArray<FString>& OutFailures)
 					MovedWithout.Num(), MovedWith.Num(), MovedPlain.Num(), *Error.ToString()));
 			Expect(bKeptWritten && KeptText.Contains(TEXT("\tdone;\n\n\tlabel Pick;")), FString(TEXT("sections: a deferred call's section is written in the command block:\n")) + KeptText + KeptError);
 
+			// Section membership (FBangoGraphNode::SectionID): read from where the text puts a node, written from it.
+			{
+				const FString MemberSource = TEXT("goto A;\n\n=== A ===\nTalk(\"a\");\ngoto L;\n\nlabel L;\nTalk(\"l\");\n\n=== B ===\nTalk(\"b\");\n");
+				FBangoGraphDocument Members;
+				const bool bMembersBuilt = Bango::BuildGraph(MemberSource, TEXT("members.bango"), Members, Error);
+				const auto Find = [&Members](const TCHAR* Text)
+				{
+					return Members.Main.Nodes.IndexOfByPredicate([Text](const FBangoGraphNode& Each) { return Each.Text.Equals(Text, ESearchCase::CaseSensitive); });
+				};
+				const auto FindSection = [&Members](const TCHAR* Name)
+				{
+					return Members.Main.Nodes.IndexOfByPredicate([Name](const FBangoGraphNode& Each) { return Each.Kind == EBangoGraphNodeKind::Section && Each.Text.Equals(Name, ESearchCase::CaseSensitive); });
+				};
+				const int32 A = FindSection(TEXT("A"));
+				const int32 B = FindSection(TEXT("B"));
+				const int32 TalkA = Find(TEXT("Talk(\"a\")"));
+				const int32 TalkL = Find(TEXT("Talk(\"l\")"));
+				const int32 TalkB = Find(TEXT("Talk(\"b\")"));
+				const int32 GotoA = Members.Main.Nodes.IndexOfByPredicate([](const FBangoGraphNode& Each) { return Each.Kind == EBangoGraphNodeKind::Goto && Each.Text.TrimStartAndEnd() == TEXT("A"); });
+				const bool bAllFound = bMembersBuilt && A > 0 && B > 0 && TalkA > 0 && TalkL > 0 && TalkB > 0 && GotoA > 0;
+				Expect(bAllFound && Members.Main.Nodes[TalkA].SectionID == Members.Main.Nodes[A].NodeID && Members.Main.Nodes[TalkL].SectionID == Members.Main.Nodes[A].NodeID
+					&& Members.Main.Nodes[TalkB].SectionID == Members.Main.Nodes[B].NodeID && Members.Main.Nodes[GotoA].SectionID == 0 && Members.Main.Nodes[A].SectionID == 0,
+					FString(TEXT("sections: each node is in the section it's written under. ")) + Error.ToString());
+				if (bAllFound)
+				{
+					// A node wired from section B's node but in section A: refused.
+					FBangoGraphDocument Split = Members;
+					Split.Main.Nodes[TalkB].SectionID = Split.Main.Nodes[A].NodeID;
+					FString SplitText;
+					FString SplitError;
+					const bool bSplitWritten = Bango::WriteGraphText(Split, SplitText, SplitError);
+					Expect(!bSplitWritten && SplitError.Contains(TEXT("is wired from section 'B', but it's in section 'A'")),
+						FString(TEXT("sections: a chain split between sections isn't saved: ")) + SplitError);
+					// A labelled chain is written in its own section, wherever it's jumped from (that's for the compiler).
+					FBangoGraphDocument Rehomed = Members;
+					Rehomed.Main.Nodes[TalkL].SectionID = Rehomed.Main.Nodes[B].NodeID;
+					FString RehomedText;
+					FString RehomedError;
+					const bool bRehomedWritten = Bango::WriteGraphText(Rehomed, RehomedText, RehomedError);
+					Expect(bRehomedWritten && RehomedText.Find(TEXT("label L;")) > RehomedText.Find(TEXT("=== B ===")),
+						FString(TEXT("sections: a labelled chain is written in its section:\n")) + RehomedText + RehomedError);
+				}
+			}
+
 			// In a section (=== name ===), with no command block around the call: its labelled sections stay in the
 			// section (the innermost block a kept jump counts at), not the graph's own.
 			Bango::SetGraphCommands(&KeptCommands);

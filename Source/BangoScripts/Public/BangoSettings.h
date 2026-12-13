@@ -58,6 +58,15 @@ public:
 	UPROPERTY(Config, EditAnywhere, Category = "Scripts")
 	bool bReloadRunningScripts = true;
 
+	/**
+	 * Packaging puts every Bango Script asset in the game (Content's and plugins'), not only those something packaged
+	 * refers to, since a script run by a path (Exec("Intro"), or spawned by a path from Blueprint or C++) isn't referred
+	 * to. Off: only scripts referred to (a level's start script, a Spawn Bango Script node's, ...) and those the project
+	 * adds itself (Project Settings > Packaging, or the Asset Manager) are packaged.
+	 */
+	UPROPERTY(Config, EditAnywhere, Category = "Packaging")
+	bool bPackageEveryScript = true;
+
 	/** A script that runs more instructions than this in one frame without pausing is stopped as an infinite loop. */
 	UPROPERTY(Config, EditAnywhere, Category = "Limits", meta = (ClampMin = "1000"))
 	int32 MaxInstructionsPerFrame = 1000000;

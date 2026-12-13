@@ -17,6 +17,7 @@ public class BangoScriptsEditor : ModuleRules
 				"KismetCompiler",
 				"UnrealEd",
 				"DataValidation",
+				"AssetRegistry",
 			}
 		);
 	}

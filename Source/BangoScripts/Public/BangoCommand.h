@@ -413,6 +413,11 @@ struct BANGOSCRIPTS_API FBangoKeptJump
 	FString Function;
 	/** The line of the entry it was written on, for messages. */
 	int32 Line = 0;
+	/**
+	 * The section (`=== name ===`) the entry was written in; empty for the main graph's own code. The jump counts as
+	 * made there, wherever it's taken: a label can be jumped to only from its own section (spec section 8, Sections and visit).
+	 */
+	FString Section;
 
 	bool IsSet() const { return !Label.IsEmpty(); }
 	/** As a value, to keep in command state (a string). */
@@ -604,7 +609,10 @@ struct FBangoCommandCall
 	}
 	/** How many slots the entries are in (not counting slots whose entries are all disabled). */
 	int32 GetSlotCount() const { return SlotNumbers.Num(); }
-	/** Slot Slot's number as written (1, 2, 5...), or 0. */
+	/**
+	 * Slot Slot's number as written (1, 2, 5...), or 0. Entries written in slot 0 each have a slot of their own, all
+	 * numbered 0, so each is its own slot's candidate.
+	 */
 	int32 GetSlotNumber(int32 Slot) const { return SlotNumbers.IsValidIndex(Slot) ? SlotNumbers[Slot] : 0; }
 	/** True for the fallback slot (every entry in it is a fallback). */
 	BANGOSCRIPTS_API bool IsFallbackSlot(int32 Slot) const;

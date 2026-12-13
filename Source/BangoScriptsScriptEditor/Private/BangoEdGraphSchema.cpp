@@ -487,6 +487,9 @@ UEdGraphNode* FBangoSchemaAction_NewNode::PerformAction(UEdGraph* ParentGraph, U
 		}
 		FromPin = nullptr; // a section's header has no input: nothing is wired to it
 	}
+	// A node made from a pin is wired to its node, so it's in the same section (=== name ===), wherever it's put.
+	UBangoEdGraphNode* FromNode = FromPin ? Cast<UBangoEdGraphNode>(FromPin->GetOwningNodeUnchecked()) : nullptr;
+	UBangoEdGraphNode* FromSection = FromNode ? (FromNode->GetKind() == EBangoGraphNodeKind::Section ? FromNode : FromNode->GetSectionNode()) : nullptr;
 
 	const FScopedTransaction Transaction(LOCTEXT("AddNode", "Add Node"));
 	ParentGraph->Modify();
@@ -530,6 +533,10 @@ UEdGraphNode* FBangoSchemaAction_NewNode::PerformAction(UEdGraph* ParentGraph, U
 	Node->NodeID = 0;
 	Node->bInFunctionGraph = Sibling->bInFunctionGraph;
 	Node->LayoutContext = Sibling->LayoutContext;
+	if (Node->CanBeInSection())
+	{
+		Node->SectionNode = FromSection;
+	}
 	Node->CreateNewGuid();
 
 	// Dragged off an input, the new node goes to its left, so it doesn't sit on the node it's wired to.
@@ -541,6 +548,11 @@ UEdGraphNode* FBangoSchemaAction_NewNode::PerformAction(UEdGraph* ParentGraph, U
 	// On the grid (positions are saved in whole grid units).
 	Node->NodePosX = FMath::RoundToInt(Position.X / BangoGraphGridSize) * BangoGraphGridSize;
 	Node->NodePosY = FMath::RoundToInt(Position.Y / BangoGraphGridSize) * BangoGraphGridSize;
+	if (!FromPin && Node->CanBeInSection())
+	{
+		// Placed from the menu, it joins the section whose box it's put in (spec section 12, Sections).
+		Node->SectionNode = UBangoEdGraphNode::FindSectionBoxAt(ParentGraph, FVector2f((float)Node->NodePosX, (float)Node->NodePosY));
+	}
 	Node->UpdateLayout();
 	if (Node->IsEntries())
 	{

@@ -123,10 +123,10 @@ namespace BangoCompilerPrivate
 		/** `visit name;`: a Visit to a section's header, not a jump (no blocks close). */
 		bool bVisit = false;
 		/**
-		 * Written in a section: a Nop before the jump, made a VisitCheck if the label turns out to be in the main graph's
-		 * own code (leaving the sections, which isn't allowed while a visit is open). Else -1.
+		 * The section it's written in (an index into SectionNames), or -1 for the main graph's own code (or a function): a
+		 * label can be jumped to only from its own section (spec section 8, Sections and visit).
 		 */
-		int32 VisitCheck = -1;
+		int32 Section = -1;
 	};
 
 	/** A block command's block being compiled (`@john Speech(0, 1) { ... }`). */
@@ -1389,7 +1389,8 @@ namespace BangoCompilerPrivate
 				Info.Name = Name;
 				Info.Address = Label->Address;
 				Info.Line = Label->Line;
-				Info.bInSection = Label->Section >= 0;
+				Info.Section = Label->Section;
+				Info.bSectionHeader = Label->bSectionHeader;
 				for (int32 Block = Label->BlockId; Block >= 0; Block = BlockParents[Block])
 				{
 					if (LoopBlockIds.Contains(Block) || SpawnBlockIds.Contains(Block))
@@ -1594,6 +1595,14 @@ namespace BangoCompilerPrivate
 					return Fail(Goto.Loc, FString::Printf(TEXT("'%s' (line %d) is a label, not a section: 'visit' runs a section (=== %s ===). Use 'goto %s;' to jump to a label."),
 						*Goto.Name, Label->Line, *Goto.Name, *Goto.Name));
 				}
+				// A label is jumped to only from its own section (or from the main graph's own code, for one there); a
+				// section's own name from anywhere (spec section 8, Sections and visit).
+				if (!Label->bSectionHeader && Label->Section != Goto.Section)
+				{
+					return Fail(Goto.Loc, FString::Printf(TEXT("Label '%s' (line %d) is in %s, but this jump to it is in %s: a label can be jumped to only from its own section. To go to another section, goto or visit the section itself%s."),
+						*Goto.Name, Label->Line, *DescribeSection(Label->Section), *DescribeSection(Goto.Section),
+						Label->Section >= 0 ? *FString::Printf(TEXT(" ('goto %s;'), and jump to the label from there"), *SectionNames[Label->Section]) : TEXT("")));
+				}
 				// The blocks the jump leaves (the goto's, out to the innermost block that holds both) and the ones it
 				// enters (from there in to the label's). Leaving blocks is fine, except a spawn block. Entering an if's,
 				// a while's, a switch's or a timeout's block is fine too: nothing is set up on the way in. Not a for or
@@ -1648,11 +1657,8 @@ namespace BangoCompilerPrivate
 						*Goto.Name, *Goto.Name, Label->Line));
 				}
 				// A local in scope at the label but not at the goto is declared between them: the jump would skip
-				// giving it its value. (Not from a section to the main graph's own code: the section doesn't see the main
-				// graph's locals, which may or may not have their values there, as the section can be entered from
-				// anywhere. A nil one stops the script when it's read.)
-				const bool bSectionToMain = Goto.VisitCheck != INDEX_NONE && Label->Section < 0;
-				for (const int32 Slot : bSectionToMain ? TArray<int32>() : Label->SlotsInScope)
+				// giving it its value.
+				for (const int32 Slot : Label->SlotsInScope)
 				{
 					if (!Goto.SlotsInScope.Contains(Slot))
 					{
@@ -1675,11 +1681,6 @@ namespace BangoCompilerPrivate
 						Instruction.A = Close.Index;
 						Instruction.B = Close.Index == Goto.NormalCloseBlock ? 2 : 1; // 2: an entry's `->`, closing as at its end
 					}
-				}
-				// From a section to the main graph's own code: an error when it runs if a visit is open (spec section 8).
-				if (Goto.VisitCheck != INDEX_NONE && Label->Section < 0)
-				{
-					Fn->Code[Goto.VisitCheck].Op = EBangoOp::CheckNoVisit;
 				}
 				PatchJump(Goto.Instruction, Label->Address);
 			}
@@ -2598,7 +2599,8 @@ namespace BangoCompilerPrivate
 						continue;
 					}
 					++Info.EntryCount;
-					if (Info.SlotNumbers.Num() == 0 || Info.SlotNumbers.Last() != Entry.Slot)
+					// Slot 0's entries each have a slot of their own (v0.241): every eligible one is a candidate, so each runs.
+					if (Info.SlotNumbers.Num() == 0 || Info.SlotNumbers.Last() != Entry.Slot || Entry.Slot == 0)
 					{
 						Info.SlotNumbers.Add(Entry.Slot);
 					}
@@ -3531,6 +3533,12 @@ namespace BangoCompilerPrivate
 			return true;
 		}
 
+		/** "section 'hub'", or "the script's main code" for -1: for messages. */
+		FString DescribeSection(int32 Section) const
+		{
+			return SectionNames.IsValidIndex(Section) ? FString::Printf(TEXT("section '%s'"), *SectionNames[Section]) : FString(TEXT("the script's main code"));
+		}
+
 		/** The end of the section being compiled, if one is: back to the visit, or the script's end (SectionEnd). */
 		bool EndSection()
 		{
@@ -3546,6 +3554,11 @@ namespace BangoCompilerPrivate
 			Emit(EBangoOp::SectionEnd);
 			PopScope();
 			SectionScope = -1;
+			// Its code, for jumps taken at runtime (FBangoFunctionCode::Sections): from its start to here.
+			FBangoSectionInfo& Info = Fn->Sections.AddDefaulted_GetRef();
+			Info.Name = SectionNames[CurrentSection];
+			Info.Range.Begin = SectionSkipJump + 1;
+			Info.Range.End = Here();
 			PatchJump(SectionSkipJump, Here());
 			SectionSkipJump = -1;
 			CurrentSection = -1;
@@ -3612,12 +3625,7 @@ namespace BangoCompilerPrivate
 		{
 			FGotoFixup Fixup;
 			Fixup.NormalCloseBlock = NormalCloseBlock;
-			if (!FnAst && CurrentSection >= 0)
-			{
-				// From a section: leaving the sections (a label in the main graph's own code) isn't allowed while a visit is
-				// open, which is known only when it runs. Room for that check, if its label turns out to be there.
-				Fixup.VisitCheck = Emit(EBangoOp::Nop);
-			}
+			Fixup.Section = FnAst ? -1 : CurrentSection;
 			// Which of the block commands' blocks it leaves isn't known until its label is: room for each one's close.
 			for (int32 i = OpenBlocks.Num() - 1; i >= GetOpenBlockBase(); --i)
 			{

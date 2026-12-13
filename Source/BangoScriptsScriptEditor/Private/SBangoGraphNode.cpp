@@ -19,6 +19,7 @@
 #include "SBangoFlagToggle.h"
 #include "SBangoJumpTag.h"
 #include "SBangoEntryDragRow.h"
+#include "BangoSectionBoxes.h"
 #include "SGraphPanel.h"
 #include "Containers/Ticker.h"
 #include "SBangoRerouteNode.h"
@@ -94,6 +95,9 @@ void SBangoGraphNode::Construct(const FArguments& InArgs, UBangoEdGraphNode* InN
 	GraphNode = InNode;
 	BangoNode = InNode;
 	SetCursor(EMouseCursor::CardinalCross);
+	
+	TitleBorderMargin = FMargin(6.f, 4.f, 6.f, 2.f);
+	
 	UpdateGraphNode();
 	bConstructed = true;
 }
@@ -104,6 +108,10 @@ FReply SBangoGraphNode::OnPreviewMouseButtonDown(const FGeometry& MyGeometry, co
 	{
 		BangoNode->MenuTargetEntry = INDEX_NONE;
 		BangoNode->MenuTargetStatement = INDEX_NONE;
+	}
+	if (MouseEvent.GetEffectingButton() == EKeys::LeftMouseButton && BangoNode)
+	{
+		FBangoSectionDrag::Get().NotePressed(BangoNode); // the node a drag would grab (sections: joining by dragging)
 	}
 	return SGraphNode::OnPreviewMouseButtonDown(MyGeometry, MouseEvent);
 }
@@ -1735,10 +1743,49 @@ void SBangoGraphNode::MoveTo(const FVector2f& NewPosition, FNodeSet& NodeFilter,
 	{
 		return; // always node 0 at (0,0); the rest of the graph moves around it
 	}
+	// Joining and leaving sections by dragging (spec section 12, Sections): a drag's start, and, once let go, the
+	// section it chose, put in the panel's move transaction.
+	if (const TSharedPtr<SGraphPanel> DragPanel = BangoNode ? GetOwnerPanel() : TSharedPtr<SGraphPanel>())
+	{
+		FBangoSectionDrag::Get().OnNodeMoving(*DragPanel, BangoNode, bMarkDirty);
+	}
+	const int32 OldX = GraphNode ? GraphNode->NodePosX : 0;
+	const int32 OldY = GraphNode ? GraphNode->NodePosY : 0;
 	SGraphNode::MoveTo(NewPosition, NodeFilter, bMarkDirty);
 	if (BangoNode)
 	{
 		BangoNode->bMovedByUser = true; // for the script editor: a moved node can turn on #USES_GRAPH_EDITOR
+	}
+	// A Section node moves its section's nodes with it (those not selected: the panel moves those itself), as a
+	// comment box moves the nodes under it (spec section 12, Sections).
+	const TSharedPtr<SGraphPanel> OwnerPanel = GetOwnerPanel();
+	if (BangoNode && BangoNode->GetKind() == EBangoGraphNodeKind::Section && OwnerPanel.IsValid() && BangoNode->GetGraph()
+		&& (BangoNode->NodePosX != OldX || BangoNode->NodePosY != OldY))
+	{
+		const int32 DeltaX = BangoNode->NodePosX - OldX;
+		const int32 DeltaY = BangoNode->NodePosY - OldY;
+		for (UEdGraphNode* Each : BangoNode->GetGraph()->Nodes)
+		{
+			UBangoEdGraphNode* Member = Cast<UBangoEdGraphNode>(Each);
+			if (!Member || Member->GetSectionNode() != BangoNode || OwnerPanel->SelectionManager.IsNodeSelected(Member))
+			{
+				continue;
+			}
+			const TSharedPtr<SGraphNode> MemberWidget = OwnerPanel->GetNodeWidgetFromGuid(Member->NodeGuid);
+			if (MemberWidget.IsValid())
+			{
+				const TSharedRef<SNodePanel::SNode> MemberRef = MemberWidget.ToSharedRef();
+				if (NodeFilter.Contains(MemberRef))
+				{
+					continue;
+				}
+				NodeFilter.Add(MemberRef);
+			}
+			Member->Modify(bMarkDirty);
+			Member->NodePosX += DeltaX;
+			Member->NodePosY += DeltaY;
+			Member->bMovedByUser = true;
+		}
 	}
 	// Dragged by hand, alone (the button still down, the panel moving it): a call over an entry drawn in its row shows
 	// where it would go in. Not while the panel puts nodes back or finishes a move (the button's up then).
@@ -1759,7 +1806,13 @@ void SBangoGraphNode::EndUserInteraction() const
 	int32 Index = 0;
 	bool bAllowed = false;
 	FString Why;
-	if (!SBangoEntryDragRow::TakeNodeDrop(BangoNode, Target, Entry, Index, bAllowed, Why))
+	const bool bEntryDrop = SBangoEntryDragRow::TakeNodeDrop(BangoNode, Target, Entry, Index, bAllowed, Why);
+	// Sections (spec section 12, Sections): the box it's let go on, if it didn't go into an entry's row.
+	if (const TSharedPtr<SGraphPanel> DropPanel = BangoNode ? GetOwnerPanel() : TSharedPtr<SGraphPanel>())
+	{
+		FBangoSectionDrag::Get().OnDrop(*DropPanel, BangoNode, bEntryDrop && bAllowed);
+	}
+	if (!bEntryDrop)
 	{
 		return;
 	}

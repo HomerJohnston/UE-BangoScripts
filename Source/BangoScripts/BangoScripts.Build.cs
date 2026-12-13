@@ -19,5 +19,8 @@ public class BangoScripts : ModuleRules
 
 		// For the editor's search of the project's entry IDs (Bango::CollectProjectEntryIds).
 		PrivateDependencyModuleNames.Add("AssetRegistry");
+
+		// For showing errors in a Test build's viewport (Bango::ReportError), where Unreal's on-screen messages are compiled out.
+		PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
 	}
 }
