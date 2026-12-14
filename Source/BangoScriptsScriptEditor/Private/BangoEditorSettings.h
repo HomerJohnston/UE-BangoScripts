@@ -141,9 +141,9 @@ public:
 
 	/** How long each dash of a goto line is, and the gap after it, in graph units. */
 	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines", ClampMin = "1.0", ClampMax = "64.0"))
-	float GotoLineDash = 6.0f;
+	float GotoLineDash = 14.0f;
 	UPROPERTY(Config, EditAnywhere, Category = "Goto Lines", meta = (EditCondition = "bDrawGotoLines", ClampMin = "1.0", ClampMax = "64.0"))
-	float GotoLineGap = 5.0f;
+	float GotoLineGap = 8.0f;
 
 	/**
 	 * Show the empty jump tags in the graph: the faint grey pill beside a free Then pin, an entry's `->` with no label,

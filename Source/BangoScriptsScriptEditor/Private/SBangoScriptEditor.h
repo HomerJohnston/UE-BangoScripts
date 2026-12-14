@@ -153,10 +153,24 @@ private:
 	TSharedRef<ITableRow> OnGenerateLabelRow(TSharedPtr<FLabelEntry> Item, const TSharedRef<STableViewBase>& Owner);
 	/** Selects the label node (the next one, if there are several) and brings it into view. */
 	void OnLabelClicked(TSharedPtr<FLabelEntry> Item);
-	/** Why NewName can't be the label OldName's new name in the shown graph; empty if it can. */
-	FString CheckLabelName(const FString& OldName, const FString& NewName) const;
-	/** Renames a label in the shown graph, and every jump to it there (gotos, Then jumps, entries' `->`), as one undoable change. */
-	void RenameLabel(const FString& OldName, const FString& NewName);
+	/** Why NewName can't be the label OldName's new name in a graph (GraphIndex; INDEX_NONE: the shown one); empty if it can. */
+	FString CheckLabelName(const FString& OldName, const FString& NewName, int32 GraphIndex = INDEX_NONE) const;
+	/** Renames a label in a graph (GraphIndex; INDEX_NONE: the shown one), and every jump to it there (gotos, Then jumps, entries' `->`), as one undoable change. */
+	void RenameLabel(const FString& OldName, const FString& NewName, int32 GraphIndex = INDEX_NONE);
+
+	// SECTIONS: the script's sections (the main graph's Section nodes, `=== name ===`), top to bottom, whichever
+	// graph is shown. Labels: Section nodes with the name; Jumps: Visit nodes that run it.
+	TArray<TSharedPtr<FLabelEntry>> SectionItems;
+	TSharedPtr<SListView<TSharedPtr<FLabelEntry>>> SectionList;
+	/** What SectionItems were made from, so the rows are made again only when it changes. */
+	FString SectionsShown;
+	/** Which of a name's Section nodes a click went to last (several: each click goes on to the next). */
+	int32 SectionClickCycle = 0;
+	/** Makes SectionItems from the main graph's nodes (if anything changed). */
+	void UpdateSectionItems();
+	TSharedRef<ITableRow> OnGenerateSectionRow(TSharedPtr<FLabelEntry> Item, const TSharedRef<STableViewBase>& Owner);
+	/** Shows the main graph, selects the Section node (the next one, if there are several) and brings it into view. */
+	void OnSectionClicked(TSharedPtr<FLabelEntry> Item);
 
 	// DEFINES: the project's (Bango::GetDefines), shown, not edited here (Project Settings > Plugins > Bango > Defines).
 	struct FDefineEntry
@@ -257,6 +271,7 @@ private:
 	/** The left pane's foldouts, open or closed. */
 	bool bDescriptionExpanded = true;
 	bool bConfigExpanded = true;
+	bool bSectionsExpanded = true;
 	bool bFunctionsExpanded = true;
 	bool bLabelsExpanded = true;
 	bool bInputsExpanded = true;

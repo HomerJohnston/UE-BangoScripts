@@ -1,11 +1,13 @@
 #include "BangoScriptSync.h"
 
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "AutoReimport/AutoReimportManager.h"
 #include "Async/Async.h"
 #include "BangoScriptAsset.h"
 #include "ContentBrowserMenuContexts.h"
 #include "DirectoryWatcherModule.h"
 #include "Editor.h"
+#include "Editor/UnrealEdEngine.h"
 #include "FileHelpers.h"
 #include "Framework/Notifications/NotificationManager.h"
 #include "HAL/FileManager.h"
@@ -21,6 +23,7 @@
 #include "Styling/AppStyle.h"
 #include "ToolMenus.h"
 #include "UObject/Package.h"
+#include "UnrealEdGlobals.h"
 #include "Widgets/Notifications/SNotificationList.h"
 
 #define LOCTEXT_NAMESPACE "BangoScriptSync"
@@ -167,6 +170,21 @@ bool FBangoScriptSync::WriteScriptFile(const FString& FilePath, const FString& T
 	if (bSourceControl && !bExisted)
 	{
 		USourceControlHelpers::CheckOutOrAddFile(FilePath, /*bSilent*/ true);
+	}
+	// The editor watches content folders for changed source files (a .bango file is one: UBangoScriptImportFactory),
+	// and would ask whether to import this one again. It's our own write, and the asset has its text already: tell
+	// the watcher the file as it is now is what it knows.
+	if (UAutoReimportManager* AutoReimport = GUnrealEd ? GUnrealEd->AutoReimportManager : nullptr)
+	{
+		const FString FullPath = FPaths::ConvertRelativePathToFull(FilePath);
+		if (bExisted)
+		{
+			AutoReimport->IgnoreFileModification(FullPath);
+		}
+		else
+		{
+			AutoReimport->IgnoreNewFile(FullPath);
+		}
 	}
 	return true;
 }

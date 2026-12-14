@@ -124,13 +124,13 @@ void SBangoJumpTag::Construct(const FArguments& InArgs)
 		.ToolTipText(this, &SBangoJumpTag::GetTagToolTip)
 		.Cursor(EMouseCursor::Default) // not its node's move cursor
 		[
-			SNew(SBorder)
-			.BorderImage(GetBrush())
-			.BorderBackgroundColor(this, &SBangoJumpTag::GetFillColor)
-			.Padding(FMargin(3.0f, 0.0f))
-			[
+			//SNew(SBorder)
+			//.BorderImage(GetBrush())
+			//.BorderBackgroundColor(this, &SBangoJumpTag::GetFillColor)
+			//.Padding(FMargin(3.0f, 0.0f))
+			//[
 				Row
-			]
+			//]
 		]
 	];
 }
@@ -172,7 +172,7 @@ FLinearColor SBangoJumpTag::GetTextColor() const
 
 FSlateColor SBangoJumpTag::GetOutlineColor() const
 {
-	return FSlateColor(IsInUse() ? GetTextColor().CopyWithNewOpacity(0.6f) : FLinearColor::Transparent);
+	return FSlateColor(IsInUse() ? GetTextColor().CopyWithNewOpacity(0.25f) : FLinearColor::Transparent);
 }
 
 FSlateColor SBangoJumpTag::GetFillColor() const

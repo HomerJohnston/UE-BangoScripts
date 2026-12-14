@@ -217,7 +217,7 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 				.IsEnabled_Lambda([this]() { return !bTextEdited; })
 				.ToolTipText_Lambda([this]() { return bTextEdited ? LOCTEXT("PaneLockedTooltip", "The script's text has been edited. Apply it (Ctrl+Enter) or Revert it to use these again.") : FText::GetEmpty(); })
 				[
-					// SCRIPT DESCRIPTION, SCRIPT CONFIG, SCRIPT INPUTS, GLOBAL VARS, LOCAL VARS and FUNCTIONS (the order of the script's text): foldouts one after another in a single scrolling pane.
+					// SCRIPT DESCRIPTION, SCRIPT CONFIG, SCRIPT INPUTS, GLOBAL VARS, LOCAL VARS, SECTIONS and FUNCTIONS (the order of the script's text): foldouts one after another in a single scrolling pane.
 					// Each list is as tall as its rows, so only the pane scrolls. A closed foldout is just its header.
 					// Its background is a standalone window's (what the inline script window shows behind it), so it's the same
 					// in the asset editor, where a tab's content area would otherwise show through.
@@ -456,6 +456,33 @@ void SBangoScriptEditor::Construct(const FArguments& InArgs)
 									.AllowOverscroll(EAllowOverscroll::No)
 									.OnGenerateRow(this, &SBangoScriptEditor::OnGenerateDeclRow)
 									.OnMouseButtonClick(this, &SBangoScriptEditor::OnDeclClicked)
+								])
+						]
+
+						// SECTIONS: the script's sections (=== name ===), which are the main graph's, whichever graph is shown.
+						+ SVerticalBox::Slot()
+						.AutoHeight()
+						.Padding(0.0f, 0.0f, 0.0f, 2.0f)
+						[
+							MakeFoldout(LOCTEXT("SectionsHeading", "SECTIONS"), &bSectionsExpanded,
+								SNew(SBox)
+								.HeightOverride_Lambda([this]() { return VariableListHeight(SectionItems.Num()); })
+								[
+									SAssignNew(SectionList, SListView<TSharedPtr<FLabelEntry>>)
+									.ListItemsSource(&SectionItems)
+									.SelectionMode(ESelectionMode::Single)
+									.ScrollbarVisibility(EVisibility::Collapsed)
+									.ConsumeMouseWheel(EConsumeMouseWheel::Never)
+									.AllowOverscroll(EAllowOverscroll::No)
+									.OnGenerateRow(this, &SBangoScriptEditor::OnGenerateSectionRow)
+									.OnMouseButtonClick(this, &SBangoScriptEditor::OnSectionClicked)
+									.OnMouseButtonDoubleClick_Lambda([](TSharedPtr<FLabelEntry> Item)
+									{
+										if (TSharedPtr<SInlineEditableTextBlock> Name = Item.IsValid() ? Item->NameWidget.Pin() : nullptr)
+										{
+											Name->EnterEditingMode(); // double-click renames
+										}
+									})
 								])
 						]
 
@@ -1165,6 +1192,7 @@ void SBangoScriptEditor::RenameFunction(TSharedPtr<FGraphEntry> Item, const FStr
 
 void SBangoScriptEditor::UpdateLabelItems(const FBangoGraphDocument* Document)
 {
+	UpdateSectionItems();
 	// Each name once, in the order they're first met: label nodes, then names only jumped to (missing labels).
 	TArray<TSharedPtr<FLabelEntry>> Items;
 	const auto Find = [&Items](const FString& Name) -> TSharedPtr<FLabelEntry>
@@ -1433,8 +1461,9 @@ void SBangoScriptEditor::OnLabelClicked(TSharedPtr<FLabelEntry> Item)
 	GraphEditor->JumpToNode(Found[LabelClickCycle], /*bRequestRename*/ false, /*bSelectNode*/ true);
 }
 
-FString SBangoScriptEditor::CheckLabelName(const FString& OldName, const FString& NewName) const
+FString SBangoScriptEditor::CheckLabelName(const FString& OldName, const FString& NewName, int32 GraphIndex) const
 {
+	GraphIndex = GraphIndex == INDEX_NONE ? ShownGraph : GraphIndex;
 	if (NewName.Equals(OldName, ESearchCase::CaseSensitive))
 	{
 		return FString();
@@ -1452,9 +1481,10 @@ FString SBangoScriptEditor::CheckLabelName(const FString& OldName, const FString
 	{
 		return FString::Printf(TEXT("'%s' is a keyword, so it can't be a label's name."), *NewName);
 	}
-	for (const TSharedPtr<FLabelEntry>& Item : LabelItems)
+	for (const UEdGraphNode* Each : EdGraphs.IsValidIndex(GraphIndex) ? EdGraphs[GraphIndex]->Nodes : TArray<TObjectPtr<UEdGraphNode>>())
 	{
-		if (Item.IsValid() && Item->Labels > 0 && Item->Name.Equals(NewName, ESearchCase::CaseSensitive))
+		const UBangoEdGraphNode* BangoNode = Cast<UBangoEdGraphNode>(Each);
+		if (BangoNode && BangoNode->GetLabelName().Equals(NewName, ESearchCase::CaseSensitive))
 		{
 			return FString::Printf(TEXT("This graph already has a label %s."), *NewName);
 		}
@@ -1462,17 +1492,189 @@ FString SBangoScriptEditor::CheckLabelName(const FString& OldName, const FString
 	return FString();
 }
 
-void SBangoScriptEditor::RenameLabel(const FString& OldName, const FString& NewName)
+void SBangoScriptEditor::RenameLabel(const FString& OldName, const FString& NewName, int32 GraphIndex)
 {
-	if (NewName.Equals(OldName, ESearchCase::CaseSensitive) || !CheckLabelName(OldName, NewName).IsEmpty() || !EdGraphs.IsValidIndex(ShownGraph))
+	GraphIndex = GraphIndex == INDEX_NONE ? ShownGraph : GraphIndex;
+	if (NewName.Equals(OldName, ESearchCase::CaseSensitive) || !CheckLabelName(OldName, NewName, GraphIndex).IsEmpty() || !EdGraphs.IsValidIndex(GraphIndex))
 	{
 		return;
 	}
 	// One undoable edit: the label (each, if there are several), and every jump to it in this graph. Labels belong to
 	// their graph (the script's top level, or a function), so other graphs aren't touched.
 	const FScopedTransaction Transaction(LOCTEXT("RenameLabel", "Rename Bango Label"));
-	UBangoEdGraphNode::RenameLabelInGraph(EdGraphs[ShownGraph].Get(), OldName, NewName);
+	UBangoEdGraphNode::RenameLabelInGraph(EdGraphs[GraphIndex].Get(), OldName, NewName);
 	UpdateVariablesNow();
+}
+
+// ---- SECTIONS ----
+
+void SBangoScriptEditor::UpdateSectionItems()
+{
+	// The main graph's Section nodes (functions have none), top to bottom; each name once.
+	const UEdGraph* Graph = EdGraphs.IsValidIndex(0) ? EdGraphs[0].Get() : nullptr;
+	TArray<const UBangoEdGraphNode*> Sections;
+	TMap<FString, int32> Visits;
+	for (const UEdGraphNode* Each : Graph ? Graph->Nodes : TArray<TObjectPtr<UEdGraphNode>>())
+	{
+		const UBangoEdGraphNode* BangoNode = Cast<UBangoEdGraphNode>(Each);
+		if (BangoNode && BangoNode->GetKind() == EBangoGraphNodeKind::Section)
+		{
+			Sections.Add(BangoNode);
+		}
+		else if (BangoNode && BangoNode->GetKind() == EBangoGraphNodeKind::Visit)
+		{
+			++Visits.FindOrAdd(BangoNode->Text.TrimStartAndEnd());
+		}
+	}
+	Sections.Sort([](const UBangoEdGraphNode& A, const UBangoEdGraphNode& B) { return A.NodePosY != B.NodePosY ? A.NodePosY < B.NodePosY : A.NodePosX < B.NodePosX; });
+	TArray<TSharedPtr<FLabelEntry>> Items;
+	for (const UBangoEdGraphNode* Section : Sections)
+	{
+		const FString Name = Section->GetLabelName();
+		const TSharedPtr<FLabelEntry>* Found = Items.FindByPredicate([&Name](const TSharedPtr<FLabelEntry>& Item) { return Item->Name.Equals(Name, ESearchCase::CaseSensitive); });
+		if (Found)
+		{
+			++(*Found)->Labels;
+			continue;
+		}
+		TSharedPtr<FLabelEntry> Added = MakeShared<FLabelEntry>();
+		Added->Name = Name;
+		Added->Labels = 1;
+		Added->Jumps = Visits.FindRef(Name);
+		Added->bSection = true;
+		Items.Add(Added);
+	}
+	FString Shape;
+	for (const TSharedPtr<FLabelEntry>& Item : Items)
+	{
+		Shape += FString::Printf(TEXT("%s %d %d|"), *Item->Name, Item->Labels, Item->Jumps);
+	}
+	if (Shape == SectionsShown)
+	{
+		return;
+	}
+	SectionsShown = Shape;
+	SectionItems = MoveTemp(Items);
+	if (SectionList.IsValid())
+	{
+		SectionList->RequestListRefresh();
+	}
+}
+
+TSharedRef<ITableRow> SBangoScriptEditor::OnGenerateSectionRow(TSharedPtr<FLabelEntry> Item, const TSharedRef<STableViewBase>& Owner)
+{
+	TWeakPtr<FLabelEntry> WeakItem = Item;
+	const int32 Count = Item.IsValid() ? Item->Labels : 0;
+	const int32 Visits = Item.IsValid() ? Item->Jumps : 0;
+	const FString Name = Item.IsValid() ? Item->Name : FString();
+	FText Tooltip = FText::Format(LOCTEXT("SectionRowTooltip", "section {0}: {1} {1}|plural(one=visit,other=visits) to it. Click to show it. Double-click (or click it again) to rename it; the visits and jumps to it are renamed too. Drag it onto the main graph for a Visit node that runs it."), FText::FromString(Name), Visits);
+	FText Note = Visits == 0 ? LOCTEXT("UnvisitedSectionNote", "no visits") : FText::Format(LOCTEXT("SectionVisitsNote", "{0} {0}|plural(one=visit,other=visits)"), Visits);
+	FLinearColor NameColor = FLinearColor::White;
+	if (Count > 1)
+	{
+		Tooltip = FText::Format(LOCTEXT("DuplicateSectionTooltip", "{0}\n\nThere are {1} sections named {2}: a section's name must be its own. Click to go to each in turn."), Tooltip, Count, FText::FromString(Name));
+		Note = FText::Format(LOCTEXT("DuplicateSectionNote", "{0} sections"), Count);
+		NameColor = FLinearColor(1.0f, 0.6f, 0.3f);
+	}
+	TSharedRef<STableRow<TSharedPtr<FLabelEntry>>> Row = SNew(STableRow<TSharedPtr<FLabelEntry>>, Owner)
+		.Padding(FMargin(6.0f, 2.0f))
+		.ToolTipText(Tooltip)
+		// Dragged onto the main graph, a section makes a Visit node that runs it (sections are the main graph's).
+		.OnDragDetected_Lambda([this, WeakItem](const FGeometry&, const FPointerEvent& MouseEvent)
+		{
+			TSharedPtr<FLabelEntry> Entry = WeakItem.Pin();
+			if (!Entry.IsValid() || ShownGraph != 0 || !MouseEvent.IsMouseButtonDown(EKeys::LeftMouseButton))
+			{
+				return FReply::Unhandled();
+			}
+			TSharedPtr<FEdGraphSchemaAction> Action = MakeShared<FBangoSchemaAction_NewNode>(
+				FText::GetEmpty(),
+				FText::FromString(TEXT("visit ") + Entry->Name),
+				FText::Format(LOCTEXT("VisitSectionRowActionTooltip", "Runs section {0}, then carries on."), FText::FromString(Entry->Name)),
+				FText::GetEmpty(),
+				(uint8)EBangoGraphNodeKind::Visit,
+				Entry->Name);
+			return FReply::Handled().BeginDragDrop(FGraphSchemaActionDragDropAction::New(Action));
+		});
+	TSharedPtr<SInlineEditableTextBlock> NameWidget;
+	Row->SetContent(
+		SNew(SBox)
+		.HeightOverride(BangoScriptEditorPrivate::VariableRowContentHeight)
+		.VAlign(VAlign_Center)
+		[
+			SNew(SHorizontalBox)
+			+ SHorizontalBox::Slot()
+			.FillWidth(1.0f)
+			.VAlign(VAlign_Center)
+			[
+				SAssignNew(NameWidget, SInlineEditableTextBlock)
+				.Text_Lambda([WeakItem]() { TSharedPtr<FLabelEntry> Entry = WeakItem.Pin(); return FText::FromString(Entry.IsValid() ? Entry->Name : FString()); })
+				.ColorAndOpacity(FSlateColor(NameColor))
+				// Clicking the selected row again renames, as a label's does.
+				.IsSelected(Row, &STableRow<TSharedPtr<FLabelEntry>>::IsSelectedExclusively)
+				.OnVerifyTextChanged_Lambda([this, WeakItem](const FText& NewText, FText& OutError)
+				{
+					TSharedPtr<FLabelEntry> Entry = WeakItem.Pin();
+					const FString Problem = Entry.IsValid() ? CheckLabelName(Entry->Name, NewText.ToString().TrimStartAndEnd(), 0) : FString();
+					OutError = FText::FromString(Problem);
+					return Problem.IsEmpty();
+				})
+				.OnTextCommitted_Lambda([this, WeakItem](const FText& NewText, ETextCommit::Type CommitType)
+				{
+					TSharedPtr<FLabelEntry> Entry = WeakItem.Pin();
+					if (CommitType != ETextCommit::OnCleared && Entry.IsValid())
+					{
+						RenameLabel(Entry->Name, NewText.ToString().TrimStartAndEnd(), 0);
+					}
+				})
+			]
+			+ SHorizontalBox::Slot()
+			.AutoWidth()
+			.VAlign(VAlign_Center)
+			.Padding(8.0f, 0.0f, 2.0f, 0.0f)
+			[
+				SNew(STextBlock)
+				.Text(Note)
+				.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+			]
+		]);
+	if (Item.IsValid())
+	{
+		Item->NameWidget = NameWidget;
+	}
+	return Row;
+}
+
+void SBangoScriptEditor::OnSectionClicked(TSharedPtr<FLabelEntry> Item)
+{
+	if (!Item.IsValid() || !EdGraphs.IsValidIndex(0) || FSlateApplication::Get().IsDragDropping())
+	{
+		return;
+	}
+	TArray<UEdGraphNode*> Found;
+	for (UEdGraphNode* Each : EdGraphs[0]->Nodes)
+	{
+		const UBangoEdGraphNode* BangoNode = Cast<UBangoEdGraphNode>(Each);
+		if (BangoNode && BangoNode->GetKind() == EBangoGraphNodeKind::Section && BangoNode->GetLabelName().Equals(Item->Name, ESearchCase::CaseSensitive))
+		{
+			Found.Add(Each);
+		}
+	}
+	if (Found.Num() == 0)
+	{
+		return;
+	}
+	// Top to bottom; with several (a compile error), each click goes on to the next.
+	Found.Sort([](const UEdGraphNode& A, const UEdGraphNode& B) { return A.NodePosY != B.NodePosY ? A.NodePosY < B.NodePosY : A.NodePosX < B.NodePosX; });
+	SectionClickCycle = Found.Num() > 1 ? (SectionClickCycle + 1) % Found.Num() : 0;
+	if (ShownGraph != 0)
+	{
+		ShowGraph(0, /*bZoomToFit*/ false);
+	}
+	if (GraphEditor.IsValid())
+	{
+		GraphEditor->JumpToNode(Found[SectionClickCycle], /*bRequestRename*/ false, /*bSelectNode*/ true);
+	}
 }
 
 FReply SBangoScriptEditor::OnAddFunctionClicked()
